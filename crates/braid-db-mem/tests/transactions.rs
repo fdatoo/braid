@@ -1,0 +1,708 @@
+//! Observable behavior of the reference adapter and its simulator hooks.
+
+use braid_db::*;
+use braid_db_mem::MemDb;
+use braid_rt::Clock;
+use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
+use std::{
+    pin::pin,
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicI64, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+
+fn run<T>(operation: impl Future<Output = Result<T, DbError>>) -> Result<T, DbError> {
+    match pin!(operation).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(result) => result,
+        Poll::Pending => panic!("the reference database must not suspend"),
+    }
+}
+
+fn time(seconds: i64) -> Timestamp {
+    Timestamp::from_unix_micros(seconds * 1_000_000)
+}
+
+#[derive(Clone)]
+struct TestClock(Arc<AtomicI64>);
+
+impl TestClock {
+    fn set(&self, seconds: i64) {
+        self.0.store(seconds, Ordering::Relaxed);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        time(self.0.load(Ordering::Relaxed))
+    }
+
+    fn monotonic_micros(&self) -> u64 {
+        0
+    }
+}
+
+fn database() -> (MemDb, TestClock) {
+    let clock = TestClock(Arc::new(AtomicI64::new(100)));
+    (MemDb::new(clock.clone()), clock)
+}
+
+fn request() -> Request {
+    Request {
+        id: RequestId::from_timestamp(time(100), [0; 10]).unwrap(),
+    }
+}
+
+fn mutation() -> Mutation {
+    Mutation {
+        actor: Actor::User { user: user_id(1) },
+        request: request(),
+    }
+}
+
+fn user_id(id: u8) -> UserId {
+    UserId::from_timestamp(time(100), [id; 10]).unwrap()
+}
+
+fn login(name: &str) -> LoginKey {
+    LoginKey::new(name).unwrap()
+}
+
+fn new_user(id: u8, username: &str, email: Option<&str>) -> NewUser {
+    NewUser {
+        id: user_id(id),
+        username: login(username),
+        email: email.map(login),
+        password: PasswordHash::from_phc("fixture".into()),
+    }
+}
+
+fn token(id: u8) -> SetupTokenHash {
+    SetupTokenHash::from_bytes([id; 32])
+}
+
+fn session_id(id: u8) -> WebSessionId {
+    WebSessionId::from_timestamp(time(100), [id; 10]).unwrap()
+}
+
+fn session_hash(id: u8) -> WebSessionHash {
+    WebSessionHash::from_bytes([id; 32])
+}
+
+fn session(id: u8) -> NewWebSession {
+    NewWebSession {
+        id: session_id(id),
+        hash: session_hash(id),
+    }
+}
+
+fn seq(position: i64) -> OutboxSeq {
+    OutboxSeq::new(position).unwrap()
+}
+
+fn page<C>(after: Option<C>, limit: u16) -> PageRequest<C> {
+    PageRequest {
+        after,
+        limit: PageLimit::new(limit).unwrap(),
+    }
+}
+
+fn log(db: &MemDb) -> Vec<OutboxEvent> {
+    run(db.read_outbox(page(None, 100))).unwrap().items
+}
+
+fn audit(db: &MemDb) -> Vec<AuditEntry> {
+    run(db.list_audit(page(None, 100))).unwrap().items
+}
+
+fn claim(db: &MemDb) -> Committed<WebSession> {
+    run(db.create_first_admin(
+        request(),
+        token(2),
+        new_user(1, "admin", Some("admin@example.org")),
+        session(1),
+    ))
+    .unwrap()
+}
+
+fn claimed() -> (MemDb, TestClock) {
+    let (db, clock) = database();
+    run(db.rotate_setup_token(request(), token(2))).unwrap();
+    claim(&db);
+    (db, clock)
+}
+
+fn attempt(name: &str, address: &str) -> PasswordAttempt {
+    PasswordAttempt::new(login(name), address.parse().unwrap())
+}
+
+fn proof(db: &MemDb, attempt: PasswordAttempt) -> PasswordProof {
+    let user = run(db.lookup_login(attempt.login())).unwrap().unwrap().user;
+    PasswordProof {
+        user: user.id,
+        auth_version: user.auth_version,
+        attempt,
+        expires_at: time(200),
+    }
+}
+
+fn enroll(db: &MemDb) {
+    let auth_version = account(db, "admin").auth_version;
+    run(db.enroll_totp(
+        mutation(),
+        user_id(1),
+        auth_version,
+        TotpEnrollment {
+            secret: EncryptedTotpSecret::from_ciphertext(vec![3]),
+            confirmed_step: step(3, 90, 120),
+            recovery_codes: vec![RecoveryCodeHash::from_bytes([4; 32])],
+        },
+    ))
+    .unwrap();
+}
+
+fn account(db: &MemDb, name: &str) -> User {
+    run(db.lookup_login(&login(name))).unwrap().unwrap().user
+}
+
+fn step(step: u64, start: i64, end: i64) -> VerifiedTotpStep {
+    VerifiedTotpStep {
+        step,
+        valid_from: time(start),
+        expires_at: time(end),
+    }
+}
+
+fn authenticated(db: &MemDb, id: u8) -> Option<User> {
+    run(db.lookup_web_session(session_id(id), &session_hash(id))).unwrap()
+}
+
+fn check_denial(db: &MemDb, method: SignInMethod, position: i64, recorded_at: Timestamp) {
+    let seq = seq(position);
+    let action = AuditAction::SignInDenied(method);
+    assert_eq!(
+        audit(db).last().unwrap(),
+        &AuditEntry {
+            seq,
+            request: request(),
+            recorded_at,
+            actor: Actor::Anonymous,
+            action: action.clone(),
+            result: AuditResult::Denied,
+        },
+    );
+    assert_eq!(
+        log(db).last().unwrap(),
+        &OutboxEvent {
+            seq,
+            actor: Actor::Anonymous,
+            kind: OutboxKind::Change(action),
+        },
+    );
+}
+
+#[test]
+fn d48_crash_rotation_claim_and_session_share_commit_boundaries() {
+    let (db, clock) = database();
+    assert_eq!(
+        run(db.rotate_setup_token(request(), token(1))).unwrap().seq,
+        seq(1)
+    );
+    let db = db.crash_and_restart().unwrap();
+    assert_eq!(
+        run(db.rotate_setup_token(request(), token(2))).unwrap().seq,
+        seq(2)
+    );
+    assert!(matches!(
+        run(db.create_first_admin(request(), token(1), new_user(1, "admin", None), session(1))),
+        Err(DbError::AuthenticationRejected)
+    ));
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.create_first_admin(request(), token(2), new_user(1, "admin", None), session(1))),
+        Err(DbError::Storage(_))
+    ));
+    let db = db.crash_and_restart().unwrap();
+    assert!(!run(db.is_claimed()).unwrap());
+    assert!(run(db.lookup_login(&login("admin"))).unwrap().is_none());
+    assert!(authenticated(&db, 1).is_none());
+    assert_eq!(log(&db).len(), 2);
+    assert_eq!(audit(&db).len(), 2);
+
+    clock.set(121);
+    let committed = claim(&db);
+    assert_eq!(committed.seq, seq(3));
+    assert_eq!(committed.value.created_at, time(121));
+    assert_eq!(committed.value.expires_at, time(2_592_121));
+    let db = db.crash_and_restart().unwrap();
+    assert!(run(db.is_claimed()).unwrap());
+    let user = authenticated(&db, 1).unwrap();
+    assert_eq!(user.role, InstanceRole::Admin);
+    assert!(matches!(
+        run(db.rotate_setup_token(request(), token(3))),
+        Err(DbError::Conflict)
+    ));
+    let audit = audit(&db);
+    assert_eq!(
+        audit[0].actor,
+        Actor::Braid {
+            component: BraidComponent::Settings
+        }
+    );
+    assert_eq!(audit[2].action, AuditAction::InstanceClaimed(user.id));
+    assert_eq!(audit[2].actor, Actor::Anonymous);
+    assert_eq!(audit[2].recorded_at, time(121));
+    assert_eq!(
+        log(&db).iter().map(|event| event.seq).collect::<Vec<_>>(),
+        [seq(1), seq(2), seq(3)]
+    );
+}
+
+#[test]
+fn ad_5_totp_and_recovery_are_spent_only_by_a_committed_grant() {
+    let (db, _) = claimed();
+    enroll(&db);
+    let pair = attempt("admin", "192.0.2.1");
+    let other = attempt("admin", "192.0.2.2");
+    for bucket in [&pair, &other] {
+        run(db.record_password_failure(request(), bucket.clone())).unwrap();
+    }
+    let before = log(&db);
+    let audit_before = audit(&db);
+    let totp = |id| {
+        run(db.redeem_totp_step(
+            request(),
+            SignInAttempt::Prepared {
+                proof: (proof(&db, pair.clone()), step(4, 100, 130)),
+                session: session(id),
+            },
+        ))
+    };
+    let recovery = |id| {
+        run(db.redeem_recovery_code(
+            request(),
+            SignInAttempt::Prepared {
+                proof: (
+                    proof(&db, pair.clone()),
+                    RecoveryCodeHash::from_bytes([4; 32]),
+                ),
+                session: session(id),
+            },
+        ))
+    };
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(totp(2), Err(DbError::Storage(_))));
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(recovery(3), Err(DbError::Storage(_))));
+    assert_eq!(log(&db), before);
+    assert_eq!(audit(&db), audit_before);
+    assert_eq!(
+        run(db.password_status(&pair)).unwrap(),
+        PasswordStatus::Ready { remaining: 4 }
+    );
+    assert!(authenticated(&db, 2).is_none());
+    assert!(authenticated(&db, 3).is_none());
+
+    let grant = totp(2).unwrap();
+    assert_eq!(grant.seq, seq(6));
+    assert!(matches!(grant.value, SignInOutcome::Granted(_)));
+    let grant = recovery(3).unwrap();
+    assert_eq!(grant.seq, seq(7));
+    assert!(matches!(grant.value, SignInOutcome::Granted(_)));
+    assert_eq!(totp(4).unwrap().value, SignInOutcome::Rejected);
+    check_denial(&db, SignInMethod::Totp, 8, time(100));
+    assert_eq!(recovery(5).unwrap().value, SignInOutcome::Rejected);
+    check_denial(&db, SignInMethod::RecoveryCode, 9, time(100));
+    assert_eq!(
+        run(db.password_status(&pair)).unwrap(),
+        PasswordStatus::Ready { remaining: 5 }
+    );
+    assert_eq!(
+        run(db.password_status(&other)).unwrap(),
+        PasswordStatus::Ready { remaining: 4 }
+    );
+}
+
+#[test]
+fn ad_5_invite_can_be_retried_after_abort_but_only_one_concurrent_claim_commits() {
+    let (db, _) = claimed();
+    let selector = InviteSelector([7; 16]);
+    let token = || InviteTokenHash::from_bytes([7; 32]);
+    run(db.issue_invite(mutation(), selector, token(), time(110))).unwrap();
+
+    assert!(matches!(
+        run(db.redeem_invite(
+            request(),
+            selector,
+            InviteTokenHash::from_bytes([8; 32]),
+            new_user(2, "member", None),
+        )),
+        Err(DbError::AuthenticationRejected)
+    ));
+    assert!(matches!(
+        run(db.redeem_invite(
+            request(),
+            selector,
+            token(),
+            new_user(2, "admin@example.org", None)
+        )),
+        Err(DbError::Conflict)
+    ));
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.redeem_invite(request(), selector, token(), new_user(2, "member", None))),
+        Err(DbError::Storage(_))
+    ));
+    assert!(run(db.lookup_login(&login("member"))).unwrap().is_none());
+    assert_eq!(log(&db).len(), 3);
+    assert_eq!(audit(&db).len(), 3);
+
+    let db = db.crash_and_restart().unwrap();
+    let start = Barrier::new(2);
+    let redeem = |id, name| {
+        start.wait();
+        run(db.redeem_invite(request(), selector, token(), new_user(id, name, None)))
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| redeem(2, "member"));
+        let second = redeem(3, "other");
+        (first.join().unwrap(), second)
+    });
+    let winner = match (first, second) {
+        (Ok(winner), Err(DbError::AuthenticationRejected))
+        | (Err(DbError::AuthenticationRejected), Ok(winner)) => winner,
+        outcomes => panic!("expected one committed invite redemption: {outcomes:?}"),
+    };
+    assert_eq!(winner.value.role, InstanceRole::Member);
+    assert_eq!(winner.seq, seq(4));
+    let db = db.crash_and_restart().unwrap();
+    let audit = audit(&db);
+    assert_eq!(audit.len(), 4);
+    assert_eq!(audit[3].actor, Actor::Anonymous);
+    assert_eq!(
+        audit[3].action,
+        AuditAction::InviteRedeemed(selector, winner.value.id)
+    );
+    assert!(matches!(
+        run(db.issue_invite(mutation(), selector, token(), time(110))),
+        Err(DbError::Conflict)
+    ));
+}
+
+#[test]
+fn ad_5_totp_removal_checks_the_writer_window_and_rolls_back_on_failure() {
+    let (db, clock) = claimed();
+    enroll(&db);
+    let before = account(&db, "admin");
+    let remove = |step| {
+        db.remove_totp(
+            mutation(),
+            before.id,
+            before.auth_version,
+            TotpRemovalProof::VerifiedStep(step),
+        )
+    };
+    assert!(matches!(
+        run(remove(step(3, 90, 120))),
+        Err(DbError::AuthenticationRejected)
+    ));
+    let queued = remove(step(4, 100, 110));
+    clock.set(110);
+    assert!(matches!(run(queued), Err(DbError::AuthenticationRejected)));
+
+    let new_step = || step(5, 110, 125);
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(run(remove(new_step())), Err(DbError::Storage(_))));
+    assert_eq!(account(&db, "admin"), before);
+    assert_eq!(log(&db).len(), 3);
+    assert_eq!(audit(&db).len(), 3);
+    assert!(
+        run(db.lookup_login(&login("admin")))
+            .unwrap()
+            .unwrap()
+            .totp
+            .is_some()
+    );
+    assert_eq!(run(remove(new_step())).unwrap().seq, seq(4));
+    assert!(
+        run(db.lookup_login(&login("admin")))
+            .unwrap()
+            .unwrap()
+            .totp
+            .is_none()
+    );
+    assert_ne!(account(&db, "admin").auth_version, before.auth_version);
+}
+
+fn register_passkey(db: &MemDb, key: &PasskeyId) {
+    let user = account(db, "admin");
+    run(db.register_passkey(
+        mutation(),
+        user.id,
+        user.auth_version,
+        key.clone(),
+        PasskeyState::from_bytes(vec![1]),
+        time(150),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn ad_5_passkey_challenge_state_and_grant_recover_together() {
+    let (db, clock) = claimed();
+    let key = PasskeyId::from_bytes(vec![1]);
+    register_passkey(&db, &key);
+    let snapshot = |db: &MemDb| run(db.get_passkey(user_id(1), &key)).unwrap().unwrap();
+    let sign_in = |db: &MemDb, id| {
+        let prior = snapshot(db);
+        run(db.use_passkey(
+            request(),
+            SignInAttempt::Prepared {
+                proof: PasskeyProof {
+                    user: user_id(1),
+                    auth_version: prior.auth_version,
+                    key: key.clone(),
+                    key_version: prior.version,
+                    challenge_id: [3; 32],
+                    expires_at: time(110),
+                    updated_state: PasskeyState::from_bytes(vec![2]),
+                },
+                session: session(id),
+            },
+        ))
+    };
+    let original_version = snapshot(&db).version;
+    assert!(matches!(sign_in(&db, 1), Err(DbError::Conflict)));
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(sign_in(&db, 2), Err(DbError::Storage(_))));
+    let db = db.crash_and_restart().unwrap();
+    assert_eq!(snapshot(&db).state.as_bytes(), &[1]);
+    assert_eq!(snapshot(&db).version, original_version);
+    assert!(authenticated(&db, 2).is_none());
+    assert_eq!(log(&db).len(), 3);
+    assert_eq!(audit(&db).len(), 3);
+
+    let committed = sign_in(&db, 2).unwrap();
+    assert_eq!(committed.seq, seq(4));
+    assert!(matches!(committed.value, SignInOutcome::Granted(_)));
+    let db = db.crash_and_restart().unwrap();
+    assert_eq!(snapshot(&db).state.as_bytes(), &[2]);
+    assert!(snapshot(&db).version > original_version);
+    assert!(authenticated(&db, 2).is_some());
+    let used_version = snapshot(&db).version;
+    run(db.remove_passkey(mutation(), user_id(1), &key)).unwrap();
+    register_passkey(&db, &key);
+    assert!(snapshot(&db).version > used_version);
+
+    clock.set(110);
+    assert_eq!(sign_in(&db, 3).unwrap().value, SignInOutcome::Rejected);
+    clock.set(100);
+    assert_eq!(sign_in(&db, 3).unwrap().value, SignInOutcome::Rejected);
+    check_denial(&db, SignInMethod::Passkey, 8, time(100));
+    assert!(authenticated(&db, 3).is_none());
+    assert_eq!(snapshot(&db).state.as_bytes(), &[1]);
+
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.use_passkey(request(), SignInAttempt::Rejected)),
+        Err(DbError::Storage(_))
+    ));
+    assert_eq!(log(&db).len(), 8);
+    assert_eq!(audit(&db).len(), 8);
+    assert_eq!(
+        run(db.use_passkey(request(), SignInAttempt::Rejected))
+            .unwrap()
+            .value,
+        SignInOutcome::Rejected
+    );
+    check_denial(&db, SignInMethod::Passkey, 9, time(100));
+}
+
+#[test]
+fn ad_6_disable_revokes_sessions_and_refuses_every_grant() {
+    let (db, _) = claimed();
+    let key = PasskeyId::from_bytes(vec![1]);
+    register_passkey(&db, &key);
+    let password = || proof(&db, attempt("admin", "192.0.2.1"));
+    let initial = run(db.create_web_session(request(), password(), session(2))).unwrap();
+    assert!(matches!(initial.value, SignInOutcome::Granted(_)));
+    enroll(&db);
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.disable_user(mutation(), user_id(1))),
+        Err(DbError::Storage(_))
+    ));
+    assert_eq!(account(&db, "admin").status, AccountStatus::Enabled);
+    assert!(authenticated(&db, 1).is_some());
+    assert!(authenticated(&db, 2).is_some());
+
+    let enabled_version = account(&db, "admin").auth_version;
+    run(db.disable_user(mutation(), user_id(1))).unwrap();
+    let disabled = account(&db, "admin");
+    assert_eq!(disabled.status, AccountStatus::Disabled);
+    assert_ne!(disabled.auth_version, enabled_version);
+    // Use live versions throughout: version checks alone do not establish safety.
+    let denied = [
+        run(db.create_web_session(request(), password(), session(3)))
+            .unwrap()
+            .value,
+        run(db.redeem_totp_step(
+            request(),
+            SignInAttempt::Prepared {
+                proof: (password(), step(4, 100, 130)),
+                session: session(3),
+            },
+        ))
+        .unwrap()
+        .value,
+        run(db.redeem_recovery_code(
+            request(),
+            SignInAttempt::Prepared {
+                proof: (password(), RecoveryCodeHash::from_bytes([4; 32])),
+                session: session(3),
+            },
+        ))
+        .unwrap()
+        .value,
+        run(db.use_passkey(
+            request(),
+            SignInAttempt::Prepared {
+                proof: PasskeyProof {
+                    user: disabled.id,
+                    auth_version: disabled.auth_version,
+                    key_version: run(db.get_passkey(disabled.id, &key))
+                        .unwrap()
+                        .unwrap()
+                        .version,
+                    key,
+                    challenge_id: [3; 32],
+                    expires_at: time(110),
+                    updated_state: PasskeyState::from_bytes(vec![2]),
+                },
+                session: session(3),
+            },
+        ))
+        .unwrap()
+        .value,
+    ];
+    assert_eq!(denied, [SignInOutcome::Rejected; 4]);
+    for id in [1, 2, 3] {
+        assert!(authenticated(&db, id).is_none());
+    }
+    assert!(
+        run(db.list_web_sessions(disabled.id, page(None, 10)))
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(account(&db, "admin"), disabled);
+}
+
+#[test]
+fn d47_paused_password_attempts_audit_without_extending_the_pause() {
+    let (db, clock) = claimed();
+    let pair = attempt("admin@example.org", "192.0.2.1");
+    let unknown = attempt("unknown", "192.0.2.1");
+    for remaining in [4, 3, 2, 1] {
+        for attempt in [&pair, &unknown] {
+            assert_eq!(
+                run(db.record_password_failure(request(), attempt.clone()))
+                    .unwrap()
+                    .value,
+                PasswordStatus::Ready { remaining },
+            );
+        }
+    }
+    let until = time(1000);
+    for attempt in [&pair, &unknown] {
+        assert_eq!(
+            run(db.record_password_failure(request(), attempt.clone()))
+                .unwrap()
+                .value,
+            PasswordStatus::Paused { until },
+        );
+    }
+    clock.set(105);
+    assert_eq!(
+        run(db.record_password_failure(request(), pair.clone()))
+            .unwrap()
+            .value,
+        PasswordStatus::Paused { until },
+    );
+    assert_eq!(audit(&db)[12].action, AuditAction::PasswordFailure);
+    assert_eq!(audit(&db)[12].recorded_at, time(105));
+    assert_eq!(audit(&db)[12].result, AuditResult::Denied);
+    let sign_in = |expires_at| {
+        let mut proof = proof(&db, pair.clone());
+        proof.expires_at = expires_at;
+        db.create_web_session(request(), proof, session(2))
+    };
+    assert_eq!(
+        run(sign_in(time(1100))).unwrap().value,
+        SignInOutcome::PasswordPaused { until },
+    );
+    check_denial(&db, SignInMethod::Password, 14, time(105));
+    assert!(authenticated(&db, 2).is_none());
+
+    let waiting = sign_in(time(1000));
+    clock.set(1000);
+    assert_eq!(run(waiting).unwrap().value, SignInOutcome::Rejected);
+    check_denial(&db, SignInMethod::Password, 15, time(1000));
+    assert_eq!(
+        run(db.password_status(&pair)).unwrap(),
+        PasswordStatus::Ready { remaining: 5 }
+    );
+    let successful = run(sign_in(time(1100))).unwrap().value;
+    assert!(
+        matches!(successful, SignInOutcome::Granted(session) if session.created_at == time(1000))
+    );
+}
+
+#[test]
+fn op_6_visibility_and_checkpoints_survive_restart_without_sequence_gaps() {
+    let (db, _) = database();
+    let consumer = SubscriberId::new("notifications").unwrap();
+    let set = |expected, value| run(db.set_feature_flag(mutation(), "example", expected, value));
+    assert_eq!(set(None, false).unwrap().seq, seq(1));
+    let version = run(db.feature_flag("example")).unwrap().unwrap().version;
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(set(Some(version), true), Err(DbError::Storage(_))));
+    assert!(!run(db.feature_flag("example")).unwrap().unwrap().value);
+    assert_eq!(log(&db).len(), 1);
+    assert_eq!(audit(&db).len(), 1);
+    assert_eq!(set(Some(version), true).unwrap().seq, seq(2));
+    assert_eq!(run(db.append_outbox(mutation())).unwrap().seq, seq(3));
+    run(db.advance_subscriber_cursor(&consumer, None, seq(1))).unwrap();
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.advance_subscriber_cursor(&consumer, Some(seq(1)), seq(2))),
+        Err(DbError::Storage(_))
+    ));
+    let db = db.crash_and_restart().unwrap();
+    assert!(run(db.feature_flag("example")).unwrap().unwrap().value);
+    assert_eq!(run(db.subscriber_cursor(&consumer)).unwrap(), Some(seq(1)));
+    let first = run(db.read_outbox(page(Some(seq(1)), 1))).unwrap();
+    assert_eq!(
+        first.items[0].kind,
+        OutboxKind::Change(AuditAction::FeatureFlagSet("example".into()))
+    );
+    assert_eq!(first.next, Some(seq(2)));
+    let last = run(db.read_outbox(page(first.next, 1))).unwrap();
+    assert_eq!(last.items[0].kind, OutboxKind::InvalidateInstance);
+    assert_eq!(last.next, None);
+    assert_eq!(audit(&db).len(), 2);
+    assert!(matches!(
+        run(db.read_outbox(page(Some(seq(4)), 1))),
+        Err(DbError::InvalidCursor)
+    ));
+    db.prune_outbox_through(seq(2)).unwrap();
+    assert!(matches!(
+        run(db.read_outbox(page(Some(seq(1)), 1))),
+        Err(DbError::CursorExpired { resume_after }) if resume_after == seq(3)
+    ));
+    assert_eq!(run(db.read_outbox(page(Some(seq(2)), 1))).unwrap(), last);
+    assert_eq!(audit(&db).len(), 2);
+    db.prune_outbox_through(seq(3)).unwrap();
+    assert_eq!(run(db.append_outbox(mutation())).unwrap().seq, seq(4));
+}

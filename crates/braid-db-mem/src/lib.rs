@@ -1,1 +1,736 @@
-//! Provides the in-memory reference database for simulation.
+//! In-memory reference database for conformance tests and simulation.
+
+mod state;
+
+use braid_db::*;
+use braid_rt::Clock;
+use braid_types::{Actor, BraidComponent, Timestamp, UserId, WebSessionId};
+use state::{
+    Credential, Invite, PasskeySlot, PasswordFactor, State, Totp, after, checked_version,
+    next_version, page,
+};
+use std::{
+    io,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+/// Ordered in-memory storage with one linearization point per operation.
+///
+/// A clone is another handle to the same database. The adapter does not
+/// suspend while holding the state lock or read ambient time. This is a
+/// reference adapter, not a scalable store: writes copy the committed state
+/// into a private working snapshot before applying changes.
+#[derive(Clone)]
+pub struct MemDb {
+    store: Arc<Mutex<Store>>,
+    clock: Arc<dyn Clock>,
+}
+
+#[derive(Default)]
+struct Store {
+    committed: State,
+    fail_next: bool,
+}
+
+impl MemDb {
+    /// Opens an empty database using the supplied clock for write-time checks.
+    pub fn new(clock: impl Clock + 'static) -> Self {
+        Self {
+            store: Arc::default(),
+            clock: Arc::new(clock),
+        }
+    }
+
+    /// Injects a storage error at the next otherwise-successful write's commit
+    /// boundary. Reads and rejected writes do not consume this fault.
+    pub fn fail_next_transaction(&self) -> Result<(), DbError> {
+        self.lock()?.fail_next = true;
+        Ok(())
+    }
+
+    /// Reopens the same simulated durable store after a crash between
+    /// operations. The simulator must stop the old shell's tasks separately.
+    /// Pending fault injection is discarded; the store retains only commits.
+    pub fn crash_and_restart(&self) -> Result<Self, DbError> {
+        self.lock()?.fail_next = false;
+        Ok(self.clone())
+    }
+
+    /// Simulates retention pruning through a committed outbox position.
+    /// Audit rows and consumer checkpoints have independent retention.
+    pub fn prune_outbox_through(&self, through: OutboxSeq) -> Result<(), DbError> {
+        self.transaction(|state, _| {
+            if Some(through) > state.head() {
+                return Err(DbError::InvalidCursor);
+            }
+            if Some(through) > state.pruned_through {
+                state.outbox.retain(|seq, _| *seq > through);
+                state.pruned_through = Some(through);
+            }
+            Ok(())
+        })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Store>, DbError> {
+        self.store
+            .lock()
+            .map_err(|_| storage_error("in-memory database lock poisoned"))
+    }
+
+    fn read<T>(&self, operation: impl FnOnce(&State) -> Result<T, DbError>) -> Result<T, DbError> {
+        let store = self.lock()?;
+        operation(&store.committed)
+    }
+
+    fn transaction<T>(
+        &self,
+        operation: impl FnOnce(&mut State, Timestamp) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let mut store = self.lock()?;
+        let mut staged = store.committed.clone();
+        let value = operation(&mut staged, self.clock.now())?;
+        if std::mem::take(&mut store.fail_next) {
+            return Err(storage_error("injected failure before in-memory commit"));
+        }
+        store.committed = staged;
+        Ok(value)
+    }
+
+    fn change<T>(
+        &self,
+        mutation: Mutation,
+        operation: impl FnOnce(&mut State, Timestamp) -> Result<(T, AuditAction), DbError>,
+    ) -> Result<Committed<T>, DbError> {
+        self.transaction(|state, now| {
+            let (value, action) = operation(state, now)?;
+            state.record_change(mutation, now, action, value)
+        })
+    }
+
+    fn audited_sign_in<P>(
+        &self,
+        request: Request,
+        method: SignInMethod,
+        attempt: SignInAttempt<P>,
+        grant: impl FnOnce(
+            &mut State,
+            Timestamp,
+            P,
+            NewWebSession,
+        ) -> Result<(UserId, WebSession), DbError>,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.transaction(|state, now| {
+            let result = match attempt {
+                SignInAttempt::Prepared { proof, session } => grant(state, now, proof, session),
+                SignInAttempt::Rejected => Err(DbError::AuthenticationRejected),
+            };
+            let (actor, action, outcome) = match result {
+                Ok((user, session)) => (
+                    Actor::User { user },
+                    AuditAction::SignedIn(user, session.id),
+                    SignInOutcome::Granted(session),
+                ),
+                // Grant helpers return these denials before modifying the snapshot.
+                Err(DbError::AuthenticationRejected) => (
+                    Actor::Anonymous,
+                    AuditAction::SignInDenied(method),
+                    SignInOutcome::Rejected,
+                ),
+                Err(DbError::PasswordPaused { until }) => (
+                    Actor::Anonymous,
+                    AuditAction::SignInDenied(method),
+                    SignInOutcome::PasswordPaused { until },
+                ),
+                Err(other) => return Err(other),
+            };
+            state.record_change(Mutation { request, actor }, now, action, outcome)
+        })
+    }
+}
+
+fn storage_error(message: &'static str) -> DbError {
+    DbError::Storage(Box::new(io::Error::other(message)))
+}
+
+impl Db for MemDb {
+    async fn is_claimed(&self) -> Result<bool, DbError> {
+        self.read(|state| Ok(!state.accounts.is_empty()))
+    }
+
+    async fn rotate_setup_token(
+        &self,
+        request: Request,
+        hash: SetupTokenHash,
+    ) -> Result<Committed<()>, DbError> {
+        let actor = Actor::Braid {
+            component: BraidComponent::Settings,
+        };
+        self.change(Mutation { actor, request }, |state, _| {
+            if !state.accounts.is_empty() {
+                return Err(DbError::Conflict);
+            }
+            state.setup_token = Some(hash.into());
+            Ok(((), AuditAction::SetupTokenRotated))
+        })
+    }
+
+    async fn create_first_admin(
+        &self,
+        request: Request,
+        token: SetupTokenHash,
+        user: NewUser,
+        session: NewWebSession,
+    ) -> Result<Committed<WebSession>, DbError> {
+        self.change(
+            Mutation {
+                actor: Actor::Anonymous,
+                request,
+            },
+            |state, now| {
+                if !state.accounts.is_empty()
+                    || !state
+                        .setup_token
+                        .as_ref()
+                        .is_some_and(|hash| hash.ct_eq(&token))
+                {
+                    return Err(DbError::AuthenticationRejected);
+                }
+                state.setup_token = None;
+                let admin = state.insert_account(user, InstanceRole::Admin)?;
+                let session = state.grant_session(admin.id, session, now)?;
+                Ok((session, AuditAction::InstanceClaimed(admin.id)))
+            },
+        )
+    }
+
+    async fn create_user(
+        &self,
+        mutation: Mutation,
+        user: NewUser,
+    ) -> Result<Committed<User>, DbError> {
+        self.change(mutation, |state, _| {
+            if state.accounts.is_empty() {
+                return Err(DbError::Conflict);
+            }
+            let user = state.insert_account(user, InstanceRole::Member)?;
+            let action = AuditAction::UserCreated(user.id);
+            Ok((user, action))
+        })
+    }
+
+    async fn issue_invite(
+        &self,
+        mutation: Mutation,
+        selector: InviteSelector,
+        hash: InviteTokenHash,
+        expires_at: Timestamp,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, now| {
+            if state.accounts.is_empty() || state.invites.contains_key(&selector) {
+                return Err(DbError::Conflict);
+            }
+            if expires_at <= now {
+                return Err(DbError::InvalidInput);
+            }
+            state.invites.insert(
+                selector,
+                Some(Invite {
+                    hash: hash.into(),
+                    expires_at,
+                }),
+            );
+            Ok(((), AuditAction::InviteIssued(selector)))
+        })
+    }
+
+    async fn redeem_invite(
+        &self,
+        request: Request,
+        selector: InviteSelector,
+        hash: InviteTokenHash,
+        user: NewUser,
+    ) -> Result<Committed<User>, DbError> {
+        self.change(
+            Mutation {
+                request,
+                actor: Actor::Anonymous,
+            },
+            |state, now| {
+                let invite = state
+                    .invites
+                    .get_mut(&selector)
+                    .ok_or(DbError::AuthenticationRejected)?;
+                if !invite
+                    .as_ref()
+                    .is_some_and(|invite| now < invite.expires_at && invite.hash.ct_eq(&hash))
+                {
+                    return Err(DbError::AuthenticationRejected);
+                }
+                *invite = None;
+                let user = state.insert_account(user, InstanceRole::Member)?;
+                let action = AuditAction::InviteRedeemed(selector, user.id);
+                Ok((user, action))
+            },
+        )
+    }
+
+    async fn disable_user(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, _| {
+            let account = state.account_mut(user)?;
+            if !account.enabled() {
+                return Err(DbError::Conflict);
+            }
+            account.user.status = AccountStatus::Disabled;
+            account.advance_version()?;
+            for session in state
+                .sessions
+                .values_mut()
+                .filter(|session| session.user == user)
+            {
+                session.revoked = true;
+            }
+            Ok(((), AuditAction::UserDisabled(user)))
+        })
+    }
+
+    async fn lookup_login(&self, login: &LoginKey) -> Result<Option<Login>, DbError> {
+        self.read(|state| {
+            Ok(state
+                .logins
+                .get(login)
+                .and_then(|user| state.accounts.get(user))
+                .map(|account| account.login()))
+        })
+    }
+
+    async fn password_status(&self, attempt: &PasswordAttempt) -> Result<PasswordStatus, DbError> {
+        self.read(|state| Ok(state.throttle(attempt).status(self.clock.now())))
+    }
+
+    async fn record_password_failure(
+        &self,
+        request: Request,
+        attempt: PasswordAttempt,
+    ) -> Result<Committed<PasswordStatus>, DbError> {
+        self.change(
+            Mutation {
+                actor: Actor::Anonymous,
+                request,
+            },
+            |state, now| {
+                let status = match state.throttle(&attempt).after_failure(now) {
+                    Ok(throttle) => {
+                        state.throttles.insert(attempt, throttle);
+                        throttle.stored()
+                    }
+                    Err(DbError::PasswordPaused { until }) => PasswordStatus::Paused { until },
+                    Err(other) => return Err(other),
+                };
+                Ok((status, AuditAction::PasswordFailure))
+            },
+        )
+    }
+
+    async fn set_password(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        password: PasswordHash,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, _| {
+            let account = state.account_mut(user)?;
+            if account.user.auth_version != expected_auth_version {
+                return Err(DbError::Conflict);
+            }
+            account.advance_version()?;
+            account.password = password.into();
+            Ok(((), AuditAction::PasswordSet(user)))
+        })
+    }
+
+    async fn enroll_totp(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        enrollment: TotpEnrollment,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, now| {
+            let account = state.account_mut(user)?;
+            if !account.matches_active_version(expected_auth_version) || account.totp.is_some() {
+                return Err(DbError::Conflict);
+            }
+            account.totp = Some(Totp::new(enrollment, now)?);
+            account.advance_version()?;
+            Ok(((), AuditAction::TotpEnrolled(user)))
+        })
+    }
+
+    async fn remove_totp(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        proof: TotpRemovalProof,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, now| {
+            let account = state.account_mut(user)?;
+            let enabled = account.enabled();
+            let totp = account.totp.as_mut().ok_or(DbError::NotFound)?;
+            if account.user.auth_version != expected_auth_version {
+                return Err(DbError::Conflict);
+            }
+            if !enabled {
+                return Err(DbError::AuthenticationRejected);
+            }
+            match proof {
+                TotpRemovalProof::VerifiedStep(step) => totp.spend_step(&step, now)?,
+                TotpRemovalProof::RecoveryCode(code) => totp.spend_recovery(&code)?,
+            }
+            account.totp = None;
+            account.advance_version()?;
+            Ok(((), AuditAction::TotpRemoved(user)))
+        })
+    }
+
+    async fn create_web_session(
+        &self,
+        request: Request,
+        password: PasswordProof,
+        session: NewWebSession,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.audited_sign_in(
+            request,
+            SignInMethod::Password,
+            SignInAttempt::Prepared {
+                proof: password,
+                session,
+            },
+            |state, now, password, session| {
+                let user = password.user;
+                let session = state.grant_password(password, PasswordFactor::None, session, now)?;
+                Ok((user, session))
+            },
+        )
+    }
+
+    async fn redeem_totp_step(
+        &self,
+        request: Request,
+        attempt: SignInAttempt<(PasswordProof, VerifiedTotpStep)>,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.audited_sign_in(
+            request,
+            SignInMethod::Totp,
+            attempt,
+            |state, now, (password, step), session| {
+                let user = password.user;
+                let session =
+                    state.grant_password(password, PasswordFactor::Totp(step), session, now)?;
+                Ok((user, session))
+            },
+        )
+    }
+
+    async fn redeem_recovery_code(
+        &self,
+        request: Request,
+        attempt: SignInAttempt<(PasswordProof, RecoveryCodeHash)>,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.audited_sign_in(
+            request,
+            SignInMethod::RecoveryCode,
+            attempt,
+            |state, now, (password, code), session| {
+                let user = password.user;
+                let session =
+                    state.grant_password(password, PasswordFactor::Recovery(code), session, now)?;
+                Ok((user, session))
+            },
+        )
+    }
+
+    async fn register_passkey(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        key: PasskeyId,
+        credential: PasskeyState,
+        challenge_expires_at: Timestamp,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, now| {
+            let account = state.account_mut(user)?;
+            if !account.matches_active_version(expected_auth_version) {
+                return Err(DbError::Conflict);
+            }
+            if now >= challenge_expires_at {
+                return Err(DbError::AuthenticationRejected);
+            }
+            account.advance_version()?;
+            let prior = state.passkeys.get(&key);
+            if prior.is_some_and(|slot| slot.credential.is_some()) {
+                return Err(DbError::Conflict);
+            }
+            let version = next_version(prior.map(|slot| slot.version))?;
+            state.passkeys.insert(
+                key,
+                PasskeySlot {
+                    version,
+                    credential: Some(Credential {
+                        user,
+                        state: credential.into(),
+                    }),
+                },
+            );
+            Ok(((), AuditAction::PasskeyRegistered(user)))
+        })
+    }
+
+    async fn remove_passkey(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        key: &PasskeyId,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, _| {
+            let slot = state
+                .passkeys
+                .get_mut(key)
+                .filter(|slot| slot.owned_by(user).is_some())
+                .ok_or(DbError::NotFound)?;
+            slot.credential = None;
+            state.account_mut(user)?.advance_version()?;
+            Ok(((), AuditAction::PasskeyRemoved(user)))
+        })
+    }
+
+    async fn get_passkey(&self, user: UserId, key: &PasskeyId) -> Result<Option<Passkey>, DbError> {
+        self.read(|state| {
+            Ok(state.accounts.get(&user).and_then(|account| {
+                state
+                    .passkeys
+                    .get(key)
+                    .and_then(|slot| slot.snapshot(key, &account.user))
+            }))
+        })
+    }
+
+    async fn list_passkeys(
+        &self,
+        user: UserId,
+        request: PageRequest<PasskeyId>,
+    ) -> Result<Page<Passkey, PasskeyId>, DbError> {
+        self.read(|state| {
+            let account = state.accounts.get(&user).ok_or(DbError::NotFound)?;
+            let entries = after(&state.passkeys, request.after).filter_map(|(key, slot)| {
+                slot.snapshot(key, &account.user)
+                    .map(|record| (key, record))
+            });
+            Ok(page(entries, request.limit))
+        })
+    }
+
+    async fn use_passkey(
+        &self,
+        request: Request,
+        attempt: SignInAttempt<PasskeyProof>,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.audited_sign_in(
+            request,
+            SignInMethod::Passkey,
+            attempt,
+            |state, now, proof, session| {
+                if now >= proof.expires_at
+                    || !state
+                        .accounts
+                        .get(&proof.user)
+                        .is_some_and(|account| account.matches_active_version(proof.auth_version))
+                {
+                    return Err(DbError::AuthenticationRejected);
+                }
+                let slot = state
+                    .passkeys
+                    .get_mut(&proof.key)
+                    .filter(|slot| {
+                        slot.version == proof.key_version && slot.owned_by(proof.user).is_some()
+                    })
+                    .ok_or(DbError::AuthenticationRejected)?;
+                if !state.spent_challenges.insert(proof.challenge_id) {
+                    return Err(DbError::AuthenticationRejected);
+                }
+                slot.version = next_version(Some(slot.version))?;
+                slot.credential = Some(Credential {
+                    user: proof.user,
+                    state: proof.updated_state.into(),
+                });
+                let session = state.grant_session(proof.user, session, now)?;
+                Ok((proof.user, session))
+            },
+        )
+    }
+
+    async fn lookup_web_session(
+        &self,
+        id: WebSessionId,
+        hash: &WebSessionHash,
+    ) -> Result<Option<User>, DbError> {
+        self.read(|state| {
+            let now = self.clock.now();
+            Ok(state
+                .sessions
+                .get(&id)
+                .filter(|session| session.live_at(now) && session.hash.ct_eq(hash))
+                .and_then(|session| state.accounts.get(&session.user))
+                .filter(|account| account.enabled())
+                .map(|account| account.user.clone()))
+        })
+    }
+
+    async fn list_web_sessions(
+        &self,
+        user: UserId,
+        request: PageRequest<WebSessionId>,
+    ) -> Result<Page<WebSession, WebSessionId>, DbError> {
+        self.read(|state| {
+            if !state.accounts.contains_key(&user) {
+                return Err(DbError::NotFound);
+            }
+            let now = self.clock.now();
+            let entries = after(&state.sessions, request.after)
+                .filter(|(_, session)| session.user == user && session.live_at(now))
+                .map(|(id, session)| (id, session.meta));
+            Ok(page(entries, request.limit))
+        })
+    }
+
+    async fn revoke_web_session(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        id: WebSessionId,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, _| {
+            let session = state
+                .sessions
+                .get_mut(&id)
+                .filter(|session| session.user == user && !session.revoked)
+                .ok_or(DbError::NotFound)?;
+            session.revoked = true;
+            Ok(((), AuditAction::WebSessionRevoked(user, id)))
+        })
+    }
+
+    async fn list_audit(
+        &self,
+        request: PageRequest<OutboxSeq>,
+    ) -> Result<Page<AuditEntry, OutboxSeq>, DbError> {
+        self.read(|state| {
+            let entries =
+                after(&state.audit, request.after).map(|(seq, entry)| (seq, entry.clone()));
+            Ok(page(entries, request.limit))
+        })
+    }
+
+    async fn append_outbox(&self, mutation: Mutation) -> Result<Committed<()>, DbError> {
+        self.transaction(|state, _| {
+            let seq = state.append(mutation.actor, OutboxKind::InvalidateInstance)?;
+            Ok(Committed { value: (), seq })
+        })
+    }
+
+    async fn read_outbox(
+        &self,
+        request: PageRequest<OutboxSeq>,
+    ) -> Result<Page<OutboxEvent, OutboxSeq>, DbError> {
+        self.read(|state| {
+            let head = state.head();
+            if request.after > head {
+                return Err(DbError::InvalidCursor);
+            }
+            if let Some(head) = head
+                && request.after < state.pruned_through
+            {
+                return Err(DbError::CursorExpired { resume_after: head });
+            }
+            let entries =
+                after(&state.outbox, request.after).map(|(seq, event)| (seq, event.clone()));
+            Ok(page(entries, request.limit))
+        })
+    }
+
+    async fn subscriber_cursor(
+        &self,
+        subscriber: &SubscriberId,
+    ) -> Result<Option<OutboxSeq>, DbError> {
+        self.read(|state| Ok(state.checkpoints.get(subscriber).copied()))
+    }
+
+    async fn advance_subscriber_cursor(
+        &self,
+        subscriber: &SubscriberId,
+        expected: Option<OutboxSeq>,
+        through: OutboxSeq,
+    ) -> Result<(), DbError> {
+        self.transaction(|state, _| {
+            let current = state.checkpoints.get(subscriber).copied();
+            if current != expected || current > Some(through) {
+                return Err(DbError::Conflict);
+            }
+            if Some(through) > state.head() {
+                return Err(DbError::InvalidCursor);
+            }
+            if current != Some(through) {
+                state.checkpoints.insert(subscriber.clone(), through);
+            }
+            Ok(())
+        })
+    }
+
+    async fn instance_settings(&self) -> Result<Option<Versioned<InstanceSettings>>, DbError> {
+        self.read(|state| Ok(state.settings.clone()))
+    }
+
+    async fn set_instance_settings(
+        &self,
+        mutation: Mutation,
+        expected: Option<u64>,
+        value: InstanceSettings,
+    ) -> Result<Committed<u64>, DbError> {
+        self.change(mutation, |state, _| {
+            let version = checked_version(state.settings.as_ref(), expected)?;
+            state.settings = Some(Versioned { version, value });
+            Ok((version, AuditAction::InstanceSettingsSet))
+        })
+    }
+
+    async fn feature_flag(&self, name: &str) -> Result<Option<Versioned<bool>>, DbError> {
+        self.read(|state| Ok(state.flags.get(name).cloned()))
+    }
+
+    async fn set_feature_flag(
+        &self,
+        mutation: Mutation,
+        name: &str,
+        expected: Option<u64>,
+        value: bool,
+    ) -> Result<Committed<u64>, DbError> {
+        self.change(mutation, |state, _| {
+            let version = checked_version(state.flags.get(name), expected)?;
+            state
+                .flags
+                .insert(name.to_owned(), Versioned { version, value });
+            Ok((version, AuditAction::FeatureFlagSet(name.to_owned())))
+        })
+    }
+
+    async fn schema_version(&self) -> Result<u32, DbError> {
+        // There are no schema migrations for this adapter.
+        self.read(|_| Ok(0))
+    }
+}

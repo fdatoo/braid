@@ -84,6 +84,11 @@ dependencies = [
 [[package]]
 name = "braid-db-mem"
 version = "0.1.0"
+dependencies = [
+ "braid-db",
+ "braid-rt",
+ "braid-types",
+]
 
 [[package]]
 name = "braid-db-sqlite"
