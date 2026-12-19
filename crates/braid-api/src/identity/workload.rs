@@ -15,7 +15,6 @@ use std::{
 };
 
 const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8));
-const SEEDS: [u64; 3] = [0, 1, 42];
 
 struct ScriptVerifier {
     rt: SimRuntime,
@@ -137,7 +136,7 @@ fn simulate<F: Future<Output = ()> + Send + 'static>(
 
 #[test]
 fn dst_d47_unknown_and_known_password_failures_are_observationally_identical() {
-    for seed in SEEDS {
+    for seed in crate::simulation_seeds() {
         for login in ["  Person ", " Unknown "] {
             simulate(seed, async |rt, db| {
                 provision(&db).await;
@@ -184,7 +183,7 @@ fn dst_d47_unknown_and_known_password_failures_are_observationally_identical() {
 
 #[test]
 fn dst_ad_6_disabled_account_is_denied_before_or_during_password_verification() {
-    for seed in SEEDS {
+    for seed in crate::simulation_seeds() {
         for during_verification in [false, true] {
             simulate(seed, async move |rt, db| {
                 provision(&db).await;
@@ -330,7 +329,7 @@ fn dst_pending_password_bearer_is_exposed_only_after_commit_and_keeps_failures()
 
 #[test]
 fn dst_password_sign_in_crashes_before_commit_or_before_reply() {
-    for seed in SEEDS {
+    for seed in crate::simulation_seeds() {
         for after_commit in [false, true] {
             let mut sim = Simulation::new(seed);
             let rt = sim.runtime();

@@ -11,7 +11,8 @@ the `Justfile`, so the same entry points run locally.
 | `just deny` | `cargo deny` checks, including RustSec advisories. There are no advisory exceptions. |
 | `just dst` | Seed runner regression tests and runtime replay with fixed and fresh seeds. |
 | `just pbt` | Compare authorization with its independent model and run the database conformance suite against the memory adapter. |
-| `just diff`, `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |
+| `just adv` | Check exact password input types, including rejection of duplicate and nested fields. |
+| `just diff`, `just load-constrained` | Bootstrap slots for pending suites. |
 | `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
 
 Install `just`, Rust via rustup (the version is in `rust-toolchain.toml`),
@@ -45,7 +46,7 @@ check seed selection, dispatch and replay reporting, not simulator behavior.
 | DST | BRA-31, BRA-58 |
 | PBT | Authorization and the memory self-check run now. Cross-backend comparisons require SQLite. |
 | DIFF | Git M1 |
-| ADV | BRA-29 |
+| ADV | Password inputs run now. HTTP transport checks join in BRA-29. |
 | LOAD-constrained | BRA-52, BRA-59 |
 
 Wire real workloads into the corresponding `just` recipe as they are

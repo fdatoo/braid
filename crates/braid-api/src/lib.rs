@@ -14,3 +14,12 @@ pub use registry::{
 #[cfg(doctest)]
 #[doc = include_str!("../tests/registrations.md")]
 mod registration_checks {}
+
+#[cfg(test)]
+fn simulation_seeds() -> Vec<u64> {
+    match std::env::var("BRAID_SEED") {
+        Ok(seed) => vec![seed.parse().expect("BRAID_SEED must be a u64")],
+        Err(std::env::VarError::NotPresent) => vec![0, 1, 42],
+        Err(error) => panic!("invalid BRAID_SEED: {error}"),
+    }
+}
