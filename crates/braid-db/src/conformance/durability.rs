@@ -59,17 +59,25 @@ impl Write {
         let slot = |user: u8, offset| 2_000 + u64::from(user) * 100 + offset;
         let selector = |user| InviteSelector([user; 16]);
         Ok(match self {
-            Self::RotateSetup => db.rotate_setup_token(request(1), setup_token(1)).await?.seq,
-            Self::Claim => {
-                db.create_first_admin(request(2), setup_token(1), new_user(1), session(1))
+            Self::RotateSetup => {
+                db.rotate_setup_token(request(1), setup_issued(1))
                     .await?
                     .seq
+            }
+            Self::Claim => {
+                let session = session(1);
+                let hint = session.display_hint;
+                let claim = db
+                    .create_first_admin(request(2), setup_token(1), new_user(1), session)
+                    .await?;
+                assert_eq!(claim.value.display_hint, hint);
+                claim.seq
             }
             Self::Invite(user) => {
                 db.issue_invite(
                     admin_mutation(slot(user, 0)),
                     selector(user),
-                    invite_token(user),
+                    invite_issued(user),
                     time(NOW + 30),
                 )
                 .await?
@@ -86,14 +94,22 @@ impl Write {
                 .seq
             }
             Self::Grant(user) => {
+                let session = session(user.into());
+                let hint = session.display_hint;
                 let grant = db
                     .create_web_session(
                         request(slot(user, 2)),
                         proof(user.into(), 1, 4, NOW + 30),
-                        session(user.into()),
+                        session,
                     )
                     .await?;
-                assert!(matches!(grant.value, SignInOutcome::Granted(_)));
+                let SignInOutcome::Granted(session) = grant.value else {
+                    panic!(
+                        "expected a session grant for member {user}, got {:?}",
+                        grant.value
+                    );
+                };
+                assert_eq!(session.display_hint, hint);
                 grant.seq
             }
             Self::Disable(user) => {
@@ -116,6 +132,14 @@ pub async fn assert_state(actual: &impl Db, model: &impl Db) {
     assert_eq!(
         actual.is_claimed().await.unwrap(),
         model.is_claimed().await.unwrap()
+    );
+    assert_eq!(
+        actual.setup_token_metadata().await.unwrap(),
+        model.setup_token_metadata().await.unwrap()
+    );
+    assert_eq!(
+        actual.list_invites(page(None, 10)).await.unwrap(),
+        model.list_invites(page(None, 10)).await.unwrap()
     );
     for group in 0..5 {
         let name = flag_name(group);
