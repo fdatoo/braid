@@ -25,7 +25,11 @@ prints the seed and writes the replay command to the CI job summary. Run
 `just replay <seed>` to use the same `dst-seed` recipe with just that seed.
 `dst-seed` compares scheduler traces and channel output for repeated runs
 with the same `BRAID_SEED`, including a run with extra entropy draws.
-This checks the runtime, not the whole server.
+For each seed it also checks live credential revocation in simulation
+(WA-5). These checks do not exercise the full sign-in flow.
+
+`just pbt` also tests every ordered pair of credential purposes (WA-6).
+Only a bearer minted for the receiving operation's purpose can verify.
 
 ## Pending correctness suites
 
