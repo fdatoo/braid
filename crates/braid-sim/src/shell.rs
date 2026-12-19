@@ -4,13 +4,13 @@ mod fixtures;
 
 use crate::{Action, Check, Failure, Fault, Process, Report, Scenario, Seed, Violation, run};
 use braid_api::{
-    CsrfProof, LoadContext, Method, ROUTES, Request, Services,
+    CsrfProof, LoadContext, Method, ROUTES, Request, RequestMetadata, Services,
     credentials::authenticate_web_session,
 };
 use braid_authz::Principal;
 use braid_db::{InstanceRole, User};
-use braid_rt::Runtime;
-use braid_types::{Actor, ErrorCode};
+use braid_rt::{Clock, Rng, Runtime};
+use braid_types::{Actor, ErrorCode, RequestId};
 use fixtures::Credentials;
 use std::sync::{Arc, Mutex};
 
@@ -198,6 +198,13 @@ async fn health(process: &Process, credentials: &Credentials, probe: Health) -> 
         })
         .ok_or_else(|| failure("shell-health-registration"))?;
     let oversized = matches!(probe, Health::WithBody(_));
+    let mut entropy = [0; 10];
+    process
+        .runtime
+        .fill_bytes(&mut entropy)
+        .map_err(|_| failure("shell-entropy"))?;
+    let id = RequestId::from_timestamp(process.runtime.now(), entropy)
+        .map_err(|_| failure("shell-request-id"))?;
     let result = route
         .dispatch(
             &Services { db: &process.db },
@@ -209,6 +216,13 @@ async fn health(process: &Process, credentials: &Credentials, probe: Health) -> 
                 },
                 body: if oversized { b"x" } else { b"" },
                 csrf: CsrfProof::MissingOrInvalid,
+                metadata: RequestMetadata {
+                    id,
+                    peer_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+                    idempotency_key: None,
+                    if_match: None,
+                    page: None,
+                },
             },
         )
         .await;

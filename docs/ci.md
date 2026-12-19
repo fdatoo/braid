@@ -12,7 +12,7 @@ the `Justfile`, so the same entry points run locally.
 | `just dst` | Seed runner tests, runtime replay and the simulator harness with fixed and fresh seeds. |
 | `just pbt` | Check authorization and credential properties and run conformance on the memory and SQLite adapters. |
 | `just diff` | Compare SQLite operation results and committed logs against the memory reference. |
-| `just adv` | Check exact password input types, including rejection of duplicate and nested fields. |
+| `just adv` | Check exact form types, parser budgets, body caps and deadlines over live and simulated HTTP. |
 | `just load-constrained` | Bootstrap slot for constrained load testing. |
 | `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
 
@@ -54,7 +54,6 @@ check seed selection, dispatch and replay reporting, not simulator behavior.
 | --- | --- |
 | DST | The harness runs now. Sign-in with crashes joins in BRA-58. |
 | DIFF | Database comparisons run now. Stock Git comparisons begin in M1. |
-| ADV | Password inputs run now. HTTP transport checks join in BRA-29. |
 | LOAD-constrained | BRA-52, BRA-59 |
 
 Wire real workloads into the corresponding `just` recipe as they are
