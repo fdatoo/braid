@@ -163,6 +163,17 @@ pub trait Db: Send + Sync {
         attempt: PasswordAttempt,
     ) -> impl Future<Output = Result<Committed<PasswordStatus>, DbError>> + Send;
 
+    /// Records a password sign-in denied without verifying the password,
+    /// such as a request rejected on an observed pair pause. Commits an
+    /// anonymous `SignInDenied(SignInMethod::Password)` audit entry with
+    /// result `Denied` and its outbox row. Does not change throttles,
+    /// credentials or account state. There is no pause recheck, even if
+    /// the observed pause expires before the write.
+    fn record_password_denial(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
+
     /// Records a pending password sign-in under the continuation digest.
     /// Rechecks live account status, login ownership, auth version, proof
     /// expiry and pair throttle in the writer. The caller binds the proof to

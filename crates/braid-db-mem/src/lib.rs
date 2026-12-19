@@ -341,6 +341,16 @@ impl Db for MemDb {
         )
     }
 
+    async fn record_password_denial(&self, request: Request) -> Result<Committed<()>, DbError> {
+        self.change(
+            Mutation {
+                actor: Actor::Anonymous,
+                request,
+            },
+            |_, _| Ok(((), AuditAction::SignInDenied(SignInMethod::Password))),
+        )
+    }
+
     async fn begin_password_sign_in(
         &self,
         request: Request,
