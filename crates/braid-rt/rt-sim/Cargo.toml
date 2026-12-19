@@ -9,5 +9,8 @@ license.workspace = true
 braid-rt = { path = ".." }
 braid-types.workspace = true
 
+[dev-dependencies]
+braid-rt = { path = "..", features = ["conformance"] }
+
 [lints]
 workspace = true
