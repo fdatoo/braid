@@ -4,5 +4,9 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [solid()],
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
-  test: { include: ["**/*.test.{ts,tsx}"] },
+  test: {
+    // The Solid plugin resolves its browser runtime for DOM tests.
+    environment: "jsdom",
+    include: ["**/*.test.{ts,tsx}"],
+  },
 });
