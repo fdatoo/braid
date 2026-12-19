@@ -5,5 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+async-broadcast.workspace = true
+async-channel.workspace = true
+braid-types.workspace = true
+futures-channel.workspace = true
+futures-io.workspace = true
+
 [lints]
 workspace = true
