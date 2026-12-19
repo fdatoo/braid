@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.11.2",
   "scripts": {
     "dev": "vite",
+    "dev:fixtures": "node tools/fixtures/dev.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "lint": "vitest run tools/lint/lint.test.ts && node tools/lint/cli.mjs",
@@ -25,6 +26,8 @@
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "^24",
     "@typescript-eslint/scope-manager": "8.76.0",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
     "css-tree": "3.2.1",
     "jsdom": "31.3.0",
     "rolldown": "1.5.1",
