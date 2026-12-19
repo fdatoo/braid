@@ -1,8 +1,8 @@
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::{
-        self, AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Stat, fstat, fsync, mkdirat,
-        openat, renameat_with, unlinkat,
+        self, AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat, flock,
+        fstat, fsync, mkdirat, openat, renameat_with, unlinkat,
     },
     io::Errno,
     process::geteuid,
@@ -37,12 +37,7 @@ impl PrivateDir {
     /// The path must name a directory, and its parent is operator-trusted.
     pub fn open(path: &Path) -> io::Result<Self> {
         let (parent, name) = open_parent(path)?;
-        Self::checked(openat(
-            &parent,
-            name,
-            DIR_FLAGS | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?)
+        open_dir(&parent, name)
     }
 
     /// Opens or creates a private directory in an existing, operator-trusted
@@ -55,6 +50,36 @@ impl PrivateDir {
     /// Opens or creates a direct, private subdirectory and syncs its parent.
     pub fn ensure_dir(&self, name: &str) -> io::Result<Self> {
         ensure_dir(&self.fd, child_name(name)?)
+    }
+
+    /// Opens an existing direct, private subdirectory. Refuses symlinks.
+    pub fn open_dir(&self, name: &str) -> io::Result<Self> {
+        open_dir(&self.fd, child_name(name)?)
+    }
+
+    /// Checks for any entries, including symlinks, without opening them.
+    pub fn has_entries(&self) -> io::Result<bool> {
+        for entry in Dir::read_from(&self.fd)? {
+            if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Runs a blocking operation under an advisory lock on this directory.
+    /// Other callers locking the same directory wait until the operation
+    /// completes or the owning process exits. Acquiring it is not reentrant.
+    pub fn with_exclusive_lock<T>(&self, run: impl FnOnce() -> T) -> io::Result<T> {
+        // A new open description makes callers through the same handle contend.
+        let lock = openat(&self.fd, ".", DIR_FLAGS, Mode::empty())?;
+        loop {
+            match flock(&lock, FlockOperation::LockExclusive) {
+                Ok(()) => return Ok(run()),
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     fn checked(fd: OwnedFd) -> io::Result<Self> {
@@ -104,8 +129,9 @@ impl PrivateDir {
         #[cfg(target_os = "macos")]
         reject_extended_acl(&file)?;
         file.read_exact(bytes)?;
-        // File contents are synced before publication. An observer may have
-        // opened the file before the publisher reached its directory sync.
+        // A restored key may have been copied into place instead of published
+        // through this adapter. Sync both the file and its directory.
+        file.sync_all()?;
         fsync(&self.fd)?;
         Ok(true)
     }
@@ -221,14 +247,18 @@ fn ensure_dir(parent: &OwnedFd, name: &OsStr) -> io::Result<PrivateDir> {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
     }
-    let dir = PrivateDir::checked(openat(
+    let dir = open_dir(parent, name)?;
+    fsync(parent)?;
+    Ok(dir)
+}
+
+fn open_dir(parent: &OwnedFd, name: &OsStr) -> io::Result<PrivateDir> {
+    PrivateDir::checked(openat(
         parent,
         name,
         DIR_FLAGS | OFlags::NOFOLLOW,
         Mode::empty(),
-    )?)?;
-    fsync(parent)?;
-    Ok(dir)
+    )?)
 }
 
 fn owned_with_mode(stat: &Stat, mode: Mode) -> bool {

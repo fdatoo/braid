@@ -18,6 +18,8 @@ const BLOBS: &str = "blobs";
 const QUARANTINE: &str = "quarantine";
 const SNAPSHOTS: &str = "snapshots";
 const BACKUPS: &str = "backups";
+const INITIALIZED: &str = ".instance-initialized";
+const INITIALIZED_V1: &[u8; 2] = b"1\n";
 const SIGNING_SEED: &str = "instance-signing.key";
 const ENCRYPTION_KEY: &str = "secret-encryption.key";
 const KEY_LEN: usize = 32;
@@ -37,6 +39,8 @@ pub struct Bootstrap {
 ///
 /// The data root must have an existing, operator-trusted parent. An explicit
 /// config override must exist and is validated before any data is created.
+/// Success commits the instance keys. A later startup must restore missing
+/// keys rather than generate replacements.
 pub fn bootstrap(options: &ServeOptions, rng: &dyn Rng) -> Result<Bootstrap, BootstrapError> {
     let config = options
         .config_override()
@@ -57,10 +61,7 @@ pub fn bootstrap(options: &ServeOptions, rng: &dyn Rng) -> Result<Bootstrap, Boo
         data.ensure_dir(child)
             .map_err(|error| BootstrapError::new(child, error))?;
     }
-    let keys = data
-        .ensure_dir(KEYS)
-        .map_err(|error| BootstrapError::new(KEYS, error))?;
-    let keys = FileKeyring::new(keys).load_or_provision(rng)?;
+    let keys = FileKeyring::at_data_root(&data).load_or_provision(rng)?;
     Ok(Bootstrap {
         config,
         layout: Layout {
@@ -123,8 +124,8 @@ impl Layout {
 
 /// The port for loading or provisioning the server's instance secrets.
 pub trait Keyring {
-    /// Loads existing keys and provisions only missing keys, using injected
-    /// entropy. Returns no keys unless both keys are available.
+    /// Loads existing keys. Only a new instance can use the injected entropy
+    /// to provision missing keys. Success durably commits its initialization.
     fn load_or_provision(&self, rng: &dyn Rng) -> Result<InstanceKeys, BootstrapError>;
 }
 
@@ -166,42 +167,111 @@ impl InstanceKeys {
 
 /// A keyring backed by owner-only files in the data layout's `keys` directory.
 /// `instance-signing.key` is the raw 32-byte Ed25519 seed;
-/// `secret-encryption.key` is a separate 32-byte random key. Missing files
-/// are provisioned independently so a failed first boot can be retried.
-pub struct FileKeyring {
-    dir: PrivateDir,
+/// `secret-encryption.key` is a separate 32-byte random key. The data root
+/// holds the initialization marker so losing `keys` cannot reset identity.
+pub struct FileKeyring<'a> {
+    data: &'a PrivateDir,
 }
 
-impl FileKeyring {
-    /// Binds the keyring to an already checked private directory.
-    pub fn new(dir: PrivateDir) -> Self {
-        Self { dir }
+impl<'a> FileKeyring<'a> {
+    /// Binds the keyring to the checked instance data root, not its `keys` child.
+    pub fn at_data_root(data: &'a PrivateDir) -> Self {
+        Self { data }
     }
 
-    fn load_key(&self, name: &'static str, rng: &dyn Rng) -> io::Result<Zeroizing<[u8; KEY_LEN]>> {
-        let mut bytes = Zeroizing::new([0; KEY_LEN]);
-        if !self.dir.read_secret(name, &mut *bytes)? {
-            rng.fill_bytes(&mut *bytes)
-                .map_err(|error| io::Error::new(error.kind(), "could not obtain key entropy"))?;
-            self.dir.publish(name, &*bytes)?;
-            if !self.dir.read_secret(name, &mut *bytes)? {
-                return Err(disappeared());
-            }
+    fn initialize_locked(&self, rng: &dyn Rng) -> Result<InstanceKeys, BootstrapError> {
+        let marker_error = |error| BootstrapError::new(INITIALIZED, error);
+        let mut version = [0; INITIALIZED_V1.len()];
+        let initialized = self
+            .data
+            .read_secret(INITIALIZED, &mut version)
+            .map_err(marker_error)?;
+        if initialized && &version != INITIALIZED_V1 {
+            return Err(marker_error(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported initialization marker",
+            )));
         }
-        Ok(bytes)
-    }
-}
 
-impl Keyring for FileKeyring {
-    fn load_or_provision(&self, rng: &dyn Rng) -> Result<InstanceKeys, BootstrapError> {
-        let signing_seed = self
-            .load_key(SIGNING_SEED, rng)
+        // An unmarked database may predate this boundary or have been restored
+        // without the marker. Even a sidecar is evidence against provisioning.
+        let existing = initialized || self.database_exists()?;
+        let dir = if existing {
+            self.data.open_dir(KEYS).map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    missing_key()
+                } else {
+                    error
+                }
+            })
+        } else {
+            self.data.ensure_dir(KEYS)
+        }
+        .map_err(|error| BootstrapError::new(KEYS, error))?;
+
+        let provision = (!existing).then_some(rng);
+        let signing_seed = load_key(&dir, SIGNING_SEED, provision)
             .map_err(|error| BootstrapError::new(SIGNING_SEED, error))?;
-        let encryption_key = self
-            .load_key(ENCRYPTION_KEY, rng)
+        let encryption_key = load_key(&dir, ENCRYPTION_KEY, provision)
             .map_err(|error| BootstrapError::new(ENCRYPTION_KEY, error))?;
+
+        // Both key files and their directory entries are durable. Do not
+        // return a usable keyring until the root marker is durable too.
+        if !initialized
+            && !self
+                .data
+                .publish(INITIALIZED, INITIALIZED_V1)
+                .map_err(marker_error)?
+        {
+            return Err(marker_error(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "initialization marker appeared during startup",
+            )));
+        }
         Ok(InstanceKeys::new(signing_seed, encryption_key))
     }
+
+    fn database_exists(&self) -> Result<bool, BootstrapError> {
+        match self.data.open_dir(DB) {
+            Ok(db) => db.has_entries(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+        .map_err(|error| BootstrapError::new(DB, error))
+    }
+}
+
+impl Keyring for FileKeyring<'_> {
+    fn load_or_provision(&self, rng: &dyn Rng) -> Result<InstanceKeys, BootstrapError> {
+        self.data
+            .with_exclusive_lock(|| self.initialize_locked(rng))
+            .map_err(|error| BootstrapError::new("instance initialization lock", error))?
+    }
+}
+
+fn load_key(
+    dir: &PrivateDir,
+    name: &str,
+    provision: Option<&dyn Rng>,
+) -> io::Result<Zeroizing<[u8; KEY_LEN]>> {
+    let mut bytes = Zeroizing::new([0; KEY_LEN]);
+    if !dir.read_secret(name, &mut *bytes)? {
+        let rng = provision.ok_or_else(missing_key)?;
+        rng.fill_bytes(&mut *bytes)
+            .map_err(|error| io::Error::new(error.kind(), "could not obtain key entropy"))?;
+        dir.publish(name, &*bytes)?;
+        if !dir.read_secret(name, &mut *bytes)? {
+            return Err(disappeared());
+        }
+    }
+    Ok(bytes)
+}
+
+fn missing_key() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        "key material is missing for an existing instance; restore the original key material",
+    )
 }
 
 fn disappeared() -> io::Error {

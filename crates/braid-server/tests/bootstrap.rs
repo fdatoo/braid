@@ -7,6 +7,8 @@ use braid_server::{Config, ServeOptions, bootstrap};
 use rt_tokio::PrivateDir;
 use std::{
     io,
+    path::Path,
+    process::Command,
     sync::{
         Barrier,
         atomic::{AtomicU8, Ordering},
@@ -15,6 +17,14 @@ use std::{
 };
 
 struct Entropy(AtomicU8);
+
+struct NoEntropy;
+
+impl Rng for NoEntropy {
+    fn fill_bytes(&self, _: &mut [u8]) -> io::Result<()> {
+        panic!("startup must not try to provision a replacement key");
+    }
+}
 
 impl Entropy {
     fn new(next: u8) -> Self {
@@ -70,13 +80,14 @@ fn concurrent_bootstraps_converge_on_one_keypair() {
     let temp = tempfile::tempdir().unwrap();
     let options = ServeOptions::new(temp.path().join("var"));
     let barrier = Barrier::new(8);
+    let entropy = Entropy::new(1);
     let results = thread::scope(|scope| {
         let threads: Vec<_> = (1..=8)
-            .map(|worker| {
-                let (options, barrier) = (&options, &barrier);
+            .map(|_| {
+                let (options, barrier, entropy) = (&options, &barrier, &entropy);
                 scope.spawn(move || {
                     barrier.wait();
-                    bootstrap(options, &Entropy::new(worker * 3)).unwrap().keys
+                    bootstrap(options, entropy).unwrap().keys
                 })
             })
             .collect();
@@ -93,6 +104,130 @@ fn concurrent_bootstraps_converge_on_one_keypair() {
         );
         assert_ne!(keys.expose_signing_seed(), keys.expose_encryption_key());
     }
+    assert_eq!(
+        entropy.0.load(Ordering::Relaxed),
+        3,
+        "only one boot drew entropy"
+    );
+    remove_fixture(&options.data().join("keys"));
+    assert_missing_key(&options, "keys");
+}
+
+#[test]
+fn initialized_instance_refuses_to_replace_either_missing_key() {
+    for (missing, remaining, expected) in [
+        ("instance-signing.key", "secret-encryption.key", [2; 32]),
+        ("secret-encryption.key", "instance-signing.key", [1; 32]),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let options = ServeOptions::new(temp.path().join("var"));
+        bootstrap(&options, &Entropy::new(1)).unwrap();
+        let keys_path = options.data().join("keys");
+        remove_fixture(&keys_path.join(missing));
+
+        assert_missing_key(&options, missing);
+        let keys = PrivateDir::open(&keys_path).unwrap();
+        assert!(!keys.read_secret(missing, &mut [0; 32]).unwrap());
+        let mut original = [0; 32];
+        assert!(keys.read_secret(remaining, &mut original).unwrap());
+        assert_eq!(original, expected);
+    }
+}
+
+#[test]
+fn initialized_instance_refuses_to_recreate_the_keys_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let options = ServeOptions::new(temp.path().join("var"));
+    bootstrap(&options, &Entropy::new(1)).unwrap();
+    let keys_path = options.data().join("keys");
+    remove_fixture(&keys_path);
+
+    assert_missing_key(&options, "keys");
+    assert_eq!(
+        PrivateDir::open(&keys_path).err().unwrap().kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn unmarked_database_with_no_keys_fails_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let options = ServeOptions::new(temp.path().join("var"));
+    let root = PrivateDir::open_or_create(options.data()).unwrap();
+    let db = root.ensure_dir("db").unwrap();
+    db.publish("meta.db", b"sensitive database fixture")
+        .unwrap();
+
+    assert_missing_key(&options, "keys");
+    assert_eq!(
+        PrivateDir::open(&options.data().join("keys"))
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn unmarked_database_with_only_one_key_fails_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let options = ServeOptions::new(temp.path().join("var"));
+    let root = PrivateDir::open_or_create(options.data()).unwrap();
+    root.ensure_dir("db")
+        .unwrap()
+        .publish("meta.db-wal", b"existing database")
+        .unwrap();
+    let keys = root.ensure_dir("keys").unwrap();
+    keys.publish("instance-signing.key", &[4; 32]).unwrap();
+
+    assert_missing_key(&options, "secret-encryption.key");
+    assert!(
+        !keys
+            .read_secret("secret-encryption.key", &mut [0; 32])
+            .unwrap()
+    );
+}
+
+#[test]
+fn unmarked_database_with_valid_keys_can_be_adopted() {
+    let temp = tempfile::tempdir().unwrap();
+    let options = ServeOptions::new(temp.path().join("var"));
+    let root = PrivateDir::open_or_create(options.data()).unwrap();
+    root.ensure_dir("db")
+        .unwrap()
+        .publish("meta.db", b"existing database")
+        .unwrap();
+    let keys = root.ensure_dir("keys").unwrap();
+    keys.publish("instance-signing.key", &[4; 32]).unwrap();
+    keys.publish("secret-encryption.key", &[5; 32]).unwrap();
+
+    let adopted = bootstrap(&options, &NoEntropy).unwrap().keys;
+    assert_eq!(adopted.expose_signing_seed(), &[4; 32]);
+    assert_eq!(adopted.expose_encryption_key(), &[5; 32]);
+    remove_fixture(&options.data().join("db/meta.db"));
+    remove_fixture(&options.data().join("keys"));
+    assert_missing_key(&options, "keys");
+}
+
+#[test]
+fn unknown_initialization_marker_never_authorizes_provisioning() {
+    let temp = tempfile::tempdir().unwrap();
+    let options = ServeOptions::new(temp.path().join("var"));
+    let root = PrivateDir::open_or_create(options.data()).unwrap();
+    root.publish(".instance-initialized", b"x!").unwrap();
+
+    let error = bootstrap(&options, &NoEntropy).err().unwrap().to_string();
+    assert_eq!(
+        error,
+        ".instance-initialized: unsupported initialization marker"
+    );
+    assert_eq!(
+        PrivateDir::open(&options.data().join("keys"))
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[test]
@@ -109,6 +244,30 @@ fn retry_after_partial_provisioning_keeps_the_published_key() {
     let keys = bootstrap(&options, &Entropy::new(8)).unwrap().keys;
     assert_eq!(keys.expose_signing_seed(), &[u8::MAX; 32]);
     assert_eq!(keys.expose_encryption_key(), &[8; 32]);
+    remove_fixture(&options.data().join("keys/instance-signing.key"));
+    assert_missing_key(&options, "instance-signing.key");
+}
+
+fn assert_missing_key(options: &ServeOptions, name: &str) {
+    let error = bootstrap(options, &NoEntropy).err().unwrap().to_string();
+    assert!(error.starts_with(&format!("{name}:")), "{error}");
+    assert!(error.contains("restore"), "{error}");
+    assert!(!error.contains("sensitive database fixture"), "{error}");
+    assert!(
+        !error.contains(&options.data().display().to_string()),
+        "{error}"
+    );
+}
+
+fn remove_fixture(path: &Path) {
+    assert!(
+        Command::new("rm")
+            .arg("-r")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 #[test]
