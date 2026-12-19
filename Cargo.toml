@@ -13,13 +13,20 @@ license = "AGPL-3.0-or-later"
 [workspace.dependencies]
 async-broadcast = "0.7"
 async-channel = "2"
+braid-rt = { path = "crates/braid-rt" }
 braid-types = { path = "crates/braid-types" }
 futures-channel = "0.3"
 futures-io = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["io"] }
+getrandom = { version = "0.4", features = ["std"] }
 hex = "0.4"
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2.6.1"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "net", "rt-multi-thread", "time"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 uuid = { version = "1", default-features = false, features = ["serde"] }
 
 [workspace.lints.rust]

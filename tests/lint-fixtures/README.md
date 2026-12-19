@@ -12,8 +12,8 @@ The gate checks two policies:
   for ambient helpers and positive controls for seeded generators. A Rust
   token check reserves `OsRng` and `SysRng` outside the exempt crates because
   Clippy's type lint misses unit constructors in value expressions. This
-  check ignores comments and string literals. Direct Tokio dependency policy
-  belongs to BRA-13.
+  check ignores comments and string literals. Only `rt-tokio` may depend
+  directly on Tokio, including renamed, build and test dependencies.
 - AD-9: `scripts/tls-lints/clippy.toml` lists calls that disable verification
   or install a custom verifier. A second Clippy pass treats those diagnostics
   as failures in every workspace crate, regardless of ambient exemptions.

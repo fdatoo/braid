@@ -10,6 +10,8 @@ mod task;
 mod time;
 
 pub mod broadcast;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 pub mod mpsc;
 
 pub use crate::handles::{File, TcpListener};

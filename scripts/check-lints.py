@@ -27,6 +27,7 @@ D2_LINT = re.compile(r"\bdisallowed_(?:methods?|types?)\b")
 METHODS = "clippy::disallowed_methods"
 TYPES = "clippy::disallowed_types"
 D2_MANIFESTS = {str(path / "Cargo.toml") for path in D2_CRATES}
+TOKIO_ADAPTER = ROOT / "crates/braid-rt/rt-tokio"
 
 
 def check_d2_boundary():
@@ -39,6 +40,11 @@ def check_d2_boundary():
     for package in json.loads(metadata)["packages"]:
         crate = Path(package["manifest_path"]).parent
         crate_roots.add(crate)
+        # Cargo reports the original package name even for renamed dependencies.
+        if crate != TOKIO_ADAPTER and any(
+            dep["name"] == "tokio" for dep in package["dependencies"]
+        ):
+            raise SystemExit(f"{crate.relative_to(ROOT)}: only rt-tokio may depend directly on Tokio (D2)")
         sources.update(
             path for path in crate.rglob("*.rs")
             if "target" not in path.relative_to(crate).parts
