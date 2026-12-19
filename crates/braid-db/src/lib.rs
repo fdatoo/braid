@@ -223,15 +223,24 @@ pub trait Db: Send + Sync {
     /// even if cleanup has not removed it. Replacement commits with the new
     /// proof and its audit and outbox rows.
     ///
-    /// A completion flow must check the same source and current proof
-    /// conditions, then spend the pending row in the same transaction that
-    /// grants a web session (and, if needed, spends the second factor).
+    /// Only [`Db::complete_password_sign_in`] may grant a session using this
+    /// continuation.
     fn begin_password_sign_in(
         &self,
         request: Request,
         proof: PasswordProof,
         pending: NewPendingPassword,
     ) -> impl Future<Output = Result<Committed<PasswordStart>, DbError>> + Send;
+
+    /// Reads the context for verifying MFA in one snapshot. Checks the
+    /// selector, digest in constant time, trusted source, expiry, liveness,
+    /// login ownership, account, auth version and pair throttle. Returns
+    /// `None` on any rejection, including a pause. Does not consume the
+    /// continuation or authorize a session.
+    fn lookup_pending_password(
+        &self,
+        presented: &PendingPasswordPresentation,
+    ) -> impl Future<Output = Result<Option<PendingPasswordContext>, DbError>> + Send;
 
     /// Lists the owner's unexpired, unrevoked continuations for their current
     /// authentication configuration in selector order. A temporary throttle
@@ -243,11 +252,10 @@ pub trait Db: Send + Sync {
     ) -> impl Future<Output = Result<Page<PendingPasswordMetadata, PendingPasswordId>, DbError>> + Send;
 
     /// Revokes a pending sign-in and records audit and outbox rows in the same
-    /// transaction. Missing, wrong-owner, already revoked, and expired rows
-    /// return `NotFound` without audit or outbox effects. A row is expired if
-    /// its deadline is at or before the writer's operation time, even if
-    /// cleanup has not removed it. Does not change any password throttle or
-    /// account version.
+    /// transaction. Missing, wrong-owner, spent, revoked and expired rows
+    /// return `NotFound` without audit or outbox effects. A row is expired
+    /// at or after its deadline on the writer's clock, even if cleanup has
+    /// not removed it. Does not change the throttle or account version.
     fn revoke_pending_password(
         &self,
         mutation: Mutation,
@@ -328,70 +336,41 @@ pub trait Db: Send + Sync {
         proof: TotpRemovalProof,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
-    /// Grants a web session only for a verified password on an account
-    /// without TOTP. All password grants recheck the enabled account, matching
-    /// login, auth version, proof expiry and pair throttle at operation time.
-    /// The caller verifies the proof is bound to the current source.
-    /// Each successful grant clears only that pair's failures, writes a
-    /// session expiring in 30 days, and records sign-in audit and outbox rows
-    /// in one transaction. Invalid, stale or expired proofs and required MFA
-    /// commit `Rejected`; active lockout commits `PasswordPaused`. Both
-    /// record `SignInDenied(SignInMethod::Password)` without changing the
-    /// throttle. A duplicate session ID returns `Conflict`.
-    fn create_web_session(
-        &self,
-        request: Request,
-        password: PasswordProof,
-        session: NewWebSession,
-    ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
-
-    /// Rechecks the password grant conditions and requires a step verified
-    /// against the live enrollment, inside its acceptance window and newer
-    /// than the stored step. On success, advancing the step, granting a session,
-    /// clearing the pair's throttle and inserting audit and outbox rows are
-    /// indivisible. A verification failure, stale proof, missing enrollment or
-    /// replay commits `Rejected`; an active pair pause commits
-    /// `SignInOutcome::PasswordPaused`. Duplicate session IDs return `Conflict`
-    /// and do not spend the step.
+    /// Completes password sign-in only with a live pending credential. The
+    /// writer independently checks the same conditions as
+    /// [`Db::lookup_pending_password`] and requires a factor if TOTP is
+    /// enrolled. A TOTP step must match the enrolled subject and version, be
+    /// inside its acceptance window and be newer than the stored step.
+    /// Compare recovery codes in constant time against the live enrollment.
     ///
-    /// There is no AD-5 check-only or consume-only form:
+    /// Success consumes the continuation and any required factor, grants a
+    /// 30-day session, clears only that pair's throttle and commits audit and
+    /// outbox together. An invalid or spent credential commits an anonymous
+    /// `Rejected`; a paused pair with an otherwise current continuation
+    /// commits `PasswordPaused`. A service-side `Rejected` attempt records a
+    /// password denial. Denials, duplicate session IDs (`Conflict`) and
+    /// rolled-back writes do not consume credentials or change the throttle.
+    ///
+    /// There is no AD-5 consume-only form or password-proof bypass:
     /// ```compile_fail,E0063
-    /// use braid_db::{Db, PasswordProof, Request, SignInAttempt, VerifiedTotpStep};
-    /// fn ad_5_consume_without_grant(
-    ///     db: &impl Db, request: Request, password: PasswordProof, step: VerifiedTotpStep,
-    /// ) {
-    ///     let _result = db.redeem_totp_step(
-    ///         request, SignInAttempt::Prepared { proof: (password, step) },
+    /// use braid_db::{Db, PasswordCompletion, Request, SignInAttempt};
+    /// fn ad_5_consume_without_grant(db: &impl Db, request: Request, proof: PasswordCompletion) {
+    ///     let _result = db.complete_password_sign_in(request, SignInAttempt::Prepared { proof });
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use braid_db::{Db, NewWebSession, PasswordProof, Request, SignInAttempt};
+    /// fn bare_password_proof(db: &impl Db, request: Request, proof: PasswordProof, session: NewWebSession) {
+    ///     let _result = db.complete_password_sign_in(
+    ///         request, SignInAttempt::Prepared { proof, session },
     ///     );
     /// }
     /// ```
-    fn redeem_totp_step(
+    fn complete_password_sign_in(
         &self,
         request: Request,
-        attempt: SignInAttempt<(PasswordProof, VerifiedTotpStep)>,
-    ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
-
-    /// Rechecks password grant conditions and matches an unspent digest from
-    /// the live enrollment in constant time. Spends that code, grants a
-    /// session, clears the pair's throttle and adds audit and outbox rows in
-    /// one transaction. An invalid or spent code commits `Rejected`. A paused
-    /// pair commits `SignInOutcome::PasswordPaused`, and a duplicate session
-    /// ID returns `Conflict`. No code is spent on rejection or rollback.
-    ///
-    /// ```compile_fail,E0063
-    /// use braid_db::{Db, PasswordProof, RecoveryCodeHash, Request, SignInAttempt};
-    /// fn ad_5_consume_without_grant(
-    ///     db: &impl Db, request: Request, password: PasswordProof, code: RecoveryCodeHash,
-    /// ) {
-    ///     let _result = db.redeem_recovery_code(
-    ///         request, SignInAttempt::Prepared { proof: (password, code) },
-    ///     );
-    /// }
-    /// ```
-    fn redeem_recovery_code(
-        &self,
-        request: Request,
-        attempt: SignInAttempt<(PasswordProof, RecoveryCodeHash)>,
+        attempt: SignInAttempt<PasswordCompletion>,
     ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
 
     /// Registers a verified credential for the enabled user, advancing the

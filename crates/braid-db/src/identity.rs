@@ -389,6 +389,64 @@ pub struct PasswordProof {
     pub expires_at: Timestamp,
 }
 
+/// Continuation material presented to password completion. The edge supplies
+/// the trusted source and derives the digest for the pending-password purpose.
+pub struct PendingPasswordPresentation {
+    /// Public lookup selector.
+    pub id: PendingPasswordId,
+    /// Presented continuation digest, not a web session digest.
+    pub hash: PendingPasswordHash,
+    /// Trusted source address on the current request.
+    pub source: IpAddr,
+}
+
+/// Private snapshot for preparing the second factor. It cannot grant a
+/// session; the writer checks the continuation and the live account again.
+pub struct PendingPasswordContext {
+    /// Account bound to the continuation.
+    pub user: UserId,
+    /// Authentication configuration read with the factor material.
+    pub auth_version: u64,
+    /// Encrypted seed if TOTP is enrolled. Never return it to a client.
+    pub totp: Option<EncryptedTotpSecret>,
+}
+
+/// Second-factor evidence for one password completion.
+pub enum PasswordFactor {
+    /// No second factor. Accepted only when none is required.
+    PasswordOnly,
+    /// TOTP step verified outside the writer against the lookup's seed.
+    Totp {
+        /// Owner of the seed used to verify the step.
+        user: UserId,
+        /// Authentication configuration of that seed.
+        auth_version: u64,
+        /// Verified authenticator step and its acceptance window.
+        step: VerifiedTotpStep,
+    },
+    /// Presented recovery digest, compared against live codes in the writer.
+    RecoveryCode(RecoveryCodeHash),
+}
+
+impl PasswordFactor {
+    /// Audit method for this factor's completion attempt.
+    pub fn method(&self) -> crate::SignInMethod {
+        match self {
+            Self::PasswordOnly => crate::SignInMethod::Password,
+            Self::Totp { .. } => crate::SignInMethod::Totp,
+            Self::RecoveryCode(_) => crate::SignInMethod::RecoveryCode,
+        }
+    }
+}
+
+/// Prepared proof for the sole password session-grant transaction.
+pub struct PasswordCompletion {
+    /// Continuation independently checked against storage in the writer.
+    pub pending: PendingPasswordPresentation,
+    /// Factor to check against the continuation's live account.
+    pub factor: PasswordFactor,
+}
+
 /// Committed result of checking the password and beginning sign-in. None of
 /// these outcomes authenticates the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -481,7 +539,8 @@ pub struct NewWebSession {
     pub display_hint: CredentialHint,
 }
 
-/// Input to an audited MFA or passkey sign-in. Neither variant is a wire type.
+/// Input to an audited password completion or passkey sign-in. Neither
+/// variant is a wire type.
 pub enum SignInAttempt<P> {
     /// The service prepared proof material and a proposed grant. The writer
     /// still decides whether the live credentials allow it.
