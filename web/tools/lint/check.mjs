@@ -101,7 +101,7 @@ function lintScript(path, source, lang, report) {
   const bindings = scriptBindings(program);
   const primitiveImports = new Set();
   const partRefs = new Set();
-  const classLists = [];
+  const classWrites = [];
   const styledValues = new Set();
   for (const statement of program.body) {
     if (statement.type !== "ImportDeclaration") continue;
@@ -118,7 +118,7 @@ function lintScript(path, source, lang, report) {
 
   for (const node of scriptNodes(program)) {
     if (node.type === "MemberExpression") {
-      const member = staticKey(node.property, node.computed);
+      const member = memberKey(node, bindings);
       if (htmlMembers.has(member)) {
         report("unsafe-sink", member, node.property.start);
       } else if (isDocumentWriter(member, node.object, bindings)) {
@@ -127,15 +127,13 @@ function lintScript(path, source, lang, report) {
                  browserGlobals.has(unwrap(node.object).name)) {
         report("unsafe-sink", member, node.property.start);
       }
+    } else if (node.type === "Identifier" && node.name === "eval" && bindings.get(node) === null) {
+      report("unsafe-sink", "eval", node.start);
     } else if (node.type === "CallExpression" || node.type === "NewExpression") {
       let callee = unwrap(node.callee);
       if (callee.type === "SequenceExpression") callee = unwrap(callee.expressions.at(-1));
-      if (callee.type === "Identifier" && (callee.name === "eval" || callee.name === "Function")) {
+      if (callee.type === "Identifier" && callee.name === "Function") {
         report("unsafe-sink", callee.name, callee.start);
-      }
-      if (node.type === "CallExpression" && classMutators.has(memberKey(callee))) {
-        const list = unwrap(callee.object);
-        if (memberKey(list) === "classList") classLists.push(list);
       }
     } else if (node.type === "VariableDeclarator" || node.type === "AssignmentExpression") {
       const pattern = node.type === "VariableDeclarator" ? node.id : node.left;
@@ -143,7 +141,7 @@ function lintScript(path, source, lang, report) {
       if (pattern.type === "ObjectPattern") {
         for (const prop of pattern.properties) {
           if (prop.type !== "Property") continue;
-          const name = staticKey(prop.key, prop.computed);
+          const name = staticKey(prop.key, prop.computed, bindings);
           if (isDocumentWriter(name, value, bindings)) {
             report("unsafe-sink", `document.${name}`, prop.start);
           }
@@ -151,7 +149,7 @@ function lintScript(path, source, lang, report) {
       }
     } else if (node.type === "Property" || node.type === "JSXAttribute") {
       const name = node.type === "Property"
-        ? staticKey(node.key, node.computed)
+        ? staticKey(node.key, node.computed, bindings)
         : jsxAttribute(node.name);
       if (htmlMembers.has(name)) report("unsafe-sink", name, node.start);
     } else if (node.type === "JSXOpeningElement") {
@@ -170,15 +168,18 @@ function lintScript(path, source, lang, report) {
         }
       }
     }
+    const write = classMutation(node, bindings);
+    if (write) classWrites.push(write);
     if (checkStyles) {
       const value = styleMutationValue(node, bindings);
       if (value) lintStyleValue(value, bindings, styledValues, report);
     }
   }
 
-  for (const list of classLists) {
-    if (isPartRef(list.object, bindings, partRefs)) {
-      report("part-class", "classList", list.property.start);
+  // Refs can be declared by JSX that appears after the code that uses them.
+  for (const { receiver, name, offset } of classWrites) {
+    if (isPartRef(receiver, bindings, partRefs)) {
+      report("part-class", name, offset);
     }
   }
 }
@@ -196,24 +197,25 @@ function* scriptNodes(node) {
   }
 }
 
-function staticKey(node, computed) {
+function staticKey(node, computed, bindings) {
   node = unwrap(node);
   if (!computed && node?.type === "Identifier") return node.name;
+  if (computed) node = constValue(node, bindings);
   if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   if (node?.type === "TemplateLiteral" && node.expressions.length === 0) {
     return node.quasis[0].value.cooked;
   }
 }
 
-function memberKey(node) {
-  if (node?.type === "MemberExpression") return staticKey(node.property, node.computed);
+function memberKey(node, bindings) {
+  if (node?.type === "MemberExpression") return staticKey(node.property, node.computed, bindings);
 }
 
 function isDocumentWriter(name, receiver, bindings) {
   if (name !== "write" && name !== "writeln") return false;
   const node = constValue(receiver, bindings);
   if (node?.type === "Identifier") return node.name === "document";
-  return ["document", "contentDocument", "ownerDocument"].includes(memberKey(node));
+  return ["document", "contentDocument", "ownerDocument"].includes(memberKey(node, bindings));
 }
 
 function jsxAttribute(name) {
@@ -226,14 +228,37 @@ function isPartTag(tag, bindings, primitiveImports) {
   return primitiveImports.has(bindings.get(tag));
 }
 
+function classMutation(node, bindings) {
+  if (node.type === "AssignmentExpression") {
+    const target = unwrap(node.left);
+    if (memberKey(target, bindings) === "className") {
+      return { receiver: target.object, name: "className", offset: target.property.start };
+    }
+  } else if (node.type === "CallExpression") {
+    const callee = unwrap(node.callee);
+    const method = memberKey(callee, bindings);
+    if (method === "setAttribute" &&
+        staticKey(node.arguments[0], true, bindings)?.toLowerCase() === "class") {
+      return { receiver: callee.object, name: "class", offset: node.arguments[0].start };
+    }
+    if (classMutators.has(method)) {
+      const list = constValue(callee.object, bindings);
+      if (memberKey(list, bindings) === "classList") {
+        return { receiver: list.object, name: "classList", offset: callee.property.start };
+      }
+    }
+  }
+}
+
 function isPartRef(expression, bindings, partRefs) {
   if (partRefs.has(bindings.get(unwrap(expression)))) return true;
   const node = constValue(expression, bindings);
   if (partRefs.has(bindings.get(node))) return true;
-  if (node?.type !== "CallExpression" || !["querySelector", "closest"].includes(memberKey(node.callee))) {
+  if (node?.type !== "CallExpression" ||
+      !["querySelector", "closest"].includes(memberKey(node.callee, bindings))) {
     return false;
   }
-  const selector = staticKey(constValue(node.arguments[0], bindings), true);
+  const selector = staticKey(node.arguments[0], true, bindings);
   if (selector === undefined) return false;
   try {
     const alternatives = parse(selector, { context: "selectorList" }).children;
@@ -256,7 +281,7 @@ function* jsxProps(element, bindings) {
       yield { name: jsxAttribute(attr.name), value, offset: attr.start };
     } else {
       for (const prop of objectProps(attr.argument, bindings, new Set())) {
-        yield { name: staticKey(prop.key, prop.computed), value: prop.value, offset: attr.start };
+        yield { name: staticKey(prop.key, prop.computed, bindings), value: prop.value, offset: attr.start };
       }
     }
   }
@@ -283,14 +308,15 @@ function styleMutationValue(node, bindings) {
   if (node.type === "AssignmentExpression") {
     const target = unwrap(node.left);
     if (target.type === "MemberExpression" &&
-        (memberKey(target) === "style" || memberKey(unwrap(target.object)) === "style")) {
+        (memberKey(target, bindings) === "style" ||
+         memberKey(unwrap(target.object), bindings) === "style")) {
       return node.right;
     }
   } else if (node.type === "CallExpression") {
     const callee = unwrap(node.callee);
-    const name = memberKey(callee);
-    if ((name === "setProperty" && memberKey(unwrap(callee.object)) === "style") ||
-        (name === "setAttribute" && isColorProp(staticKey(constValue(node.arguments[0], bindings), true)))) {
+    const name = memberKey(callee, bindings);
+    if ((name === "setProperty" && memberKey(unwrap(callee.object), bindings) === "style") ||
+        (name === "setAttribute" && isColorProp(staticKey(node.arguments[0], true, bindings)))) {
       return node.arguments[1];
     }
   }
@@ -308,6 +334,18 @@ function lintStyleValue(expression, bindings, visited, report) {
     checkColors(node.value, node.start, report);
   } else if (node.type === "ObjectExpression") {
     for (const prop of objectProps(node, bindings, new Set())) visit(prop.value);
+  } else if (node.type === "CallExpression") {
+    for (const argument of node.arguments) visit(argument);
+  } else if (node.type === "ArrayExpression") {
+    for (const item of node.elements) visit(item);
+  } else if (node.type === "MemberExpression" && node.computed) {
+    const array = constValue(node.object, bindings);
+    const index = constValue(node.property, bindings);
+    if (array?.type === "ArrayExpression" && index?.type === "Literal" &&
+        Number.isInteger(index.value) && index.value >= 0 &&
+        !array.elements.some((item) => item?.type === "SpreadElement")) {
+      visit(array.elements[index.value]);
+    }
   } else if (node.type === "ConditionalExpression") {
     visit(node.consequent);
     visit(node.alternate);

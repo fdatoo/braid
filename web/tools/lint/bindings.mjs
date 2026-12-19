@@ -4,8 +4,9 @@ export function scriptBindings(program) {
   const references = new Map();
   const manager = analyze(program, { sourceType: program.sourceType, lib: [] });
   for (const scope of manager.scopes) {
-    for (const { identifier, resolved } of scope.references) {
-      if (resolved) references.set(identifier, resolved);
+    for (const { identifier, resolved, isValueReference } of scope.references) {
+      // An unresolved value reference is distinct from a name that is not a reference.
+      if (resolved || isValueReference) references.set(identifier, resolved ?? null);
     }
     for (const variable of scope.variables) {
       for (const id of variable.identifiers) references.set(id, variable);

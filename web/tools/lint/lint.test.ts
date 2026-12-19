@@ -16,6 +16,7 @@ function findings(file: string, path = `src/routes/${file}`) {
 
 test.each([
   ["inner-html.ts", "innerHTML"],
+  ["inner-html-const-key.ts", "innerHTML"],
   ["outer-html.ts", "outerHTML"],
   ["insert-adjacent-html.ts", "insertAdjacentHTML"],
   ["document-write.ts", "document.write"],
@@ -24,6 +25,7 @@ test.each([
   ["solid-inner-html-spread.tsx", "innerHTML"],
   ["function.ts", "Function"],
   ["eval.ts", "eval"],
+  ["eval-alias.ts", "eval"],
 ])("[WA-11] rejects %s (%s)", (file, sink) => {
   expect(findings(file)).toEqual([["unsafe-sink", sink]]);
 });
@@ -31,6 +33,8 @@ test.each([
 test.each([
   ["colors.css", ["#abcd", "RGB()", "hsl()", "rgba()", "hsla()"]],
   ["colors.tsx", ["hsl()", "#01234567", "rgb()", "#abc", "#def", "rgba()"]],
+  ["colors-array.tsx", ["#abc"]],
+  ["colors-call.tsx", ["#def", "hsl()"]],
 ])("rejects literal colors in %s", (file, colors) => {
   expect(findings(file)).toEqual(colors.map((color) => ["literal-color", color]));
 });
@@ -57,6 +61,9 @@ test.each([
   ["slot-class-imperative.tsx", "classList"],
   ["ui-class-ref.tsx", "classList"],
   ["ui-class-ref-callback.tsx", "classList"],
+  ["ui-class-name-assignment.tsx", "className"],
+  ["ui-class-set-attribute.tsx", "class"],
+  ["ui-class-list-alias.tsx", "classList"],
   ["wrapper-class.tsx", "class"],
   ["slot-class.tsx", "classList"],
 ])("rejects state classes on ui-sdk parts in %s", (file, attribute) => {
