@@ -172,7 +172,7 @@ fn bundled_sqlite_owns_three_wal_files_and_read_only_connections() {
         }
         let synchronous: i64 = db.meta.write(|tx| tx.pragma_query_value(None, "synchronous", |row| row.get(0)).map_err(storage)).await.unwrap();
         assert_eq!(synchronous, 2);
-        assert_eq!(db.schema_version().await.unwrap(), 1);
+        assert_eq!(db.schema_version().await.unwrap(), 2);
         for name in ["meta", "stream", "search"] {
             assert!(rt.file_len(&dir.path().join("db").join(format!("{name}.db"))).await.unwrap() > 0);
         }
@@ -389,6 +389,13 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
             Poll::Ready(())
         })
         .await;
+        let mut pending =
+            pin!(db.begin_password_sign_in(request(6), proof(1, 101), pending_hash(6)));
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
         {
             let mut canceled = pin!(db.set_feature_flag(mutation(4), "queued", None, true));
             poll_fn(|cx| {
@@ -401,6 +408,8 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         resume.send(()).unwrap();
         writer.join().await.unwrap().unwrap();
         assert_eq!(grant.await.unwrap().value, SignInOutcome::Rejected);
+        assert_eq!(pending.await.unwrap().value, PasswordStart::Rejected);
+        assert_eq!(pending_count(&db).await, 0);
         db.append_outbox(mutation(5)).await.unwrap();
         assert_eq!(
             db.feature_flag("queued").await.unwrap(),
@@ -417,8 +426,202 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         );
         assert_eq!(
             audits[3].action,
+            AuditAction::SignInDenied(SignInMethod::Password)
+        );
+        assert_eq!(
+            audits[4].action,
             AuditAction::FeatureFlagSet("queued".into())
         );
+    });
+}
+
+fn pending_hash(n: u8) -> PendingPasswordHash {
+    PendingPasswordHash::from_bytes([n; 32])
+}
+
+async fn pending_count(db: &SqliteDb) -> u32 {
+    db.meta
+        .read(|tx| {
+            tx.query_row(
+                "SELECT count(*) FROM pending_password_sign_ins",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+        })
+        .await
+        .unwrap()
+}
+
+#[test]
+fn beginning_password_sign_in_is_atomic_and_never_grants_or_clears_throttle() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        let pair = attempt("admin", "192.0.2.1");
+        let failure = db.record_password_failure(request(3), pair.clone()).await.unwrap();
+        execute_test_sql(&db, "CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
+        assert!(matches!(
+            db.begin_password_sign_in(request(4), proof(1, 110), pending_hash(4)).await,
+            Err(DbError::Storage(_))
+        ));
+        assert_eq!(pending_count(&db).await, 0);
+        assert!(db.read_outbox(page(Some(failure.seq), 10)).await.unwrap().items.is_empty());
+        execute_test_sql(&db, "DROP TRIGGER fail_audit").await;
+
+        let accepted = db.begin_password_sign_in(request(4), proof(1, 110), pending_hash(4)).await.unwrap();
+        assert_eq!(accepted.value, PasswordStart::Pending);
+        assert_eq!(db.password_status(&pair).await.unwrap(), PasswordStatus::Ready { remaining: 4 });
+        assert!(matches!(
+            db.begin_password_sign_in(request(5), proof(1, 110), pending_hash(4)).await,
+            Err(DbError::Conflict)
+        ));
+        assert_eq!(pending_count(&db).await, 1);
+        let saved = db
+            .meta
+            .read(|tx| {
+                tx.query_row(
+                    "SELECT digest, user_id, auth_version, login, source, expires_at
+                     FROM pending_password_sign_ins",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, [u8; 32]>(0)?,
+                            row.get::<_, [u8; 16]>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, [u8; 16]>(4)?,
+                            row.get::<_, i64>(5)?,
+                        ))
+                    },
+                )
+                .map_err(storage)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            saved,
+            (
+                [4; 32],
+                *user_id(1).as_bytes(),
+                1,
+                "admin".into(),
+                "::ffff:192.0.2.1".parse::<std::net::Ipv6Addr>().unwrap().octets(),
+                time(110).as_unix_micros()
+            )
+        );
+        let only_session = db.list_web_sessions(user_id(1), page(None, 10)).await.unwrap();
+        assert_eq!(only_session.items.iter().map(|grant| grant.id).collect::<Vec<_>>(), [session(1).id]);
+        assert!(db.lookup_web_session(session(1).id, &WebSessionHash::from_bytes([4; 32])).await.unwrap().is_none());
+        let audit = db.list_audit(page(Some(failure.seq), 10)).await.unwrap().items;
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].seq, accepted.seq);
+        assert_eq!(audit[0].action, AuditAction::PasswordAccepted(user_id(1)));
+        assert_eq!(audit[0].actor, Actor::Anonymous);
+        assert_eq!(audit[0].result, AuditResult::Applied);
+        let event = &db.read_outbox(page(Some(failure.seq), 10)).await.unwrap().items[0];
+        assert_eq!(event.seq, accepted.seq);
+        assert_eq!(event.kind, OutboxKind::Change(audit[0].action.clone()));
+
+        drop(db);
+        let db = open(&rt, dir.path(), &clock).await;
+        assert!(matches!(
+            db.begin_password_sign_in(request(5), proof(1, 110), pending_hash(4)).await,
+            Err(DbError::Conflict)
+        ));
+        for _ in 0..4 {
+            db.record_password_failure(request(6), pair.clone()).await.unwrap();
+        }
+        let denied = db.begin_password_sign_in(request(7), proof(1, 110), pending_hash(7)).await.unwrap();
+        assert_eq!(denied.value, PasswordStart::PasswordPaused { until: time(1000) });
+        assert_eq!(pending_count(&db).await, 1);
+        assert_eq!(db.list_audit(page(OutboxSeq::new(denied.seq.get() - 1), 1)).await.unwrap().items[0].action,
+            AuditAction::SignInDenied(SignInMethod::Password));
+
+        clock.set(1000);
+        db.enroll_totp(mutation(8), user_id(1), 1, TotpEnrollment {
+            secret: EncryptedTotpSecret::from_ciphertext(vec![10]),
+            confirmed_step: VerifiedTotpStep { step: 33, valid_from: time(1000), expires_at: time(1020) },
+            recovery_codes: vec![recovery(1)],
+        }).await.unwrap();
+        let stale = db.begin_password_sign_in(request(9), proof(1, 1100), pending_hash(9)).await.unwrap();
+        assert_eq!(stale.value, PasswordStart::Rejected);
+        let current = db.begin_password_sign_in(request(10), proof(2, 1100), pending_hash(10)).await.unwrap();
+        assert_eq!(current.value, PasswordStart::Pending);
+        assert_eq!(pending_count(&db).await, 1);
+        assert_eq!(db.list_web_sessions(user_id(1), page(None, 10)).await.unwrap().items, only_session.items);
+    });
+}
+
+#[test]
+fn successful_pending_insert_prunes_expired_rows_in_bounded_batches() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        for n in 1..=70 {
+            db.begin_password_sign_in(request(n), proof(1, 101), pending_hash(n))
+                .await
+                .unwrap();
+        }
+        assert_eq!(pending_count(&db).await, 70);
+        clock.set(101);
+        db.begin_password_sign_in(request(71), proof(1, 110), pending_hash(71))
+            .await
+            .unwrap();
+        assert_eq!(pending_count(&db).await, 7);
+        db.begin_password_sign_in(request(72), proof(1, 110), pending_hash(72))
+            .await
+            .unwrap();
+        assert_eq!(pending_count(&db).await, 2);
+    });
+}
+
+#[test]
+fn additive_pending_schema_preserves_the_original_meta_database() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let directory = dir.path().join("db");
+        rt.create_dir_all(&directory).await.unwrap();
+        let prior = crate::worker::FileDb::open(&directory, "meta", 1, |conn| {
+            crate::worker::write_transaction(conn, |tx| {
+                tx.execute_batch(include_str!("meta.sql"))
+                    .map_err(storage)?;
+                crate::record_schema(tx, 1, time(99))?;
+                crate::accounts::rotate_setup_token(tx, time(99), request(1), setup(1))?;
+                crate::accounts::create_first_admin(
+                    tx,
+                    time(99),
+                    request(2),
+                    setup(1),
+                    user(1, "admin", None),
+                    session(1),
+                )?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+        drop(prior);
+
+        let db = open(&rt, dir.path(), &clock).await;
+        assert_eq!(db.schema_version().await.unwrap(), 2);
+        assert!(
+            db.lookup_web_session(session(1).id, &session(1).hash)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            db.begin_password_sign_in(request(3), proof(1, 110), pending_hash(3))
+                .await
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+        assert_eq!(db.list_audit(page(None, 10)).await.unwrap().items.len(), 3);
+        assert_eq!(pending_count(&db).await, 1);
     });
 }
 

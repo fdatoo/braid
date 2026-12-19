@@ -1,9 +1,9 @@
 use crate::{accounts, effects, factors, sql, storage};
 use braid_db::{
     AccountStatus, AuditAction, AuditResult, Committed, DbError, Mutation, NewWebSession, Page,
-    PageRequest, PasswordAttempt, PasswordProof, PasswordStatus, PasswordThrottle,
-    RecoveryCodeHash, Request, SignInAttempt, SignInMethod, SignInOutcome, VerifiedTotpStep,
-    WebSession, WebSessionHash,
+    PageRequest, PasswordAttempt, PasswordProof, PasswordStart, PasswordStatus, PasswordThrottle,
+    PendingPasswordHash, RecoveryCodeHash, Request, SignInAttempt, SignInMethod, SignInOutcome,
+    VerifiedTotpStep, WebSession, WebSessionHash,
 };
 use braid_types::{Actor, Timestamp, UserId, WebSessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Type};
@@ -93,6 +93,61 @@ fn source_key(attempt: &PasswordAttempt) -> [u8; 16] {
     }
 }
 
+pub(crate) fn begin_password_sign_in(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    request: Request,
+    proof: PasswordProof,
+    pending: PendingPasswordHash,
+) -> Result<Committed<PasswordStart>, DbError> {
+    let outcome = match check_password_proof(tx, now, &proof) {
+        Ok(_) => {
+            let inserted = tx
+                .execute(
+                    "INSERT INTO pending_password_sign_ins
+                        (digest, user_id, auth_version, login, source, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (digest) DO NOTHING",
+                    params![
+                        pending.as_bytes(),
+                        proof.user.as_bytes(),
+                        i64::try_from(proof.auth_version).map_err(|_| DbError::InvalidInput)?,
+                        proof.attempt.login().as_str(),
+                        source_key(&proof.attempt),
+                        proof.expires_at.as_unix_micros(),
+                    ],
+                )
+                .map_err(storage)?;
+            if inserted == 0 {
+                return Err(DbError::Conflict);
+            }
+            // Do bounded cleanup on successful starts. This prunes only
+            // expired rows and avoids an independent writer or timer.
+            tx.execute(
+                "DELETE FROM pending_password_sign_ins WHERE digest IN (
+                     SELECT digest FROM pending_password_sign_ins WHERE expires_at <= ?1
+                     ORDER BY expires_at, digest LIMIT 64
+                 )",
+                [now.as_unix_micros()],
+            )
+            .map_err(storage)?;
+            return effects::applied(
+                tx,
+                Mutation {
+                    actor: Actor::Anonymous,
+                    request,
+                },
+                now,
+                AuditAction::PasswordAccepted(proof.user),
+                PasswordStart::Pending,
+            );
+        }
+        Err(DbError::AuthenticationRejected) => PasswordStart::Rejected,
+        Err(DbError::PasswordPaused { until }) => PasswordStart::PasswordPaused { until },
+        Err(error) => return Err(error),
+    };
+    record_denial(tx, now, request, SignInMethod::Password, outcome)
+}
+
 enum Factor {
     PasswordOnly,
     Totp(VerifiedTotpStep),
@@ -176,6 +231,16 @@ pub(crate) fn audited_sign_in<P>(
         },
         SignInAttempt::Rejected => SignInOutcome::Rejected,
     };
+    record_denial(tx, now, request, method, outcome)
+}
+
+fn record_denial<T>(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    request: Request,
+    method: SignInMethod,
+    outcome: T,
+) -> Result<Committed<T>, DbError> {
     effects::record(
         tx,
         Mutation {
@@ -197,6 +262,41 @@ fn password_grant(
     session: NewWebSession,
     factor: Factor,
 ) -> Result<Committed<WebSession>, DbError> {
+    let last_step = check_password_proof(tx, now, &proof)?;
+    match (factor, last_step) {
+        (Factor::PasswordOnly, None) => {}
+        (Factor::Totp(step), Some(last)) if factors::fresh_step(&step, last, now) => {
+            tx.execute(
+                "UPDATE credentials SET totp_step = ?2 WHERE user_id = ?1",
+                (proof.user.as_bytes(), step.step.to_be_bytes()),
+            )
+            .map_err(storage)?;
+        }
+        (Factor::Recovery(code), Some(_)) => {
+            let ordinal = factors::unspent_recovery(tx, proof.user, &code)?
+                .ok_or(DbError::AuthenticationRejected)?;
+            tx.execute(
+                "UPDATE recovery_codes SET spent_at = ?3 WHERE user_id = ?1 AND ordinal = ?2",
+                (proof.user.as_bytes(), ordinal, now.as_unix_micros()),
+            )
+            .map_err(storage)?;
+        }
+        _ => return Err(DbError::AuthenticationRejected),
+    }
+    let session = insert_session(tx, now, proof.user, session)?;
+    tx.execute(
+        "DELETE FROM password_throttles WHERE login = ?1 AND source = ?2",
+        (proof.attempt.login().as_str(), source_key(&proof.attempt)),
+    )
+    .map_err(storage)?;
+    record_grant(tx, now, request, proof.user, session)
+}
+
+fn check_password_proof(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    proof: &PasswordProof,
+) -> Result<Option<u64>, DbError> {
     if now >= proof.expires_at {
         return Err(DbError::AuthenticationRejected);
     }
@@ -225,33 +325,7 @@ fn password_grant(
     if let PasswordStatus::Paused { until } = password_status(tx, now, &proof.attempt)? {
         return Err(DbError::PasswordPaused { until });
     }
-    match (factor, last_step) {
-        (Factor::PasswordOnly, None) => {}
-        (Factor::Totp(step), Some(last)) if factors::fresh_step(&step, last, now) => {
-            tx.execute(
-                "UPDATE credentials SET totp_step = ?2 WHERE user_id = ?1",
-                (proof.user.as_bytes(), step.step.to_be_bytes()),
-            )
-            .map_err(storage)?;
-        }
-        (Factor::Recovery(code), Some(_)) => {
-            let ordinal = factors::unspent_recovery(tx, proof.user, &code)?
-                .ok_or(DbError::AuthenticationRejected)?;
-            tx.execute(
-                "UPDATE recovery_codes SET spent_at = ?3 WHERE user_id = ?1 AND ordinal = ?2",
-                (proof.user.as_bytes(), ordinal, now.as_unix_micros()),
-            )
-            .map_err(storage)?;
-        }
-        _ => return Err(DbError::AuthenticationRejected),
-    }
-    let session = insert_session(tx, now, proof.user, session)?;
-    tx.execute(
-        "DELETE FROM password_throttles WHERE login = ?1 AND source = ?2",
-        (proof.attempt.login().as_str(), source_key(&proof.attempt)),
-    )
-    .map_err(storage)?;
-    record_grant(tx, now, request, proof.user, session)
+    Ok(last_step)
 }
 
 pub(crate) fn record_grant(
