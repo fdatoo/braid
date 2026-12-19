@@ -1,0 +1,1 @@
+node.insertAdjacentHTML("beforeend", content);

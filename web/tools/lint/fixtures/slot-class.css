@@ -1,0 +1,4 @@
+[data-slot="button"].pending,
+[class~="open"][data-slot="dialog-content"] {
+  color: var(--b-text);
+}

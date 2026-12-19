@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "lint": "vitest run tools/lint/lint.test.ts && node tools/lint/cli.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "pnpm build && playwright test"
@@ -22,6 +23,8 @@
     "@playwright/test": "1.66.1",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "^24",
+    "css-tree": "3.2.1",
+    "rolldown": "1.5.1",
     "typescript": "7.1.2",
     "vite": "8.4.4",
     "vitest": "5.1.2"

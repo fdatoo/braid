@@ -1,0 +1,5 @@
+.before { color: #abc; }
+/* ---------- 1. Tokens ---------- */
+:root { --b-example: light-dark(#abcdef, rgb(0 0 0)); }
+/* ---------- 2. Base ---------- */
+.after { color: #def; }

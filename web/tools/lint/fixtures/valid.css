@@ -1,0 +1,4 @@
+/* #123456, rgb(0 0 0) */
+#abc { background-image: url("./icons.svg#abc"); }
+.layout > [data-slot="button"][data-pressed] { color: var(--b-text); }
+[data-slot="button"][data-pressed] .icon { color: var(--b-accent); }
