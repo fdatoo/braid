@@ -14,7 +14,7 @@ use std::io;
 const MEMORY_KIB: u32 = 64 * 1024;
 const PASSES: u32 = 3;
 const LANES: u32 = 1;
-const SALT_BYTES: usize = 16;
+pub(crate) const PASSWORD_SALT_BYTES: usize = 16;
 const DIGEST_BYTES: usize = 32;
 // A valid work factor and encoding with deliberately fictitious salt and digest.
 // Its result is never accepted, even if the submitted password matches.
@@ -24,9 +24,16 @@ const DUMMY: &str = "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAA
 /// injected CSPRNG. This is blocking CPU work; run it outside the async
 /// request executor and the database writer.
 pub fn hash_password(password: &Password, rng: &impl Rng) -> io::Result<PasswordHash> {
-    let mut salt = [0; SALT_BYTES];
+    let mut salt = [0; PASSWORD_SALT_BYTES];
     rng.fill_bytes(&mut salt)?;
-    let salt = SaltString::encode_b64(&salt).expect("16 bytes fit in a PHC salt");
+    hash_with_salt(password, &salt)
+}
+
+pub(crate) fn hash_with_salt(
+    password: &Password,
+    salt: &[u8; PASSWORD_SALT_BYTES],
+) -> io::Result<PasswordHash> {
+    let salt = SaltString::encode_b64(salt).expect("16 bytes fit in a PHC salt");
     let hash = profile()
         .hash_password(password.as_bytes(), &salt)
         .map_err(io::Error::other)?;
@@ -56,7 +63,7 @@ fn usable_record(record: &PasswordHash) -> Option<Phc<'_>> {
         && hash.params.get_decimal("m") == Some(MEMORY_KIB)
         && hash.params.get_decimal("t") == Some(PASSES)
         && hash.params.get_decimal("p") == Some(LANES)
-        && salt == SALT_BYTES
+        && salt == PASSWORD_SALT_BYTES
         && hash.hash?.len() == DIGEST_BYTES)
         .then_some(hash)
 }

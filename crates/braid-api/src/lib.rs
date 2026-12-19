@@ -9,6 +9,7 @@ pub mod openapi;
 mod registry;
 mod request_meta;
 mod route_macro;
+pub mod setup;
 
 pub use form::FormObject;
 pub use registry::{

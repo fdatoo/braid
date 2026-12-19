@@ -9,6 +9,7 @@ mod wire;
 pub mod totp;
 
 pub use hash::hash_password;
+pub(crate) use hash::{PASSWORD_SALT_BYTES, hash_with_salt};
 pub use policy::{
     PresentedCredential, Protocol, SecondFactor, VerifiedMethod, VerifiedSignIn, password_entry,
     verified_sign_in,
