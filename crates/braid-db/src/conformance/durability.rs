@@ -1,0 +1,200 @@
+//! Bounded generated write groups shared by differential and crash tests.
+
+use super::*;
+
+/// One domain write in a generated durability group.
+#[derive(Debug, Clone, Copy)]
+pub enum Write {
+    /// Publish the first setup token.
+    RotateSetup,
+    /// Consume the setup token, install the admin and grant their first session.
+    Claim,
+    /// Issue a member invite.
+    Invite(u8),
+    /// Consume an invite and create the member, login keys and credentials.
+    Redeem(u8),
+    /// Grant a web session for the new member.
+    Grant(u8),
+    /// Disable a member and revoke their live sessions.
+    Disable(u8),
+    /// Mark the group in domain state.
+    Flag(u8, bool),
+}
+
+/// Wall time for writes and reads in the reference workload.
+pub fn timestamp() -> Timestamp {
+    time(NOW)
+}
+
+/// Generates five groups. An invite is issued in the group before redemption,
+/// so dropping a group must leave its invite usable, not merely its user absent.
+pub fn groups(seed: u64) -> Vec<Vec<Write>> {
+    let mut random = Seed(seed);
+    let mut groups = vec![vec![Write::RotateSetup, Write::Claim, Write::Invite(2)]];
+    for user in 2..=5 {
+        let mut writes = vec![Write::Redeem(user), Write::Grant(user)];
+        if user < 5 {
+            writes.insert(random.pick(3), Write::Invite(user + 1));
+        }
+        if user > 2 && (user == 3 || random.pick(2) == 0) {
+            writes.insert(random.pick(writes.len() + 1), Write::Disable(user - 1));
+        }
+        groups.push(writes);
+    }
+    for (group, writes) in groups.iter_mut().enumerate() {
+        writes.push(Write::Flag(group as u8, random.pick(2) == 0));
+    }
+    groups
+}
+
+/// The state marker unique to a generated group.
+pub fn flag_name(group: u8) -> String {
+    format!("durability-group-{group}")
+}
+
+impl Write {
+    /// Submits exactly one write through the database port and returns its
+    /// acknowledged outbox position.
+    pub async fn run(self, db: &impl Db) -> Result<OutboxSeq, DbError> {
+        let slot = |user: u8, offset| 2_000 + u64::from(user) * 100 + offset;
+        let selector = |user| InviteSelector([user; 16]);
+        Ok(match self {
+            Self::RotateSetup => db.rotate_setup_token(request(1), setup_token(1)).await?.seq,
+            Self::Claim => {
+                db.create_first_admin(request(2), setup_token(1), new_user(1), session(1))
+                    .await?
+                    .seq
+            }
+            Self::Invite(user) => {
+                db.issue_invite(
+                    admin_mutation(slot(user, 0)),
+                    selector(user),
+                    invite_token(user),
+                    time(NOW + 30),
+                )
+                .await?
+                .seq
+            }
+            Self::Redeem(user) => {
+                db.redeem_invite(
+                    request(slot(user, 1)),
+                    selector(user),
+                    invite_token(user),
+                    new_user(user.into()),
+                )
+                .await?
+                .seq
+            }
+            Self::Grant(user) => {
+                let grant = db
+                    .create_web_session(
+                        request(slot(user, 2)),
+                        proof(user.into(), 1, 4, NOW + 30),
+                        session(user.into()),
+                    )
+                    .await?;
+                assert!(matches!(grant.value, SignInOutcome::Granted(_)));
+                grant.seq
+            }
+            Self::Disable(user) => {
+                db.disable_user(admin_mutation(slot(user, 3)), user_id(user.into()))
+                    .await?
+                    .seq
+            }
+            Self::Flag(group, value) => {
+                db.set_feature_flag(mutation(slot(group, 4)), &flag_name(group), None, value)
+                    .await?
+                    .seq
+            }
+        })
+    }
+}
+
+/// Compares the visible state and committed effects of the generated groups.
+/// Both adapters must use the workload's clock.
+pub async fn assert_state(actual: &impl Db, model: &impl Db) {
+    assert_eq!(
+        actual.is_claimed().await.unwrap(),
+        model.is_claimed().await.unwrap()
+    );
+    for group in 0..5 {
+        let name = flag_name(group);
+        assert_eq!(
+            actual.feature_flag(&name).await.unwrap(),
+            model.feature_flag(&name).await.unwrap()
+        );
+    }
+    for id in 1..=5 {
+        let view = |login: Option<Login>| {
+            login.map(|login| (login.user, login.password.as_phc().to_owned()))
+        };
+        for key in [login(id), alias(id)] {
+            assert_eq!(
+                view(actual.lookup_login(&key).await.unwrap()),
+                view(model.lookup_login(&key).await.unwrap()),
+                "login {key:?}"
+            );
+        }
+        assert_eq!(
+            actual
+                .lookup_web_session(session_id(id), &session_hash(id))
+                .await
+                .unwrap(),
+            model
+                .lookup_web_session(session_id(id), &session_hash(id))
+                .await
+                .unwrap(),
+            "session {id}"
+        );
+        match (
+            actual.list_web_sessions(user_id(id), page(None, 10)).await,
+            model.list_web_sessions(user_id(id), page(None, 10)).await,
+        ) {
+            (Ok(actual), Ok(model)) => assert_eq!(actual, model, "sessions for user {id}"),
+            (Err(DbError::NotFound), Err(DbError::NotFound)) => {}
+            (actual, model) => panic!("sessions for user {id}: {actual:?} vs {model:?}"),
+        }
+    }
+    assert_effects(actual, model).await;
+}
+
+async fn assert_effects(actual: &impl Db, model: &impl Db) {
+    let outbox = outbox_since(actual, None).await;
+    assert_eq!(outbox, outbox_since(model, None).await);
+    assert_eq!(
+        audit_since(actual, None).await,
+        audit_since(model, None).await
+    );
+    for (offset, event) in outbox.iter().enumerate() {
+        assert_eq!(event.seq, seq(offset as i64 + 1));
+    }
+    assert!(matches!(
+        actual
+            .read_outbox(page(Some(seq(outbox.len() as i64 + 1)), 1))
+            .await,
+        Err(DbError::InvalidCursor)
+    ));
+}
+
+/// Probes every invite after checking the recovered prefix. The probe may
+/// consume an invite if its issuance survived but its redemption did not.
+pub async fn assert_invites(actual: &impl Db, model: &impl Db) {
+    async fn redeem(db: &impl Db, user: u8) -> Result<Committed<User>, DbError> {
+        db.redeem_invite(
+            request(3_000 + u64::from(user)),
+            InviteSelector([user; 16]),
+            invite_token(user),
+            new_user(50 + u64::from(user)),
+        )
+        .await
+    }
+
+    for user in 2..=5 {
+        match (redeem(actual, user).await, redeem(model, user).await) {
+            (Ok(actual), Ok(model)) => assert_eq!(actual, model, "invite {user}"),
+            (Err(DbError::AuthenticationRejected), Err(DbError::AuthenticationRejected)) => {}
+            (actual, model) => panic!("invite {user}: {actual:?} vs {model:?}"),
+        }
+    }
+    assert_effects(actual, model).await;
+}

@@ -1,14 +1,15 @@
 use super::*;
-use crate::migrations;
+use crate::{SqliteDb, migrations};
 use braid_db::{Committed, Db, Mutation, OutboxSeq, PageLimit, PageRequest, Request};
 use braid_db_mem::MemDb;
 use braid_rt::Runtime;
 use braid_types::{Actor, RequestId};
 use futures_util::AsyncReadExt;
 use rt_tokio::Executor;
-use std::io::Write;
+use std::{io::Write, process::Command};
 use tempfile::{NamedTempFile, TempDir};
 
+mod mixed;
 mod vfs;
 use vfs::{Call, Fault, File, Point};
 
@@ -85,6 +86,7 @@ fn workload(state: &mut u64) -> Vec<Operation> {
 
 struct Fixture {
     main: Vec<u8>,
+    other: [Vec<u8>; 2],
 }
 
 impl Fixture {
@@ -103,15 +105,68 @@ impl Fixture {
             )
             .await
             .unwrap();
-            let mut main = Vec::new();
-            rt.open_file(&dir.path().join("db/meta.db"))
-                .await
-                .unwrap()
-                .read_to_end(&mut main)
-                .await
-                .unwrap();
-            Self { main }
+            let read = async |name: &str| {
+                let mut bytes = Vec::new();
+                rt.open_file(&dir.path().join("db").join(name))
+                    .await
+                    .unwrap()
+                    .read_to_end(&mut bytes)
+                    .await
+                    .unwrap();
+                bytes
+            };
+            Self {
+                main: read("meta.db").await,
+                other: [read("stream.db").await, read("search.db").await],
+            }
         })
+    }
+
+    fn run_vfs(
+        &self,
+        checkpoint_pages: i32,
+        target: Option<(usize, Fault)>,
+        run: impl FnOnce(&mut Connection, &WalCheckpoint),
+    ) -> vfs::Run {
+        let dir = tempfile::tempdir().unwrap();
+        let path = install(dir.path(), "meta.db", &self.main);
+        vfs::record(self.main.clone(), target, || {
+            let mut conn = vfs::open(&path, WRITE_FLAGS);
+            conn.pragma_update(None, "synchronous", "FULL").unwrap();
+            let checkpoint = WalCheckpoint::install(&mut conn, checkpoint_pages).unwrap();
+            run(&mut conn, &checkpoint);
+        })
+    }
+
+    fn restart(&self, executor: &Executor, disk: &vfs::Run, test: &str, env: &[(&str, String)]) {
+        let data = tempfile::tempdir().unwrap();
+        let directory = data.path().join("db");
+        executor
+            .block_on(executor.handle().create_dir_all(&directory))
+            .unwrap();
+        install(&directory, "meta.db", &disk.main);
+        if !disk.wal.is_empty() {
+            install(&directory, "meta.db-wal", &disk.wal);
+        }
+        for (name, bytes) in ["stream.db", "search.db"].into_iter().zip(&self.other) {
+            install(&directory, name, bytes);
+        }
+        // No native SQLite connection has opened this copy. The child must
+        // start with just the persisted database and WAL, without a SHM index.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--ignored", "--nocapture"])
+            .env("BRAID_CRASH_RESTART", data.path())
+            .envs(env.iter().map(|(key, value)| (*key, value)))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+            "{}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     fn run(
@@ -120,13 +175,8 @@ impl Fixture {
         checkpoint_pages: i32,
         target: Option<(usize, Fault)>,
     ) -> (vfs::Run, Vec<Result<Committed<u64>, DbError>>) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = install(&dir, "meta.db", &self.main);
         let mut observed = Vec::new();
-        let disk = vfs::record(self.main.clone(), target, || {
-            let mut conn = vfs::open(&path, WRITE_FLAGS);
-            conn.pragma_update(None, "synchronous", "FULL").unwrap();
-            let checkpoint = WalCheckpoint::install(&mut conn, checkpoint_pages).unwrap();
+        let disk = self.run_vfs(checkpoint_pages, target, |conn, checkpoint| {
             let (send, mut queue) = mpsc::channel(WRITE_QUEUE_CAPACITY);
             let clock = Arc::new(BatchClock::default());
             let replies: Vec<_> = ops
@@ -151,7 +201,7 @@ impl Fixture {
                 (send.clone(), pending)
             });
             drop(send);
-            run_writes(&mut conn, &mut queue, clock.as_ref(), &checkpoint);
+            run_writes(conn, &mut queue, clock.as_ref(), checkpoint);
             if let Some((send, pending)) = probe {
                 assert!(matches!(result(pending), Err(DbError::Storage(_))));
                 assert!(matches!(
@@ -165,10 +215,10 @@ impl Fixture {
     }
 }
 
-fn install(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
-    let mut file = NamedTempFile::new_in(dir.path()).unwrap();
+fn install(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let mut file = NamedTempFile::new_in(dir).unwrap();
     file.write_all(bytes).unwrap();
-    let path = dir.path().join(name);
+    let path = dir.join(name);
     file.persist(&path).unwrap();
     path
 }
@@ -177,9 +227,9 @@ fn recover(run: &vfs::Run) -> (TempDir, Connection) {
     // A new filename and native connection exclude the live WAL index and OS
     // cache, including any changes made while closing the old connection.
     let dir = tempfile::tempdir().unwrap();
-    let path = install(&dir, "meta.db", &run.main);
+    let path = install(dir.path(), "meta.db", &run.main);
     if !run.wal.is_empty() {
-        install(&dir, "meta.db-wal", &run.wal);
+        install(dir.path(), "meta.db-wal", &run.wal);
     }
     let conn = open_connection(&path, WRITE_FLAGS).unwrap();
     let check: String = conn
@@ -190,6 +240,7 @@ fn recover(run: &vfs::Run) -> (TempDir, Connection) {
 }
 
 fn verify(
+    fixture: &Fixture,
     executor: &Executor,
     ops: &[Operation],
     replies: &[Result<Committed<u64>, DbError>],
@@ -278,20 +329,60 @@ fn verify(
     });
     tx.commit().unwrap();
     if fault.is_some() {
-        let resumed = Operation {
-            id: u8::MAX,
-            group: 0,
-            value: true,
-            reject: false,
-            last: true,
-        };
-        let ack = crate::worker::write_transaction(&mut conn, |tx| resumed.write(tx)).unwrap();
-        let expected = executor
-            .block_on(memory.set_feature_flag(resumed.mutation(), &resumed.name(), None, true))
-            .unwrap();
-        assert_eq!(ack, expected, "first write after recovery");
+        let expected = executor.block_on(first_write(&memory));
+        fixture.restart(
+            executor,
+            disk,
+            "worker::tests::crash::restart_child",
+            &[("BRAID_CRASH_NEXT_SEQ", expected.seq.get().to_string())],
+        );
     }
     unknown_present
+}
+
+async fn first_write(db: &impl Db) -> Committed<u64> {
+    let name = "restart-probe";
+    let request = Request {
+        id: RequestId::from_timestamp(Timestamp::from_unix_micros(0), [u8::MAX; 10]).unwrap(),
+    };
+    let mutation = Mutation {
+        actor: Actor::Anonymous,
+        request,
+    };
+    let acknowledged = db
+        .set_feature_flag(mutation, name, None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.feature_flag(name).await.unwrap(),
+        Some(braid_db::Versioned {
+            version: 1,
+            value: true
+        })
+    );
+    assert_eq!(acknowledged.value, 1);
+    acknowledged
+}
+
+#[test]
+#[ignore = "subprocess fixture for SQLite crash recovery"]
+fn restart_child() {
+    let Some(data) = std::env::var_os("BRAID_CRASH_RESTART") else {
+        return;
+    };
+    let directory = PathBuf::from(data);
+    let expected: i64 = std::env::var("BRAID_CRASH_NEXT_SEQ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let executor = Executor::new().unwrap();
+    executor.block_on(async {
+        let db = SqliteDb::open(&executor.handle(), &directory)
+            .await
+            .unwrap();
+        assert_eq!(db.schema_version().await.unwrap(), 1);
+        assert_eq!(first_write(&db).await.seq.get(), expected);
+    });
 }
 
 fn choose(state: &mut u64, trace: &[Point], at: impl Fn(Point) -> bool) -> usize {
@@ -306,21 +397,14 @@ fn choose(state: &mut u64, trace: &[Point], at: impl Fn(Point) -> bool) -> usize
 
 #[test]
 fn sqlite_crash_recovery() {
-    let seeds = match std::env::var("BRAID_SEED") {
-        Ok(seed) => vec![
-            seed.parse()
-                .expect("BRAID_SEED must be an unsigned integer"),
-        ],
-        Err(std::env::VarError::NotPresent) => vec![0, 1, 42],
-        Err(error) => panic!("invalid BRAID_SEED: {error}"),
-    };
+    let seeds = seeds();
     let executor = Executor::new().unwrap();
     let fixture = Fixture::new(&executor);
     for seed in seeds {
         let mut state = seed;
         let ops = workload(&mut state);
         let (baseline, replies) = fixture.run(&ops, 1_000, None);
-        verify(&executor, &ops, &replies, &baseline, None);
+        verify(&fixture, &executor, &ops, &replies, &baseline, None);
         let wal_page = |p: Point| p.file == File::Wal && p.call == Call::Write { page: true };
         let wal_sync = |p: Point| p.file == File::Wal && p.call == Call::Sync { dirty_page: true };
         for (fault, site) in [
@@ -336,7 +420,7 @@ fn sqlite_crash_recovery() {
             let (disk, replies) = fixture.run(&ops, 1_000, Some((point, fault)));
             assert!(disk.hit);
             assert_eq!(disk.trace, baseline.trace[..=point]);
-            let present = verify(&executor, &ops, &replies, &disk, Some(target));
+            let present = verify(&fixture, &executor, &ops, &replies, &disk, Some(target));
             match fault {
                 Fault::ErrorAfterSync => assert!(present, "durable commit lost on failed reply"),
                 Fault::LoseUnsynced | Fault::WriteError => {
@@ -345,6 +429,17 @@ fn sqlite_crash_recovery() {
                 Fault::TearPage => {}
             }
         }
+    }
+}
+
+fn seeds() -> Vec<u64> {
+    match std::env::var("BRAID_SEED") {
+        Ok(seed) => vec![
+            seed.parse()
+                .expect("BRAID_SEED must be an unsigned integer"),
+        ],
+        Err(std::env::VarError::NotPresent) => vec![0, 1, 42],
+        Err(error) => panic!("invalid BRAID_SEED: {error}"),
     }
 }
 
@@ -368,6 +463,13 @@ fn sqlite_failed_fsync_stops_the_writer_even_if_sqlite_can_still_write() {
         // The checkpoint precedes the reply but follows the WAL commit. The VFS
         // only fails once, so a writer that continues would execute later jobs.
         assert_eq!(disk.trace, baseline.trace[..=point]);
-        assert!(verify(&executor, &ops, &replies, &disk, Some(target)));
+        assert!(verify(
+            &fixture,
+            &executor,
+            &ops,
+            &replies,
+            &disk,
+            Some(target)
+        ));
     }
 }

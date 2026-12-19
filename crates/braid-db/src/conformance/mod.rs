@@ -7,6 +7,7 @@
 
 mod completion;
 mod concurrency;
+pub mod durability;
 mod lifecycle;
 mod outbox;
 mod pending_password;

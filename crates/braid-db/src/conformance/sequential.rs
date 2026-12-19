@@ -108,6 +108,22 @@ pub async fn pbt_m0_operations<B: Db, R: Db>(
         audit_since(&pair.backend, None).await,
         audit_since(&pair.reference, None).await
     );
+
+    // Replay the bounded crash corpus without faults on both fresh adapters.
+    drop(pair);
+    let clock = TestClock::new(rt);
+    let backend = backend(clock.clone()).await;
+    let reference = reference(clock).await;
+    for group in durability::groups(seed) {
+        for operation in group {
+            assert_eq!(
+                operation.run(&backend).await.unwrap(),
+                operation.run(&reference).await.unwrap()
+            );
+        }
+        durability::assert_state(&backend, &reference).await;
+    }
+    durability::assert_invites(&backend, &reference).await;
 }
 
 struct Pair<B, R> {
