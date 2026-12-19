@@ -27,7 +27,7 @@ use braid_types::{Timestamp, UserId, WebSessionId};
 /// All web session grants use [`WebSession::for_grant`] for the 30-day expiry.
 /// A normal sign-in records the newly authenticated user as actor. First
 /// admin claim records an anonymous actor and the new admin as the target.
-/// A denied MFA or passkey sign-in is a committed result: append an anonymous
+/// A denied session grant is a committed result: append an anonymous
 /// `SignInDenied` audit entry with result `Denied` and its outbox row, without
 /// changing credentials, throttles, or sessions. This includes verification
 /// rejected by the service as well as stale, expired, disabled or replayed
@@ -151,8 +151,9 @@ pub trait Db: Send + Sync {
     /// Applies [`PasswordThrottle::after_failure`] to the current pair and
     /// commits the result, anonymous denial audit and outbox row together,
     /// including for unknown logins. A fifth failure commits the pause as a
-    /// successful write returning `Paused`. An already-paused pair returns
-    /// `PasswordPaused` without extending its pause or appending another event.
+    /// successful write returning `Paused`. For an already-paused pair,
+    /// commit the denial audit and outbox row and return the existing
+    /// `Paused` status without extending the pause.
     fn record_password_failure(
         &self,
         request: Request,
@@ -216,15 +217,16 @@ pub trait Db: Send + Sync {
     /// The caller verifies the proof is bound to the current source.
     /// Each successful grant clears only that pair's failures, writes a
     /// session expiring in 30 days, and records sign-in audit and outbox rows
-    /// in one transaction. Returns `AuthenticationRejected` for invalid
-    /// proofs or required MFA, `PasswordPaused` for active lockout, and
-    /// `Conflict` for a duplicate session ID.
+    /// in one transaction. Invalid, stale or expired proofs and required MFA
+    /// commit `Rejected`; active lockout commits `PasswordPaused`. Both
+    /// record `SignInDenied(SignInMethod::Password)` without changing the
+    /// throttle. A duplicate session ID returns `Conflict`.
     fn create_web_session(
         &self,
         request: Request,
         password: PasswordProof,
         session: NewWebSession,
-    ) -> impl Future<Output = Result<Committed<WebSession>, DbError>> + Send;
+    ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
 
     /// Rechecks the password grant conditions and requires a step verified
     /// against the live enrollment, inside its acceptance window and newer

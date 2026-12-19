@@ -396,7 +396,7 @@ pub enum SignInAttempt<P> {
     Rejected,
 }
 
-/// Committed result of an MFA or passkey sign-in. Only `Granted` is an
+/// Committed result of a sign-in. Only `Granted` is an
 /// authentication success, even when a denial's audit commit returned `Ok`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInOutcome {

@@ -172,7 +172,7 @@ pub enum AuditAction {
     PasskeyRemoved(UserId),
     /// A web sign-in granted a session.
     SignedIn(UserId, WebSessionId),
-    /// An MFA or passkey sign-in was denied, with no account existence implied.
+    /// A session grant was denied, with no account existence implied.
     SignInDenied(SignInMethod),
     /// A session was revoked under its owning account.
     WebSessionRevoked(UserId, WebSessionId),
@@ -185,6 +185,8 @@ pub enum AuditAction {
 /// Verification flow used by a denied sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInMethod {
+    /// Password without a second factor.
+    Password,
     /// Password and TOTP.
     Totp,
     /// Password and recovery code.
