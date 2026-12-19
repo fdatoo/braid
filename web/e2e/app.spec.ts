@@ -1,4 +1,17 @@
-import { expect, test } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+const inboxViewport = { width: 1440, height: 820 };
+
+async function expectAccessible(page: Page) {
+  await page.evaluate(() => document.fonts.ready);
+  const { passes, violations, incomplete } = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .analyze();
+  expect(passes.length, "axe ran applicable rules").toBeGreaterThan(0);
+  expect(violations, "WCAG A/AA violations").toEqual([]);
+  expect(incomplete, "axe findings that require manual review").toEqual([]);
+}
 
 test("the empty Inbox is the landing page, without future feature controls", async ({ page }) => {
   await page.goto("/");
@@ -18,17 +31,16 @@ test("the empty Inbox is the landing page, without future feature controls", asy
 });
 
 test("the Inbox shell fills the canvas viewport without scrolling", async ({ page }) => {
-  const viewport = { width: 1440, height: 820 };
-  await page.setViewportSize(viewport);
+  await page.setViewportSize(inboxViewport);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
 
-  expect(await page.locator(".b-shell").boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+  expect(await page.locator(".b-shell").boundingBox()).toEqual({ x: 0, y: 0, ...inboxViewport });
   expect(await page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
     height: document.documentElement.scrollHeight,
-  }))).toEqual(viewport);
+  }))).toEqual(inboxViewport);
 });
 
 test("Tab reaches the sidebar and header; shortcuts trap and restore focus", async ({ page }) => {
@@ -131,6 +143,41 @@ test("Inbox navigation stays in the shell and supports browser history", async (
   await expect(title).toHaveText("Merge queue");
 });
 
+test.describe("Inbox and shortcuts accessibility", () => {
+  test.use({ reducedMotion: "reduce" });
+
+  const cases = [
+    { url: "/", colorScheme: "dark", viewport: inboxViewport },
+    { url: "/", colorScheme: "light", viewport: inboxViewport },
+    { url: "/inbox", colorScheme: "light", viewport: inboxViewport },
+    { url: "/", colorScheme: "light", viewport: { width: 320, height: 568 } },
+  ] as const;
+
+  for (const { url, colorScheme, viewport } of cases) {
+    test(`${url} in ${colorScheme} mode at ${viewport.width}px passes axe`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize(viewport);
+      await page.goto(url);
+      await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
+      await expect(page.getByRole("main")).toHaveCSS("color-scheme", colorScheme);
+      await test.step("Scan empty Inbox", () => expectAccessible(page));
+
+      await page.getByRole("button", { name: "Keyboard shortcuts" }).click();
+      const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+      const toggle = dialog.getByRole("checkbox", { name: "Single-key shortcuts" });
+      await expect(dialog).toBeVisible();
+      await expect(toggle).toBeChecked();
+      await expect(dialog.getByText("Open keyboard shortcuts")).toBeVisible();
+      await test.step("Scan open dialog with shortcuts enabled", () => expectAccessible(page));
+
+      await toggle.press("Space");
+      await expect(toggle).not.toBeChecked();
+      await expect(dialog.getByText("Open keyboard shortcuts")).toHaveCount(0);
+      await test.step("Scan open dialog with shortcuts disabled", () => expectAccessible(page));
+    });
+  }
+});
+
 const stubs = [
   ["/search?q=tree", "Search"],
   ["/braid", "Repository"],
@@ -177,5 +224,6 @@ for (const [url, title] of stubs) {
     await expect(main.getByRole("link")).toHaveCount(0);
     await expect(main.locator("form")).toHaveCount(0);
     await expect(page).toHaveTitle(`${title} | Braid`);
+    await test.step("Scan placeholder and shell", () => expectAccessible(page));
   });
 }
