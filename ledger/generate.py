@@ -10,6 +10,7 @@ docs/design/19-decisions.md and docs/design/02-fixed-decisions-and-invariants.md
 import argparse
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 WAIVER_ID = "WA-8"
@@ -19,6 +20,10 @@ WAIVER = {
 }
 
 MILESTONE_ORDER = [f"M{i}" for i in range(10)]
+SOURCES = {
+    "source_ledger": "docs/ledger.md",
+    "source_sequencing": "docs/design/18-sequencing.md",
+}
 
 ID_RE = re.compile(r"^([A-Z]{2})-(\d+)$")
 SLICE_RE = re.compile(r"^## Slice (\d+):\s*(.+)$")
@@ -185,6 +190,27 @@ def build_rows(ledger_rows, assignments):
     return rows
 
 
+def expected_rows(ledger_path, sequencing_path):
+    ledger_rows = parse_ledger(ledger_path)
+    ids = [row["id"] for row in ledger_rows]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{ledger_path}: duplicate ledger IDs")
+    return build_rows(ledger_rows, parse_milestones(sequencing_path, ids))
+
+
+def read_map(path):
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def current_milestone(data):
+    meta = data.get("meta")
+    current = meta.get("current_milestone") if isinstance(meta, dict) else None
+    if current not in MILESTONE_ORDER:
+        raise ValueError(f"[meta] current_milestone must be one of {', '.join(MILESTONE_ORDER)}")
+    return current
+
+
 def toml_string(value):
     escaped = (
         value.replace("\\", "\\\\")
@@ -207,8 +233,7 @@ def write_rows_toml(path, rows, current_milestone):
         "",
         "[meta]",
         f"current_milestone = {toml_string(current_milestone)}",
-        "source_ledger = \"docs/ledger.md\"",
-        "source_sequencing = \"docs/design/18-sequencing.md\"",
+        *(f"{key} = {toml_string(value)}" for key, value in SOURCES.items()),
         "",
     ]
     for row in rows:
@@ -235,24 +260,28 @@ def main(argv=None):
     parser.add_argument("--ledger", default=None, help="path to docs/ledger.md")
     parser.add_argument("--sequencing", default=None, help="path to docs/design/18-sequencing.md")
     parser.add_argument("--output", default=None, help="path to write rows.toml")
-    parser.add_argument("--current-milestone", default="M0", help="current milestone recorded in [meta]")
+    parser.add_argument(
+        "--current-milestone", choices=MILESTONE_ORDER,
+        help="current milestone recorded in [meta] (default: preserve the output file's value)",
+    )
     args = parser.parse_args(argv)
 
     script_dir = Path(__file__).resolve().parent
     root = Path(args.root).resolve() if args.root else script_dir.parent
-    ledger_path = Path(args.ledger) if args.ledger else root / "docs" / "ledger.md"
+    ledger_path = Path(args.ledger) if args.ledger else root / SOURCES["source_ledger"]
     sequencing_path = (
-        Path(args.sequencing) if args.sequencing else root / "docs" / "design" / "18-sequencing.md"
+        Path(args.sequencing) if args.sequencing else root / SOURCES["source_sequencing"]
     )
-    output_path = Path(args.output) if args.output else script_dir / "rows.toml"
-    if args.current_milestone not in MILESTONE_ORDER:
-        parser.error(f"current milestone must be one of {MILESTONE_ORDER}")
+    output_path = Path(args.output) if args.output else root / "ledger" / "rows.toml"
+    current = args.current_milestone
+    if current is None:
+        try:
+            current = current_milestone(read_map(output_path))
+        except (OSError, ValueError) as exc:
+            parser.error(f"{output_path}: {exc}; pass --current-milestone explicitly")
 
-    ledger_rows = parse_ledger(ledger_path)
-    all_ids = [row["id"] for row in ledger_rows]
-    assignments = parse_milestones(sequencing_path, all_ids)
-    rows = build_rows(ledger_rows, assignments)
-    write_rows_toml(output_path, rows, args.current_milestone)
+    rows = expected_rows(ledger_path, sequencing_path)
+    write_rows_toml(output_path, rows, current)
     print(f"wrote {len(rows)} rows to {output_path}")
     return 0
 
