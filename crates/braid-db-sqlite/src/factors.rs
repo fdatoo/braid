@@ -1,0 +1,302 @@
+use crate::{accounts, effects, sign_in, sql, storage};
+use braid_db::{
+    AccountStatus, AuditAction, Committed, DbError, Mutation, Page, PageRequest, Passkey,
+    PasskeyId, PasskeyProof, PasskeyState, RecoveryCodeHash, Request, SignInAttempt, SignInMethod,
+    SignInOutcome, TotpEnrollment, TotpRemovalProof, VerifiedTotpStep,
+};
+use braid_types::{Timestamp, UserId};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+pub(crate) fn enroll_totp(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    user: UserId,
+    expected_version: u64,
+    enrollment: TotpEnrollment,
+) -> Result<Committed<()>, DbError> {
+    let account = accounts::require_user(tx, user)?;
+    accounts::check_version(&account, expected_version)?;
+    if account.status == AccountStatus::Disabled || totp_step(tx, user)?.is_some() {
+        return Err(DbError::Conflict);
+    }
+    if !enrollment.confirmed_step.is_valid_at(now) {
+        return Err(DbError::AuthenticationRejected);
+    }
+    let codes = enrollment.recovery_codes;
+    if codes.is_empty()
+        || codes
+            .iter()
+            .enumerate()
+            .any(|(idx, code)| codes[..idx].iter().any(|previous| code.ct_eq(previous)))
+    {
+        return Err(DbError::InvalidInput);
+    }
+    tx.execute(
+        "UPDATE credentials SET totp_secret = ?2, totp_step = ?3 WHERE user_id = ?1",
+        (
+            user.as_bytes(),
+            enrollment.secret.as_ciphertext(),
+            enrollment.confirmed_step.step.to_be_bytes(),
+        ),
+    )
+    .map_err(storage)?;
+    let mut insert = tx
+        .prepare("INSERT INTO recovery_codes (user_id, ordinal, digest) VALUES (?1, ?2, ?3)")
+        .map_err(storage)?;
+    for (ordinal, code) in codes.into_iter().enumerate() {
+        let ordinal = i64::try_from(ordinal).map_err(|_| DbError::InvalidInput)?;
+        insert
+            .execute((user.as_bytes(), ordinal, code.as_bytes()))
+            .map_err(storage)?;
+    }
+    accounts::bump_auth_version(tx, &account)?;
+    effects::applied(tx, mutation, now, AuditAction::TotpEnrolled(user), ())
+}
+
+pub(crate) fn remove_totp(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    user: UserId,
+    expected_version: u64,
+    proof: TotpRemovalProof,
+) -> Result<Committed<()>, DbError> {
+    let account = accounts::require_user(tx, user)?;
+    accounts::check_version(&account, expected_version)?;
+    let last_step = totp_step(tx, user)?.ok_or(DbError::NotFound)?;
+    if account.status == AccountStatus::Disabled {
+        return Err(DbError::AuthenticationRejected);
+    }
+    let verified = match proof {
+        TotpRemovalProof::VerifiedStep(step) => fresh_step(&step, last_step, now),
+        TotpRemovalProof::RecoveryCode(code) => unspent_recovery(tx, user, &code)?.is_some(),
+    };
+    if !verified {
+        return Err(DbError::AuthenticationRejected);
+    }
+    // Deleting the entire set spends the proof and leaves no old factor to use.
+    tx.execute(
+        "UPDATE credentials SET totp_secret = NULL, totp_step = NULL WHERE user_id = ?1",
+        [user.as_bytes()],
+    )
+    .map_err(storage)?;
+    tx.execute(
+        "DELETE FROM recovery_codes WHERE user_id = ?1",
+        [user.as_bytes()],
+    )
+    .map_err(storage)?;
+    accounts::bump_auth_version(tx, &account)?;
+    effects::applied(tx, mutation, now, AuditAction::TotpRemoved(user), ())
+}
+
+pub(crate) fn fresh_step(step: &VerifiedTotpStep, last_step: u64, now: Timestamp) -> bool {
+    step.step > last_step && step.is_valid_at(now)
+}
+
+fn totp_step(conn: &Connection, user: UserId) -> Result<Option<u64>, DbError> {
+    conn.query_row(
+        "SELECT totp_step FROM credentials WHERE user_id = ?1",
+        [user.as_bytes()],
+        |row| Ok(row.get::<_, Option<[u8; 8]>>(0)?.map(u64::from_be_bytes)),
+    )
+    .map_err(storage)
+}
+
+pub(crate) fn unspent_recovery(
+    conn: &Connection,
+    user: UserId,
+    code: &RecoveryCodeHash,
+) -> Result<Option<i64>, DbError> {
+    let mut select = conn
+        .prepare("SELECT ordinal, digest, spent_at IS NULL FROM recovery_codes WHERE user_id = ?1")
+        .map_err(storage)?;
+    let mut rows = select.query([user.as_bytes()]).map_err(storage)?;
+    let mut matched = None;
+    // Compare all rows, including already spent ones, and never use a digest
+    // as an indexed lookup key.
+    while let Some(row) = rows.next().map_err(storage)? {
+        let stored = RecoveryCodeHash::from_bytes(row.get(1).map_err(storage)?);
+        if code.ct_eq(&stored) && row.get::<_, bool>(2).map_err(storage)? {
+            matched = Some(row.get(0).map_err(storage)?);
+        }
+    }
+    Ok(matched)
+}
+
+pub(crate) struct PasskeyRegistration {
+    pub(crate) key: PasskeyId,
+    pub(crate) state: PasskeyState,
+    pub(crate) expires_at: Timestamp,
+}
+
+pub(crate) fn register_passkey(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    user: UserId,
+    expected_version: u64,
+    registration: PasskeyRegistration,
+) -> Result<Committed<()>, DbError> {
+    let account = accounts::require_user(tx, user)?;
+    accounts::check_version(&account, expected_version)?;
+    if account.status == AccountStatus::Disabled {
+        return Err(DbError::Conflict);
+    }
+    if registration.expires_at <= now {
+        return Err(DbError::AuthenticationRejected);
+    }
+    let committed = effects::applied(tx, mutation, now, AuditAction::PasskeyRegistered(user), ())?;
+    // Each passkey mutation already gets a unique, durable outbox sequence.
+    // Using it as the opaque version also prevents reuse after re-registration.
+    let inserted = tx
+        .execute(
+            "INSERT INTO passkeys (id, user_id, version, state) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO NOTHING",
+            (
+                registration.key.as_bytes(),
+                user.as_bytes(),
+                committed.seq.get(),
+                registration.state.as_bytes(),
+            ),
+        )
+        .map_err(storage)?;
+    if inserted == 0 {
+        return Err(DbError::Conflict);
+    }
+    accounts::bump_auth_version(tx, &account)?;
+    Ok(committed)
+}
+
+pub(crate) fn remove_passkey(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    user: UserId,
+    key: PasskeyId,
+) -> Result<Committed<()>, DbError> {
+    let removed = tx
+        .execute(
+            "DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2",
+            (key.as_bytes(), user.as_bytes()),
+        )
+        .map_err(storage)?;
+    if removed == 0 {
+        return Err(DbError::NotFound);
+    }
+    accounts::bump_auth_version(tx, &accounts::require_user(tx, user)?)?;
+    effects::applied(tx, mutation, now, AuditAction::PasskeyRemoved(user), ())
+}
+
+pub(crate) fn get_passkey(
+    conn: &Connection,
+    user: UserId,
+    key: PasskeyId,
+) -> Result<Option<Passkey>, DbError> {
+    conn.query_row(
+        "SELECT p.version, p.state, u.auth_version FROM passkeys AS p
+         JOIN users AS u ON u.id = p.user_id WHERE p.id = ?1 AND p.user_id = ?2",
+        (key.as_bytes(), user.as_bytes()),
+        |row| Ok((sql::version(row, 0)?, row.get(1)?, sql::version(row, 2)?)),
+    )
+    .optional()
+    .map(|row| {
+        row.map(|(version, state, auth_version)| Passkey {
+            id: key,
+            version,
+            auth_version,
+            state: PasskeyState::from_bytes(state),
+        })
+    })
+    .map_err(storage)
+}
+
+pub(crate) fn list_passkeys(
+    tx: &Transaction<'_>,
+    user: UserId,
+    page: PageRequest<PasskeyId>,
+) -> Result<Page<Passkey, PasskeyId>, DbError> {
+    let auth_version = accounts::require_user(tx, user)?.auth_version;
+    // With no cursor, the SQL text value sorts before all BLOB keys, even the
+    // empty credential ID. A supplied cursor is a BLOB and compares by bytes.
+    let mut stmt = tx
+        .prepare(
+            "SELECT id, version, state FROM passkeys
+             WHERE user_id = ?1 AND id > coalesce(?2, '') ORDER BY id LIMIT ?3",
+        )
+        .map_err(storage)?;
+    let items = stmt
+        .query_map(
+            (
+                user.as_bytes(),
+                page.after.as_ref().map(PasskeyId::as_bytes),
+                sql::limit_plus_one(page.limit),
+            ),
+            |row| {
+                Ok(Passkey {
+                    id: PasskeyId::from_bytes(row.get(0)?),
+                    version: sql::version(row, 1)?,
+                    auth_version,
+                    state: PasskeyState::from_bytes(row.get(2)?),
+                })
+            },
+        )
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    Ok(sql::page(items, page.limit, |passkey| passkey.id.clone()))
+}
+
+pub(crate) fn use_passkey(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    request: Request,
+    attempt: SignInAttempt<PasskeyProof>,
+) -> Result<Committed<SignInOutcome>, DbError> {
+    sign_in::audited_sign_in(
+        tx,
+        now,
+        request,
+        SignInMethod::Passkey,
+        attempt,
+        |proof, session| {
+            if proof.expires_at <= now {
+                return Err(DbError::AuthenticationRejected);
+            }
+            let live = tx
+                .query_row(
+                    "SELECT u.auth_version, p.version FROM passkeys AS p
+                 JOIN users AS u ON u.id = p.user_id
+                 WHERE p.id = ?1 AND p.user_id = ?2 AND u.disabled = 0",
+                    (proof.key.as_bytes(), proof.user.as_bytes()),
+                    |row| Ok((sql::version(row, 0)?, sql::version(row, 1)?)),
+                )
+                .optional()
+                .map_err(storage)?;
+            if live != Some((proof.auth_version, proof.key_version)) {
+                return Err(DbError::AuthenticationRejected);
+            }
+            let spent = tx
+            .execute(
+                "INSERT INTO spent_passkey_challenges (id) VALUES (?1) ON CONFLICT (id) DO NOTHING",
+                [&proof.challenge_id],
+            )
+            .map_err(storage)?;
+            if spent == 0 {
+                return Err(DbError::AuthenticationRejected);
+            }
+            let session = sign_in::insert_session(tx, now, proof.user, session)?;
+            let committed = sign_in::record_grant(tx, now, request, proof.user, session)?;
+            tx.execute(
+                "UPDATE passkeys SET version = ?2, state = ?3 WHERE id = ?1",
+                params![
+                    proof.key.as_bytes(),
+                    committed.seq.get(),
+                    proof.updated_state.as_bytes()
+                ],
+            )
+            .map_err(storage)?;
+            Ok(committed)
+        },
+    )
+}

@@ -5,5 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+async-channel.workspace = true
+braid-db = { path = "../braid-db" }
+braid-rt.workspace = true
+braid-types.workspace = true
+rmp-serde = "1.3.1"
+rusqlite = { version = "=0.44.0", default-features = false, features = ["backup", "bundled"] }
+serde.workspace = true
+
+[dev-dependencies]
+rt-tokio = { path = "../braid-rt/rt-tokio" }
+tempfile.workspace = true
+
 [lints]
 workspace = true
