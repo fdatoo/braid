@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x86-64
+            runner: ubuntu-24.04
+            recipe: rust
+          - platform: Linux arm64
+            runner: ubuntu-24.04-arm
+            recipe: rust
+          - platform: macOS
+            runner: macos-15
+            recipe: build
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: just@1.58.0
+          fallback: none
+      - env:
+          RECIPE: ${{ matrix.recipe }}
+        run: just "$RECIPE"
+
+  deny:
+    name: Cargo deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: just@1.58.0,cargo-deny@0.20.2
+          fallback: none
+      - run: just deny
+
+  suites:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: DST
+            recipe: dst
+          - suite: PBT
+            recipe: pbt
+          - suite: DIFF
+            recipe: diff
+          - suite: ADV
+            recipe: adv
+          - suite: LOAD-constrained
+            recipe: load-constrained
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: just@1.58.0
+          fallback: none
+      - env:
+          RECIPE: ${{ matrix.recipe }}
+        run: just "$RECIPE"
+
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: just@1.58.0
+          fallback: none
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: hashFiles('web/package.json') != ''
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        if: hashFiles('web/package.json') != ''
+        with:
+          package_json_file: web/package.json
+      - run: just web

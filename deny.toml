@@ -1,0 +1,3 @@
+[licenses]
+# BRA-7 adds subtle to braid-types under BSD-3-Clause.
+allow = ["AGPL-3.0-or-later", "BSD-3-Clause"]

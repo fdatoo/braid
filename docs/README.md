@@ -34,3 +34,5 @@ Two companion documents the design builds on:
 The ledger and ref store were converted from Claude Docs ([scar ledger](https://claude.ai/artifact/5niZqSwyrgnxn1BUX8EHjc), [ref store](https://claude.ai/artifact/7q5jARu8qRbGYpCrE6HTse)), and `../design/canvas/` is a copy of the [UI canvas](https://claude.ai/artifact/HvkvRgSkZwxdAQTs1vQgFb). The copies in this repository are the ones to keep current.
 
 Implementation work is tracked in Linear, team [`BRA`](https://linear.app/fdatoo/team/BRA), one project per milestone.
+
+See [Running CI locally](ci.md) for the commands used by the branch-push checks.
