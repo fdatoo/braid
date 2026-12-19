@@ -30,7 +30,12 @@ pub async fn ad_5_concurrent_invite<D: Db + 'static>(
     claim(db.as_ref()).await;
     let selector = InviteSelector([1; 16]);
     let issued = db
-        .issue_invite(admin_mutation(3), selector, invite_token(1), time(NOW + 30))
+        .issue_invite(
+            admin_mutation(3),
+            selector,
+            invite_issued(1),
+            time(NOW + 30),
+        )
         .await
         .unwrap();
     assert!(matches!(

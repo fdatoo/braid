@@ -1,7 +1,7 @@
 //! Inputs and snapshots for M0 identity operations.
 
 use crate::DbError;
-use braid_types::{Timestamp, UserId, WebSessionId};
+use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 use std::net::IpAddr;
 use subtle::ConstantTimeEq;
 
@@ -173,6 +173,73 @@ stored_digests! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InviteSelector(pub [u8; 16]);
 
+/// Four bytes from the bearer for display only. Neither a selector nor a verifier.
+pub type CredentialHint = [u8; 4];
+
+/// Prepared verifier and display material for credential issuance.
+pub struct IssuedCredential<H> {
+    /// Purpose-specific digest.
+    pub hash: H,
+    /// Non-unique hint, never used to look up or accept a credential.
+    pub display_hint: CredentialHint,
+}
+
+/// Current setup token metadata, accessible only through local operator tooling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetupTokenMetadata {
+    /// Non-unique display hint.
+    pub display_hint: CredentialHint,
+    /// Writer time of the current rotation.
+    pub rotated_at: Timestamp,
+}
+
+/// Metadata for an active, instance-owned invite. Does not contain its digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InviteMetadata {
+    /// Public selector.
+    pub selector: InviteSelector,
+    /// Non-unique display hint.
+    pub display_hint: CredentialHint,
+    /// Exclusive deadline for redemption.
+    pub expires_at: Timestamp,
+}
+
+/// One recovery code issued as part of a TOTP enrollment.
+pub struct NewRecoveryCode {
+    /// Fresh public identifier, not reused across enrollments.
+    pub id: RecoveryCodeId,
+    /// Verifier and display material.
+    pub issued: IssuedCredential<RecoveryCodeHash>,
+}
+
+/// Metadata for an unspent and unrevoked recovery code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryCodeMetadata {
+    /// Public identifier.
+    pub id: RecoveryCodeId,
+    /// Non-unique display hint.
+    pub display_hint: CredentialHint,
+}
+
+/// Prepared continuation for a password sign-in, not a session grant.
+pub struct NewPendingPassword {
+    /// Fresh public selector, separate from the bearer.
+    pub id: PendingPasswordId,
+    /// Verifier and display material.
+    pub issued: IssuedCredential<PendingPasswordHash>,
+}
+
+/// Owner-visible metadata for a pending sign-in, not a login proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingPasswordMetadata {
+    /// Public selector.
+    pub id: PendingPasswordId,
+    /// Non-unique display hint.
+    pub display_hint: CredentialHint,
+    /// Exclusive deadline from the stored proof.
+    pub expires_at: Timestamp,
+}
+
 /// An Argon2id PHC record prepared by the account service, never a password.
 pub struct PasswordHash(String);
 
@@ -266,8 +333,8 @@ pub struct TotpEnrollment {
     pub secret: EncryptedTotpSecret,
     /// Verified step used to confirm enrollment, spent on successful enrollment.
     pub confirmed_step: VerifiedTotpStep,
-    /// Initial recovery-code digests.
-    pub recovery_codes: Vec<RecoveryCodeHash>,
+    /// Initial recovery codes, without their bearers.
+    pub recovery_codes: Vec<NewRecoveryCode>,
 }
 
 /// A TOTP step verified by the service and its acceptance window under that
@@ -398,6 +465,8 @@ pub struct NewWebSession {
     pub id: WebSessionId,
     /// Digest of the separate, secret portion of the cookie.
     pub hash: WebSessionHash,
+    /// Non-unique display hint.
+    pub display_hint: CredentialHint,
 }
 
 /// Input to an audited MFA or passkey sign-in. Neither variant is a wire type.
@@ -434,6 +503,8 @@ pub enum SignInOutcome {
 pub struct WebSession {
     /// Public session identifier.
     pub id: WebSessionId,
+    /// Non-unique display hint.
+    pub display_hint: CredentialHint,
     /// Time the session was granted.
     pub created_at: Timestamp,
     /// Exclusive expiry, 30 days from creation.
@@ -443,13 +514,18 @@ pub struct WebSession {
 impl WebSession {
     /// Prepares session metadata for any M0 grant. Returns
     /// [`DbError::InvalidInput`] if the 30-day expiry is unrepresentable.
-    pub fn for_grant(id: WebSessionId, now: Timestamp) -> Result<Self, DbError> {
+    pub fn for_grant(
+        id: WebSessionId,
+        now: Timestamp,
+        display_hint: CredentialHint,
+    ) -> Result<Self, DbError> {
         let expiry = now
             .as_unix_micros()
             .checked_add(30 * 24 * 60 * 60 * 1_000_000)
             .ok_or(DbError::InvalidInput)?;
         Ok(Self {
             id,
+            display_hint,
             created_at: now,
             expires_at: Timestamp::from_unix_micros(expiry),
         })

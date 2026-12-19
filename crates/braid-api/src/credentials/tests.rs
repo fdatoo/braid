@@ -1,7 +1,7 @@
 use super::*;
 use braid_db::{
-    Mutation, NewUser, NewWebSession, PageLimit, PageRequest, PasswordHash, Request,
-    SetupTokenHash, WebSession,
+    IssuedCredential, Mutation, NewUser, NewWebSession, PageLimit, PageRequest, PasswordHash,
+    Request, SetupTokenHash, WebSession,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration, Runtime};
@@ -277,7 +277,7 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
                 &client,
             )
             .unwrap();
-            let expires_at = WebSession::for_grant(id, now).unwrap().expires_at;
+            let expires_at = WebSession::for_grant(id, now, [0; 4]).unwrap().expires_at;
             let cookie = mint(
                 CredentialKind::WebSession,
                 CredentialSubject::Account(user),
@@ -286,9 +286,15 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
             )
             .unwrap();
             let setup_digest = || SetupTokenHash::from_bytes(*setup.stored().digest().as_bytes());
-            db.rotate_setup_token(request, setup_digest())
-                .await
-                .unwrap();
+            db.rotate_setup_token(
+                request,
+                IssuedCredential {
+                    hash: setup_digest(),
+                    display_hint: setup.stored().metadata().display_hint,
+                },
+            )
+            .await
+            .unwrap();
             db.create_first_admin(
                 request,
                 setup_digest(),
@@ -301,6 +307,7 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
                 NewWebSession {
                     id,
                     hash: WebSessionHash::from_bytes(*cookie.stored().digest().as_bytes()),
+                    display_hint: cookie.stored().metadata().display_hint,
                 },
             )
             .await
@@ -310,7 +317,13 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
                 limit: PageLimit::new(10).unwrap(),
             };
             let listed = db.list_web_sessions(user, page()).await.unwrap();
-            assert_eq!(listed.items, [WebSession::for_grant(id, now).unwrap()]);
+            assert_eq!(
+                listed.items,
+                [
+                    WebSession::for_grant(id, now, cookie.stored().metadata().display_hint)
+                        .unwrap()
+                ]
+            );
             assert_eq!(
                 authenticate_web_session(&db, id, cookie.bearer())
                     .await

@@ -1,13 +1,14 @@
 use crate::{SqliteDb, accounts, effects, factors, settings, sign_in};
 use braid_db::{
-    AuditEntry, Committed, Db, DbError, InstanceSettings, InviteSelector, InviteTokenHash, Login,
-    LoginKey, Mutation, NewUser, NewWebSession, OutboxEvent, OutboxSeq, Page, PageRequest, Passkey,
-    PasskeyId, PasskeyProof, PasskeyState, PasswordAttempt, PasswordHash, PasswordProof,
-    PasswordStart, PasswordStatus, PendingPasswordHash, RecoveryCodeHash, Request, SetupTokenHash,
-    SignInAttempt, SignInMethod, SignInOutcome, SubscriberId, TotpEnrollment, TotpRemovalProof,
-    User, VerifiedTotpStep, Versioned, WebSession, WebSessionHash,
+    AuditEntry, Committed, Db, DbError, InstanceSettings, InviteMetadata, InviteSelector,
+    InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation, NewPendingPassword, NewUser,
+    NewWebSession, OutboxEvent, OutboxSeq, Page, PageRequest, Passkey, PasskeyId, PasskeyProof,
+    PasskeyState, PasswordAttempt, PasswordHash, PasswordProof, PasswordStart, PasswordStatus,
+    PendingPasswordMetadata, RecoveryCodeHash, RecoveryCodeMetadata, Request, SetupTokenHash,
+    SetupTokenMetadata, SignInAttempt, SignInMethod, SignInOutcome, SubscriberId, TotpEnrollment,
+    TotpRemovalProof, User, VerifiedTotpStep, Versioned, WebSession, WebSessionHash,
 };
-use braid_types::{Timestamp, UserId, WebSessionId};
+use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 
 impl Db for SqliteDb {
     async fn is_claimed(&self) -> Result<bool, DbError> {
@@ -17,10 +18,14 @@ impl Db for SqliteDb {
     async fn rotate_setup_token(
         &self,
         request: Request,
-        hash: SetupTokenHash,
+        issued: IssuedCredential<SetupTokenHash>,
     ) -> Result<Committed<()>, DbError> {
-        self.write(move |tx, now| accounts::rotate_setup_token(tx, now, request, hash))
+        self.write(move |tx, now| accounts::rotate_setup_token(tx, now, request, issued))
             .await
+    }
+
+    async fn setup_token_metadata(&self) -> Result<Option<SetupTokenMetadata>, DbError> {
+        self.read(|tx| accounts::setup_token_metadata(tx)).await
     }
 
     async fn create_first_admin(
@@ -49,13 +54,30 @@ impl Db for SqliteDb {
         &self,
         mutation: Mutation,
         selector: InviteSelector,
-        hash: InviteTokenHash,
+        issued: IssuedCredential<InviteTokenHash>,
         expires_at: Timestamp,
     ) -> Result<Committed<()>, DbError> {
         self.write(move |tx, now| {
-            accounts::issue_invite(tx, now, mutation, selector, hash, expires_at)
+            accounts::issue_invite(tx, now, mutation, selector, issued, expires_at)
         })
         .await
+    }
+
+    async fn list_invites(
+        &self,
+        page: PageRequest<InviteSelector>,
+    ) -> Result<Page<InviteMetadata, InviteSelector>, DbError> {
+        self.read_at(move |tx, now| accounts::list_invites(tx, now, page))
+            .await
+    }
+
+    async fn revoke_invite(
+        &self,
+        mutation: Mutation,
+        selector: InviteSelector,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| accounts::revoke_invite(tx, now, mutation, selector))
+            .await
     }
 
     async fn redeem_invite(
@@ -123,9 +145,28 @@ impl Db for SqliteDb {
         &self,
         request: Request,
         proof: PasswordProof,
-        pending: PendingPasswordHash,
+        pending: NewPendingPassword,
     ) -> Result<Committed<PasswordStart>, DbError> {
         self.write(move |tx, now| sign_in::begin_password_sign_in(tx, now, request, proof, pending))
+            .await
+    }
+
+    async fn list_pending_passwords(
+        &self,
+        owner: UserId,
+        page: PageRequest<PendingPasswordId>,
+    ) -> Result<Page<PendingPasswordMetadata, PendingPasswordId>, DbError> {
+        self.read_at(move |tx, now| sign_in::list_pending_passwords(tx, now, owner, page))
+            .await
+    }
+
+    async fn revoke_pending_password(
+        &self,
+        mutation: Mutation,
+        owner: UserId,
+        id: PendingPasswordId,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| sign_in::revoke_pending_password(tx, now, mutation, owner, id))
             .await
     }
 
@@ -140,6 +181,25 @@ impl Db for SqliteDb {
             factors::enroll_totp(tx, now, mutation, user, expected_auth_version, enrollment)
         })
         .await
+    }
+
+    async fn list_recovery_codes(
+        &self,
+        owner: UserId,
+        page: PageRequest<RecoveryCodeId>,
+    ) -> Result<Page<RecoveryCodeMetadata, RecoveryCodeId>, DbError> {
+        self.read(move |tx| factors::list_recovery_codes(tx, owner, page))
+            .await
+    }
+
+    async fn revoke_recovery_code(
+        &self,
+        mutation: Mutation,
+        owner: UserId,
+        id: RecoveryCodeId,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| factors::revoke_recovery_code(tx, now, mutation, owner, id))
+            .await
     }
 
     async fn remove_totp(

@@ -1,8 +1,8 @@
 //! Regression tests for the simulator, not M0 route acceptance.
 
 use braid_db::{
-    AuditAction, Db, Mutation, OutboxEvent, OutboxKind, OutboxSeq, PageLimit, PageRequest, Request,
-    SetupTokenHash,
+    AuditAction, Db, IssuedCredential, Mutation, OutboxEvent, OutboxKind, OutboxSeq, PageLimit,
+    PageRequest, Request, SetupTokenHash,
 };
 use braid_rt::{Runtime, oneshot};
 use braid_sim::{Action, Check, Fault, MessageFault, Process, Scenario, Violation, example, run};
@@ -228,7 +228,13 @@ impl Scenario for Client {
                 ReceiveOp::RotateSetupToken => {
                     process
                         .db
-                        .rotate_setup_token(mutation().request, SetupTokenHash::from_bytes([1; 32]))
+                        .rotate_setup_token(
+                            mutation().request,
+                            IssuedCredential {
+                                hash: SetupTokenHash::from_bytes([1; 32]),
+                                display_hint: [1; 4],
+                            },
+                        )
                         .await
                 }
                 ReceiveOp::Expect(_) => unreachable!(),

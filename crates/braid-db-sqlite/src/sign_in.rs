@@ -1,11 +1,11 @@
 use crate::{accounts, effects, factors, sql, storage};
 use braid_db::{
-    AccountStatus, AuditAction, AuditResult, Committed, DbError, Mutation, NewWebSession, Page,
-    PageRequest, PasswordAttempt, PasswordProof, PasswordStart, PasswordStatus, PasswordThrottle,
-    PendingPasswordHash, RecoveryCodeHash, Request, SignInAttempt, SignInMethod, SignInOutcome,
-    VerifiedTotpStep, WebSession, WebSessionHash,
+    AccountStatus, AuditAction, AuditResult, Committed, DbError, Mutation, NewPendingPassword,
+    NewWebSession, Page, PageRequest, PasswordAttempt, PasswordProof, PasswordStart,
+    PasswordStatus, PasswordThrottle, PendingPasswordMetadata, RecoveryCodeHash, Request,
+    SignInAttempt, SignInMethod, SignInOutcome, VerifiedTotpStep, WebSession, WebSessionHash,
 };
-use braid_types::{Actor, Timestamp, UserId, WebSessionId};
+use braid_types::{Actor, PendingPasswordId, Timestamp, UserId, WebSessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Type};
 use std::net::IpAddr;
 
@@ -98,26 +98,31 @@ pub(crate) fn begin_password_sign_in(
     now: Timestamp,
     request: Request,
     proof: PasswordProof,
-    pending: PendingPasswordHash,
+    pending: NewPendingPassword,
 ) -> Result<Committed<PasswordStart>, DbError> {
     let outcome = match check_password_proof(tx, now, &proof) {
         Ok(_) => {
-            let digest = pending.as_bytes();
+            let selector = pending.id.as_bytes();
+            let digest = pending.issued.hash.as_bytes();
             let now_micros = now.as_unix_micros();
-            // An expired digest is available even if it is outside the batch
-            // reclaimed below.
+            // Neither unique key is reserved by an expired row, even outside
+            // the batch reclaimed below. The savepoint rolls this back if
+            // either key still conflicts with an unexpired row.
             tx.execute(
-                "DELETE FROM pending_password_sign_ins WHERE digest = ?1 AND expires_at <= ?2",
-                (digest, now_micros),
+                "DELETE FROM pending_password_sign_ins
+                 WHERE (id = ?1 OR digest = ?2) AND expires_at <= ?3",
+                (selector, digest, now_micros),
             )
             .map_err(storage)?;
             let inserted = tx
                 .execute(
                     "INSERT INTO pending_password_sign_ins
-                        (digest, user_id, auth_version, login, source, expires_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (digest) DO NOTHING",
+                        (id, digest, display_hint, user_id, auth_version, login, source, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
                     params![
+                        selector,
                         digest,
+                        pending.issued.display_hint,
                         proof.user.as_bytes(),
                         i64::try_from(proof.auth_version).map_err(|_| DbError::InvalidInput)?,
                         proof.attempt.login().as_str(),
@@ -132,9 +137,9 @@ pub(crate) fn begin_password_sign_in(
             // Do bounded cleanup on successful starts. This prunes only
             // expired rows and avoids an independent writer or timer.
             tx.execute(
-                "DELETE FROM pending_password_sign_ins WHERE digest IN (
-                     SELECT digest FROM pending_password_sign_ins WHERE expires_at <= ?1
-                     ORDER BY expires_at, digest LIMIT 64
+                "DELETE FROM pending_password_sign_ins WHERE id IN (
+                     SELECT id FROM pending_password_sign_ins WHERE expires_at <= ?1
+                     ORDER BY expires_at, id LIMIT 64
                  )",
                 [now_micros],
             )
@@ -155,6 +160,78 @@ pub(crate) fn begin_password_sign_in(
         Err(error) => return Err(error),
     };
     record_denial(tx, now, request, SignInMethod::Password, outcome)
+}
+
+pub(crate) fn list_pending_passwords(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    owner: UserId,
+    page: PageRequest<PendingPasswordId>,
+) -> Result<Page<PendingPasswordMetadata, PendingPasswordId>, DbError> {
+    let account = accounts::require_user(tx, owner)?;
+    if account.status == AccountStatus::Disabled {
+        return Ok(Page {
+            items: Vec::new(),
+            next: None,
+        });
+    }
+    let mut stmt = tx
+        .prepare(
+            "SELECT p.id, p.display_hint, p.expires_at FROM pending_password_sign_ins AS p
+         JOIN login_keys AS k ON k.login = p.login AND k.user_id = p.user_id
+         WHERE p.user_id = ?1 AND p.id > ?2 AND p.revoked_at IS NULL
+             AND p.expires_at > ?3 AND p.auth_version = ?4
+         ORDER BY p.id LIMIT ?5",
+        )
+        .map_err(storage)?;
+    let after = page.after.as_ref().map_or(&[][..], |id| &id.as_bytes()[..]);
+    let items = stmt
+        .query_map(
+            (
+                owner.as_bytes(),
+                after,
+                now.as_unix_micros(),
+                i64::try_from(account.auth_version).map_err(storage)?,
+                sql::limit_plus_one(page.limit),
+            ),
+            |row| {
+                Ok(PendingPasswordMetadata {
+                    id: sql::id(row, 0, PendingPasswordId::from_bytes)?,
+                    display_hint: row.get(1)?,
+                    expires_at: sql::timestamp(row, 2)?,
+                })
+            },
+        )
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    Ok(sql::page(items, page.limit, |pending| pending.id))
+}
+
+pub(crate) fn revoke_pending_password(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    owner: UserId,
+    id: PendingPasswordId,
+) -> Result<Committed<()>, DbError> {
+    let revoked = tx
+        .execute(
+            "UPDATE pending_password_sign_ins SET revoked_at = ?3
+             WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL AND expires_at > ?3",
+            (id.as_bytes(), owner.as_bytes(), now.as_unix_micros()),
+        )
+        .map_err(storage)?;
+    if revoked == 0 {
+        return Err(DbError::NotFound);
+    }
+    effects::applied(
+        tx,
+        mutation,
+        now,
+        AuditAction::PendingPasswordRevoked(owner, id),
+        (),
+    )
 }
 
 enum Factor {
@@ -282,13 +359,11 @@ fn password_grant(
             .map_err(storage)?;
         }
         (Factor::Recovery(code), Some(_)) => {
-            let ordinal = factors::unspent_recovery(tx, proof.user, &code)?
+            let id = factors::unspent_recovery(tx, proof.user, &code)?
                 .ok_or(DbError::AuthenticationRejected)?;
-            tx.execute(
-                "UPDATE recovery_codes SET spent_at = ?3 WHERE user_id = ?1 AND ordinal = ?2",
-                (proof.user.as_bytes(), ordinal, now.as_unix_micros()),
-            )
-            .map_err(storage)?;
+            if !factors::retire_recovery_code(tx, now, proof.user, id)? {
+                return Err(DbError::Conflict);
+            }
         }
         _ => return Err(DbError::AuthenticationRejected),
     }
@@ -362,17 +437,18 @@ pub(crate) fn insert_session(
     user: UserId,
     session: NewWebSession,
 ) -> Result<WebSession, DbError> {
-    let grant = WebSession::for_grant(session.id, now)?;
+    let grant = WebSession::for_grant(session.id, now, session.display_hint)?;
     let inserted = tx
         .execute(
-            "INSERT INTO web_sessions (id, user_id, digest, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO web_sessions (id, user_id, digest, created_at, expires_at, display_hint)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING",
             params![
                 grant.id.as_bytes(),
                 user.as_bytes(),
                 session.hash.as_bytes(),
                 grant.created_at.as_unix_micros(),
                 grant.expires_at.as_unix_micros(),
+                grant.display_hint,
             ],
         )
         .map_err(storage)?;
@@ -419,7 +495,7 @@ pub(crate) fn list_sessions(
     accounts::require_user(tx, user)?;
     let mut stmt = tx
         .prepare(
-            "SELECT id, created_at, expires_at FROM web_sessions
+            "SELECT id, created_at, expires_at, display_hint FROM web_sessions
              WHERE user_id = ?1 AND id > ?2 AND revoked_at IS NULL AND expires_at > ?3
              ORDER BY id LIMIT ?4",
         )
@@ -438,6 +514,7 @@ pub(crate) fn list_sessions(
                     id: sql::id(row, 0, WebSessionId::from_bytes)?,
                     created_at: sql::timestamp(row, 1)?,
                     expires_at: sql::timestamp(row, 2)?,
+                    display_hint: row.get(3)?,
                 })
             },
         )

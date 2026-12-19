@@ -27,10 +27,12 @@ CREATE TABLE credentials (
 
 CREATE TABLE recovery_codes (
     user_id BLOB NOT NULL REFERENCES credentials(user_id),
-    ordinal INTEGER NOT NULL,
-    digest BLOB NOT NULL CHECK (length(digest) = 32),
-    spent_at INTEGER,
-    PRIMARY KEY (user_id, ordinal)
+    id BLOB NOT NULL CHECK (length(id) = 16),
+    digest BLOB CHECK (length(digest) = 32),
+    display_hint BLOB NOT NULL CHECK (length(display_hint) = 4),
+    retired_at INTEGER,
+    CHECK ((digest IS NULL) = (retired_at IS NOT NULL)),
+    PRIMARY KEY (user_id, id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE passkeys (
@@ -58,20 +60,26 @@ CREATE TABLE password_throttles (
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE pending_password_sign_ins (
-    digest BLOB PRIMARY KEY CHECK (length(digest) = 32),
+    id BLOB PRIMARY KEY CHECK (length(id) = 16),
+    digest BLOB NOT NULL UNIQUE CHECK (length(digest) = 32),
+    display_hint BLOB NOT NULL CHECK (length(display_hint) = 4),
     user_id BLOB NOT NULL REFERENCES users(id),
     auth_version INTEGER NOT NULL CHECK (auth_version > 0),
     login TEXT NOT NULL,
     source BLOB NOT NULL CHECK (length(source) = 16),
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX pending_password_by_expiry ON pending_password_sign_ins(expires_at, digest);
+CREATE INDEX pending_password_by_expiry ON pending_password_sign_ins(expires_at, id);
+CREATE INDEX live_pending_password_by_owner ON pending_password_sign_ins(user_id, id)
+    WHERE revoked_at IS NULL;
 
 CREATE TABLE web_sessions (
     id BLOB PRIMARY KEY CHECK (length(id) = 16),
     user_id BLOB NOT NULL REFERENCES users(id),
     digest BLOB NOT NULL CHECK (length(digest) = 32),
+    display_hint BLOB NOT NULL CHECK (length(display_hint) = 4),
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
     revoked_at INTEGER
@@ -81,19 +89,27 @@ CREATE INDEX live_web_sessions_by_owner ON web_sessions(user_id, id) WHERE revok
 
 CREATE TABLE invites (
     selector BLOB PRIMARY KEY CHECK (length(selector) = 16),
-    digest BLOB NOT NULL CHECK (length(digest) = 32),
+    digest BLOB CHECK (length(digest) = 32),
+    display_hint BLOB NOT NULL CHECK (length(display_hint) = 4),
     expires_at INTEGER NOT NULL,
-    spent_at INTEGER
+    retired_at INTEGER,
+    CHECK ((digest IS NULL) = (retired_at IS NOT NULL))
 ) STRICT, WITHOUT ROWID;
+
+CREATE INDEX live_invites_by_selector ON invites(selector) WHERE retired_at IS NULL;
 
 CREATE TABLE settings_instance (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     setup_digest BLOB CHECK (length(setup_digest) = 32),
+    setup_display_hint BLOB CHECK (length(setup_display_hint) = 4),
+    setup_rotated_at INTEGER,
     version INTEGER CHECK (version > 0),
     public_url TEXT,
     ssh_host TEXT,
     ssh_port INTEGER CHECK (ssh_port BETWEEN 1 AND 65535),
     content_origin TEXT,
+    CHECK ((setup_digest IS NULL) = (setup_display_hint IS NULL)
+        AND (setup_digest IS NULL) = (setup_rotated_at IS NULL)),
     CHECK ((version IS NULL AND public_url IS NULL AND ssh_host IS NULL
                 AND ssh_port IS NULL AND content_origin IS NULL)
         OR (version IS NOT NULL AND public_url IS NOT NULL AND ssh_host IS NOT NULL

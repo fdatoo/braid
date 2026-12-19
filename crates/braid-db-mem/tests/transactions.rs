@@ -3,7 +3,10 @@
 use braid_db::*;
 use braid_db_mem::MemDb;
 use braid_rt::Clock;
-use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
+use braid_types::{
+    Actor, BraidComponent, PendingPasswordId, RecoveryCodeId, RequestId, Timestamp, UserId,
+    WebSessionId,
+};
 use rt_sim::{Simulation, Step};
 use std::{
     pin::pin,
@@ -83,6 +86,13 @@ fn token(id: u8) -> SetupTokenHash {
     SetupTokenHash::from_bytes([id; 32])
 }
 
+fn setup(id: u8) -> IssuedCredential<SetupTokenHash> {
+    IssuedCredential {
+        hash: token(id),
+        display_hint: [id; 4],
+    }
+}
+
 fn session_id(id: u8) -> WebSessionId {
     WebSessionId::from_timestamp(time(100), [id; 10]).unwrap()
 }
@@ -95,6 +105,7 @@ fn session(id: u8) -> NewWebSession {
     NewWebSession {
         id: session_id(id),
         hash: session_hash(id),
+        display_hint: [id; 4],
     }
 }
 
@@ -129,7 +140,7 @@ fn claim(db: &MemDb) -> Committed<WebSession> {
 
 fn claimed() -> (MemDb, TestClock) {
     let (db, clock) = database();
-    run(db.rotate_setup_token(request(), token(2))).unwrap();
+    run(db.rotate_setup_token(request(), setup(2))).unwrap();
     claim(&db);
     (db, clock)
 }
@@ -157,7 +168,13 @@ fn enroll(db: &MemDb) {
         TotpEnrollment {
             secret: EncryptedTotpSecret::from_ciphertext(vec![3]),
             confirmed_step: step(3, 90, 120),
-            recovery_codes: vec![RecoveryCodeHash::from_bytes([4; 32])],
+            recovery_codes: vec![NewRecoveryCode {
+                id: RecoveryCodeId::from_timestamp(time(100), [4; 10]).unwrap(),
+                issued: IssuedCredential {
+                    hash: RecoveryCodeHash::from_bytes([4; 32]),
+                    display_hint: [4; 4],
+                },
+            }],
         },
     ))
     .unwrap();
@@ -217,8 +234,14 @@ fn check_anonymous_event(
     );
 }
 
-fn pending(id: u8) -> PendingPasswordHash {
-    PendingPasswordHash::from_bytes([id; 32])
+fn pending(id: u8) -> NewPendingPassword {
+    NewPendingPassword {
+        id: PendingPasswordId::from_timestamp(time(100), [id; 10]).unwrap(),
+        issued: IssuedCredential {
+            hash: PendingPasswordHash::from_bytes([id; 32]),
+            display_hint: [id; 4],
+        },
+    }
 }
 
 #[test]
@@ -388,7 +411,7 @@ fn simulated_restart_uses_the_new_clock_and_isolates_old_database_handles() {
     sim.jump_wall(time(100).as_unix_micros());
     let old_clock = sim.runtime();
     let db = MemDb::new(old_clock.clone());
-    run(db.rotate_setup_token(request(), token(2))).unwrap();
+    run(db.rotate_setup_token(request(), setup(2))).unwrap();
     let expires_at = claim(&db).value.expires_at;
     assert!(authenticated(&db, 1).is_some());
     sim.jump_wall(expires_at.as_unix_micros() - old_clock.now().as_unix_micros());
@@ -424,12 +447,12 @@ fn simulated_restart_uses_the_new_clock_and_isolates_old_database_handles() {
 fn d48_crash_rotation_claim_and_session_share_commit_boundaries() {
     let (db, clock) = database();
     assert_eq!(
-        run(db.rotate_setup_token(request(), token(1))).unwrap().seq,
+        run(db.rotate_setup_token(request(), setup(1))).unwrap().seq,
         seq(1)
     );
     let db = db.crash_and_restart(clock.clone()).unwrap();
     assert_eq!(
-        run(db.rotate_setup_token(request(), token(2))).unwrap().seq,
+        run(db.rotate_setup_token(request(), setup(2))).unwrap().seq,
         seq(2)
     );
     assert!(matches!(
@@ -458,7 +481,7 @@ fn d48_crash_rotation_claim_and_session_share_commit_boundaries() {
     let user = authenticated(&db, 1).unwrap();
     assert_eq!(user.role, InstanceRole::Admin);
     assert!(matches!(
-        run(db.rotate_setup_token(request(), token(3))),
+        run(db.rotate_setup_token(request(), setup(3))),
         Err(DbError::Conflict)
     ));
     let audit = audit(&db);
@@ -547,7 +570,20 @@ fn ad_5_invite_can_be_retried_after_abort_but_only_one_concurrent_claim_commits(
     let (db, clock) = claimed();
     let selector = InviteSelector([7; 16]);
     let token = || InviteTokenHash::from_bytes([7; 32]);
-    run(db.issue_invite(mutation(), selector, token(), time(110))).unwrap();
+    let issued = || IssuedCredential {
+        hash: token(),
+        display_hint: [7; 4],
+    };
+    run(db.issue_invite(mutation(), selector, issued(), time(110))).unwrap();
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.revoke_invite(mutation(), selector)),
+        Err(DbError::Storage(_))
+    ));
+    assert_eq!(
+        run(db.list_invites(page(None, 1))).unwrap().items[0].selector,
+        selector
+    );
 
     assert!(matches!(
         run(db.redeem_invite(
@@ -603,9 +639,54 @@ fn ad_5_invite_can_be_retried_after_abort_but_only_one_concurrent_claim_commits(
         AuditAction::InviteRedeemed(selector, winner.value.id)
     );
     assert!(matches!(
-        run(db.issue_invite(mutation(), selector, token(), time(110))),
+        run(db.issue_invite(mutation(), selector, issued(), time(110))),
         Err(DbError::Conflict)
     ));
+}
+
+#[test]
+fn wa_5_owner_revocations_roll_back_with_audit_and_outbox() {
+    let (db, clock) = claimed();
+    enroll(&db);
+    let owner = user_id(1);
+    let pair = attempt("admin", "192.0.2.1");
+    run(db.begin_password_sign_in(request(), proof(&db, pair), pending(1))).unwrap();
+    let codes = || {
+        run(db.list_recovery_codes(owner, page(None, 2)))
+            .unwrap()
+            .items
+    };
+    let pending_rows = || {
+        run(db.list_pending_passwords(owner, page(None, 2)))
+            .unwrap()
+            .items
+    };
+    let before = (codes(), pending_rows(), audit(&db), log(&db));
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.revoke_recovery_code(mutation(), owner, before.0[0].id)),
+        Err(DbError::Storage(_))
+    ));
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.revoke_pending_password(mutation(), owner, before.1[0].id)),
+        Err(DbError::Storage(_))
+    ));
+    let recovered = db.crash_and_restart(clock).unwrap();
+    assert_eq!(
+        run(recovered.list_recovery_codes(owner, page(None, 2)))
+            .unwrap()
+            .items,
+        before.0
+    );
+    assert_eq!(
+        run(recovered.list_pending_passwords(owner, page(None, 2)))
+            .unwrap()
+            .items,
+        before.1
+    );
+    assert_eq!(audit(&recovered), before.2);
+    assert_eq!(log(&recovered), before.3);
 }
 
 #[test]

@@ -5,8 +5,9 @@ use crate::{
 };
 use braid_authz::{Repository, RepositoryRole, RepositoryTarget, Target};
 use braid_db::{
-    DbError, LoginKey, Mutation, NewUser, NewWebSession, PageLimit, PageRequest as DbPageRequest,
-    PasswordHash, Request as DbRequest, SetupTokenHash, WebSessionHash,
+    DbError, IssuedCredential, LoginKey, Mutation, NewUser, NewWebSession, PageLimit,
+    PageRequest as DbPageRequest, PasswordHash, Request as DbRequest, SetupTokenHash,
+    WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Runtime};
@@ -698,7 +699,15 @@ impl DatabaseFixture {
         let db = MemDb::new(rt.clone());
         if let Self::Claimed = self {
             let token = || SetupTokenHash::from_bytes([1; 32]);
-            db.rotate_setup_token(db_request(), token()).await.unwrap();
+            db.rotate_setup_token(
+                db_request(),
+                IssuedCredential {
+                    hash: token(),
+                    display_hint: [1; 4],
+                },
+            )
+            .await
+            .unwrap();
             db.create_first_admin(
                 db_request(),
                 token(),
@@ -711,6 +720,7 @@ impl DatabaseFixture {
                 NewWebSession {
                     id: WebSessionId::from_timestamp(rt.now(), [2; 10]).unwrap(),
                     hash: WebSessionHash::from_bytes([3; 32]),
+                    display_hint: [3; 4],
                 },
             )
             .await

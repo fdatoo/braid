@@ -1,14 +1,14 @@
 use super::*;
 use crate::credentials::CredentialKind;
 use braid_db::{
-    AccountStatus, AuditAction, AuditResult, Db, DbError, LoginKey, Mutation, NewUser,
-    NewWebSession, OutboxKind, PageLimit, PageRequest, PasswordAttempt, PasswordHash,
-    PasswordProof, PasswordStatus, PendingPasswordHash, Request, SetupTokenHash, SignInMethod,
-    WebSessionHash,
+    AccountStatus, AuditAction, AuditResult, Db, DbError, IssuedCredential, LoginKey, Mutation,
+    NewPendingPassword, NewUser, NewWebSession, OutboxKind, PageLimit, PageRequest,
+    PasswordAttempt, PasswordHash, PasswordProof, PasswordStatus, PendingPasswordHash,
+    PendingPasswordMetadata, Request, SetupTokenHash, SignInMethod, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration, Runtime};
-use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
+use braid_types::{Actor, PendingPasswordId, RequestId, Timestamp, UserId, WebSessionId};
 use rt_sim::{SimRuntime, Simulation, Step};
 use std::{
     io,
@@ -119,9 +119,15 @@ async fn provision(db: &MemDb) {
             password: PasswordHash::from_phc("scripted verifier fixture".into()),
         }
     }
-    db.rotate_setup_token(request(), SetupTokenHash::from_bytes([1; 32]))
-        .await
-        .unwrap();
+    db.rotate_setup_token(
+        request(),
+        IssuedCredential {
+            hash: SetupTokenHash::from_bytes([1; 32]),
+            display_hint: [1; 4],
+        },
+    )
+    .await
+    .unwrap();
     db.create_first_admin(
         request(),
         SetupTokenHash::from_bytes([1; 32]),
@@ -129,6 +135,7 @@ async fn provision(db: &MemDb) {
         NewWebSession {
             id: WebSessionId::from_timestamp(Timestamp::from_unix_micros(0), [1; 10]).unwrap(),
             hash: WebSessionHash::from_bytes([1; 32]),
+            display_hint: [1; 4],
         },
     )
     .await
@@ -486,6 +493,13 @@ fn dst_pending_password_bearer_is_exposed_only_after_commit_and_keeps_failures()
         ));
         assert_eq!(db.list_audit(page()).await.unwrap().items.len(), 4);
         assert_eq!(db.read_outbox(page()).await.unwrap().items.len(), 4);
+        assert!(
+            db.list_pending_passwords(user(2), page())
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
 
         let decision = submit(&service, &db, &rt, Protocol::WebPassword, "person", true)
             .await
@@ -501,6 +515,21 @@ fn dst_pending_password_bearer_is_exposed_only_after_commit_and_keeps_failures()
         let bearer = continuation.bearer();
         let digest = CredentialKind::PendingPassword.digest(bearer).unwrap();
         assert!(CredentialKind::WebSession.digest(bearer).is_none());
+        let secret = bearer
+            .strip_prefix(CredentialKind::PendingPassword.wire_prefix())
+            .unwrap();
+        let display_hint: [u8; 4] = hex::decode(&secret[..8]).unwrap().try_into().unwrap();
+        assert_eq!(
+            db.list_pending_passwords(user(2), page())
+                .await
+                .unwrap()
+                .items,
+            [PendingPasswordMetadata {
+                id: continuation.selector(),
+                expires_at,
+                display_hint,
+            }]
+        );
         let auth_version = db
             .lookup_login(attempt.login())
             .await
@@ -517,7 +546,13 @@ fn dst_pending_password_bearer_is_exposed_only_after_commit_and_keeps_failures()
                     attempt: attempt.clone(),
                     expires_at,
                 },
-                PendingPasswordHash::from_bytes(*digest.as_bytes()),
+                NewPendingPassword {
+                    id: PendingPasswordId::from_timestamp(expires_at, [0; 10]).unwrap(),
+                    issued: IssuedCredential {
+                        hash: PendingPasswordHash::from_bytes(*digest.as_bytes()),
+                        display_hint,
+                    },
+                },
             )
             .await;
         assert!(matches!(duplicate, Err(DbError::Conflict)));

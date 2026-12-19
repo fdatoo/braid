@@ -1,0 +1,442 @@
+use super::*;
+
+/// Checks owner boundaries, display metadata, cursors, and terminal states.
+pub async fn wa_5_credential_lifecycle<D: Db>(
+    rt: &impl Runtime,
+    open: impl AsyncFn(TestClock) -> D,
+) {
+    let clock = TestClock::new(rt);
+    let db = open(clock.clone()).await;
+    assert_eq!(db.setup_token_metadata().await.unwrap(), None);
+    db.rotate_setup_token(request(1), setup_issued(1))
+        .await
+        .unwrap();
+    clock.set(NOW + 1);
+    db.rotate_setup_token(request(2), setup_issued(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.setup_token_metadata().await.unwrap(),
+        Some(SetupTokenMetadata {
+            display_hint: [2; 4],
+            rotated_at: time(NOW + 1),
+        })
+    );
+    assert!(matches!(
+        db.create_first_admin(request(3), setup_token(1), new_user(1), session(1))
+            .await,
+        Err(DbError::AuthenticationRejected)
+    ));
+    let grant = db
+        .create_first_admin(request(4), setup_token(2), new_user(1), session(1))
+        .await
+        .unwrap();
+    assert_eq!(grant.value.display_hint, [1; 4]);
+    assert_eq!(db.setup_token_metadata().await.unwrap(), None);
+    assert_eq!(
+        db.list_web_sessions(user_id(1), page(None, 1))
+            .await
+            .unwrap()
+            .items,
+        [grant.value]
+    );
+    db.create_user(admin_mutation(5), new_user(2))
+        .await
+        .unwrap();
+
+    let first = InviteSelector([1; 16]);
+    let second = InviteSelector([2; 16]);
+    for (id, selector, until) in [(6, second, NOW + 2), (7, first, NOW + 3)] {
+        db.issue_invite(
+            admin_mutation(id),
+            selector,
+            invite_issued(id as u8),
+            time(until),
+        )
+        .await
+        .unwrap();
+    }
+    let invites = db.list_invites(page(None, 1)).await.unwrap();
+    assert_eq!(invites.next, Some(first));
+    assert_eq!(
+        invites.items,
+        [InviteMetadata {
+            selector: first,
+            display_hint: [7; 4],
+            expires_at: time(NOW + 3)
+        }]
+    );
+    assert_eq!(
+        db.list_invites(page(invites.next, 1)).await.unwrap().items[0].selector,
+        second
+    );
+    clock.set(NOW + 2);
+    assert!(matches!(
+        db.revoke_invite(admin_mutation(8), second).await,
+        Err(DbError::NotFound)
+    ));
+    assert_eq!(
+        db.list_invites(page(None, 2)).await.unwrap().items,
+        invites.items
+    );
+    clock.set(NOW);
+
+    let owner = user_id(1);
+    let other = user_id(2);
+    let mut repeated_id = recovery_input(2);
+    repeated_id.id = recovery_input(1).id;
+    let mut repeated_digest = recovery_input(2);
+    repeated_digest.issued.hash = recovery(1);
+    for duplicate in [repeated_id, repeated_digest] {
+        assert!(matches!(
+            db.enroll_totp(
+                admin_mutation(9),
+                owner,
+                1,
+                TotpEnrollment {
+                    recovery_codes: vec![recovery_input(1), duplicate],
+                    ..enrollment()
+                },
+            )
+            .await,
+            Err(DbError::InvalidInput)
+        ));
+    }
+    db.enroll_totp(admin_mutation(9), owner, 1, enrollment())
+        .await
+        .unwrap();
+    let code = recovery_input(1).id;
+    let codes = db.list_recovery_codes(owner, page(None, 1)).await.unwrap();
+    assert_eq!(
+        codes.items,
+        [RecoveryCodeMetadata {
+            id: code,
+            display_hint: [1; 4]
+        }]
+    );
+    assert_eq!(codes.next, Some(code));
+    assert!(
+        db.list_recovery_codes(other, page(None, 2))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(matches!(
+        db.revoke_recovery_code(admin_mutation(10), other, code)
+            .await,
+        Err(DbError::NotFound)
+    ));
+    let revoked = db
+        .revoke_recovery_code(admin_mutation(11), owner, code)
+        .await
+        .unwrap();
+    assert_changes(
+        &db,
+        seq(revoked.seq.get() - 1),
+        vec![audit_row(
+            revoked.seq,
+            11,
+            Actor::User { user: owner },
+            AuditAction::RecoveryCodeRevoked(owner, code),
+            AuditResult::Applied,
+        )],
+    )
+    .await;
+    assert_eq!(
+        db.list_recovery_codes(owner, page(None, 2))
+            .await
+            .unwrap()
+            .items,
+        db.list_recovery_codes(owner, page(Some(code), 2))
+            .await
+            .unwrap()
+            .items
+    );
+    for (request_id, code_tag) in [(12, 1), (20, 0)] {
+        let denial = db
+            .redeem_recovery_code(
+                request(request_id),
+                SignInAttempt::Prepared {
+                    proof: (proof(1, 2, 1, NOW + 20), recovery(code_tag)),
+                    session: session(request_id),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(denial.value, SignInOutcome::Rejected);
+    }
+
+    for (id, user, version, expiry) in [
+        (13, 1, 2, NOW + 20),
+        (14, 1, 2, NOW + 30),
+        (15, 2, 1, NOW + 10),
+    ] {
+        let started = db
+            .begin_password_sign_in(
+                request(id),
+                proof(user, version, 1, expiry),
+                pending_input(id, id as u8),
+            )
+            .await
+            .unwrap();
+        assert_eq!(started.value, PasswordStart::Pending);
+    }
+    let id = pending_input(13, 13).id;
+    let listed = db
+        .list_pending_passwords(owner, page(None, 1))
+        .await
+        .unwrap();
+    assert_eq!(listed.next, Some(id));
+    assert_eq!(
+        listed.items,
+        [PendingPasswordMetadata {
+            id,
+            display_hint: [13; 4],
+            expires_at: time(NOW + 20),
+        }]
+    );
+    assert!(matches!(
+        db.begin_password_sign_in(request(21), proof(1, 2, 1, NOW + 20), pending_input(13, 21))
+            .await,
+        Err(DbError::Conflict)
+    ));
+    assert_eq!(
+        db.list_pending_passwords(other, page(None, 9))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(matches!(
+        db.revoke_pending_password(admin_mutation(16), other, id)
+            .await,
+        Err(DbError::NotFound)
+    ));
+    let revoked = db
+        .revoke_pending_password(admin_mutation(17), owner, id)
+        .await
+        .unwrap();
+    assert_changes(
+        &db,
+        seq(revoked.seq.get() - 1),
+        vec![audit_row(
+            revoked.seq,
+            17,
+            Actor::User { user: owner },
+            AuditAction::PendingPasswordRevoked(owner, id),
+            AuditResult::Applied,
+        )],
+    )
+    .await;
+    assert!(matches!(
+        db.revoke_pending_password(admin_mutation(18), owner, id)
+            .await,
+        Err(DbError::NotFound)
+    ));
+    assert!(matches!(
+        db.begin_password_sign_in(request(22), proof(1, 2, 1, NOW + 20), pending_input(22, 13))
+            .await,
+        Err(DbError::Conflict)
+    ));
+    assert_eq!(
+        db.list_pending_passwords(owner, page(None, 9))
+            .await
+            .unwrap()
+            .items[0]
+            .id,
+        pending_input(14, 14).id
+    );
+    db.set_password(admin_mutation(19), owner, 2, password(19))
+        .await
+        .unwrap();
+    assert!(
+        db.list_pending_passwords(owner, page(None, 9))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    clock.set(NOW + 10);
+    assert!(
+        db.list_pending_passwords(other, page(None, 9))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+/// Runs concurrent revoke and redeem calls for each consumable kind. A
+/// conflicting grant before the race must leave the credential available.
+pub async fn ad_5_revoke_races_with_redemption<D: Db + 'static>(
+    rt: &impl Runtime,
+    open: impl AsyncFn(TestClock) -> D,
+) {
+    let db = Arc::new(open(TestClock::new(rt)).await);
+    claim(db.as_ref()).await;
+    let selector = InviteSelector([3; 16]);
+    let issued = db
+        .issue_invite(
+            admin_mutation(3),
+            selector,
+            invite_issued(3),
+            time(NOW + 30),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.redeem_invite(request(4), selector, invite_token(3), new_user(1))
+            .await,
+        Err(DbError::Conflict)
+    ));
+    assert_eq!(db.list_invites(page(None, 1)).await.unwrap().items.len(), 1);
+    let results = start_together(
+        rt,
+        [true, false].map(|revoke| {
+            let db = db.clone();
+            async move {
+                if revoke {
+                    db.revoke_invite(admin_mutation(5), selector)
+                        .await
+                        .map(|commit| commit.seq)
+                } else {
+                    db.redeem_invite(request(6), selector, invite_token(3), new_user(6))
+                        .await
+                        .map(|commit| commit.seq)
+                }
+            }
+        }),
+    )
+    .await;
+    let winner = match results.as_slice() {
+        [Ok(seq), Err(DbError::AuthenticationRejected)] => audit_row(
+            *seq,
+            5,
+            Actor::User { user: user_id(1) },
+            AuditAction::InviteRevoked(selector),
+            AuditResult::Applied,
+        ),
+        [Err(DbError::NotFound), Ok(seq)] => audit_row(
+            *seq,
+            6,
+            Actor::Anonymous,
+            AuditAction::InviteRedeemed(selector, user_id(6)),
+            AuditResult::Applied,
+        ),
+        _ => panic!("invite race did not have exactly one winner: {results:?}"),
+    };
+    assert_eq!(
+        db.lookup_login(&login(6)).await.unwrap().is_some(),
+        winner.request == request(6)
+    );
+    assert_changes(db.as_ref(), issued.seq, vec![winner]).await;
+    assert!(
+        db.list_invites(page(None, 1))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(matches!(
+        db.issue_invite(
+            admin_mutation(7),
+            selector,
+            invite_issued(3),
+            time(NOW + 30)
+        )
+        .await,
+        Err(DbError::Conflict)
+    ));
+
+    let user = user_id(1);
+    let anchor = db
+        .enroll_totp(admin_mutation(8), user, 1, enrollment())
+        .await
+        .unwrap();
+    let code = recovery_input(1).id;
+    let redeem = |session_number| SignInAttempt::Prepared {
+        proof: (proof(1, 2, 1, NOW + 20), recovery(1)),
+        session: session(session_number),
+    };
+    assert!(matches!(
+        db.redeem_recovery_code(request(9), redeem(1)).await,
+        Err(DbError::Conflict)
+    ));
+    assert_eq!(
+        db.list_recovery_codes(user, page(None, 1))
+            .await
+            .unwrap()
+            .items[0]
+            .id,
+        code
+    );
+    let results = start_together(
+        rt,
+        [true, false].map(|revoke| {
+            let db = db.clone();
+            async move {
+                if revoke {
+                    db.revoke_recovery_code(admin_mutation(10), user, code)
+                        .await
+                        .map(|commit| (commit.seq, None))
+                } else {
+                    db.redeem_recovery_code(request(11), redeem(11))
+                        .await
+                        .map(|commit| (commit.seq, Some(commit.value)))
+                }
+            }
+        }),
+    )
+    .await;
+    let mut won_session = false;
+    let rows = match results.as_slice() {
+        [
+            Ok((revoke, None)),
+            Ok((redeem, Some(SignInOutcome::Rejected))),
+        ] => vec![
+            audit_row(
+                *revoke,
+                10,
+                Actor::User { user },
+                AuditAction::RecoveryCodeRevoked(user, code),
+                AuditResult::Applied,
+            ),
+            denied_row(*redeem, 11, SignInMethod::RecoveryCode),
+        ],
+        [
+            Err(DbError::NotFound),
+            Ok((seq, Some(SignInOutcome::Granted(session)))),
+        ] => {
+            assert_eq!(session.id, session_id(11));
+            won_session = true;
+            vec![audit_row(
+                *seq,
+                11,
+                Actor::User { user },
+                AuditAction::SignedIn(user, session.id),
+                AuditResult::Applied,
+            )]
+        }
+        _ => panic!("recovery race did not have exactly one winner: {results:?}"),
+    };
+    assert_eq!(
+        db.lookup_web_session(session_id(11), &session_hash(11))
+            .await
+            .unwrap()
+            .is_some(),
+        won_session
+    );
+    assert_eq!(
+        db.list_recovery_codes(user, page(None, 2))
+            .await
+            .unwrap()
+            .items,
+        [RecoveryCodeMetadata {
+            id: recovery_input(2).id,
+            display_hint: [2; 4]
+        }]
+    );
+    assert_changes(db.as_ref(), anchor.seq, rows).await;
+}

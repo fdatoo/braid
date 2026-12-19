@@ -10,7 +10,7 @@ pub mod conformance;
 pub use identity::*;
 pub use records::*;
 
-use braid_types::{Timestamp, UserId, WebSessionId};
+use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 
 /// Transactional storage for the M0 domain.
 ///
@@ -52,16 +52,24 @@ pub trait Db: Send + Sync {
     /// A read failure is not an unclaimed instance.
     fn is_claimed(&self) -> impl Future<Output = Result<bool, DbError>> + Send;
 
-    /// Replaces the setup token digest on each unclaimed boot and records its
-    /// audit and outbox rows. The boot service generates a fresh token and may
-    /// publish it only after this returns success. The adapter records
+    /// Replaces the setup token digest and metadata atomically on each
+    /// unclaimed boot. Rotation revokes the previous token in the same commit
+    /// as the audit and outbox rows. The boot service generates a fresh token
+    /// and may publish it only after this returns success. The adapter records
     /// `Actor::Braid` with the settings component, never a sentinel user.
     /// Returns `Conflict` if already claimed; leaves the token unchanged.
     fn rotate_setup_token(
         &self,
         request: Request,
-        hash: SetupTokenHash,
+        issued: IssuedCredential<SetupTokenHash>,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
+
+    /// Reads the current setup token's metadata, or `None` before rotation or
+    /// after claim. Only local operator tooling may call this; never expose
+    /// this projection through the public setup route.
+    fn setup_token_metadata(
+        &self,
+    ) -> impl Future<Output = Result<Option<SetupTokenMetadata>, DbError>> + Send;
 
     /// Claims an instance with no accounts. Checks the current setup digest in
     /// constant time, consumes it, creates the enabled admin, grants the web
@@ -88,8 +96,9 @@ pub trait Db: Send + Sync {
     ) -> impl Future<Output = Result<Committed<User>, DbError>> + Send;
 
     /// Issues a single-use member invite from an authorized administrator on a
-    /// claimed instance. Stores only its public selector, purpose-bound digest
-    /// and expiry as token data, plus audit and outbox rows in the same commit.
+    /// claimed instance. Stores its selector, digest, display hint and expiry,
+    /// plus audit and outbox rows in the same commit. The instance owns the
+    /// invite; the issuing actor is recorded in audit.
     /// The service sends the link only after success. Returns `Conflict` for
     /// an unclaimed instance or duplicate selector, and `InvalidInput` if
     /// expiry is not strictly after the writer's operation time.
@@ -97,14 +106,30 @@ pub trait Db: Send + Sync {
         &self,
         mutation: Mutation,
         selector: InviteSelector,
-        hash: InviteTokenHash,
+        issued: IssuedCredential<InviteTokenHash>,
         expires_at: Timestamp,
+    ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
+
+    /// Lists the instance's live invites in selector order for an authorized
+    /// administrator. No result contains a bearer or digest.
+    fn list_invites(
+        &self,
+        page: PageRequest<InviteSelector>,
+    ) -> impl Future<Output = Result<Page<InviteMetadata, InviteSelector>, DbError>> + Send;
+
+    /// Revokes a live instance invite and records audit and outbox rows in the
+    /// same transaction. Unknown, expired or terminal invites return
+    /// `NotFound`. The selector remains reserved, as on redemption.
+    fn revoke_invite(
+        &self,
+        mutation: Mutation,
+        selector: InviteSelector,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Loads the invite by its public selector and checks the presented digest
     /// in constant time. Spending it, creating an enabled member (never an
     /// admin), and writing anonymous redemption audit and outbox rows are
-    /// one transaction. Unknown, spent, wrong-digest or expired invites (at
+    /// one transaction. Unknown, spent, revoked, wrong-digest or expired invites (at
     /// or past expiry at operation time) return `AuthenticationRejected`. User
     /// ID or login collisions return `Conflict` without spending the invite.
     ///
@@ -174,7 +199,7 @@ pub trait Db: Send + Sync {
         request: Request,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
-    /// Records a pending password sign-in under the continuation digest.
+    /// Records a pending password sign-in under a public continuation selector.
     /// Rechecks live account status, login ownership, auth version, proof
     /// expiry and pair throttle in the writer. The caller binds the proof to
     /// the trusted source address. The pending row carries the proof and
@@ -190,10 +215,10 @@ pub trait Db: Send + Sync {
     /// `SignInDenied(SignInMethod::Password)` audit and outbox rows without
     /// modifying the pair or recording a pending proof.
     ///
-    /// With a valid proof, a digest already pending and unexpired at the
-    /// writer's operation time returns `Conflict`. An expired row does not
-    /// reserve its digest, even if cleanup has not removed it. Replacing
-    /// an expired row commits with the new proof and its audit and outbox rows.
+    /// With a valid proof, a selector or digest already reserved by an
+    /// unexpired row returns `Conflict`. An expired row reserves neither,
+    /// even if cleanup has not removed it. Replacement commits with the new
+    /// proof and its audit and outbox rows.
     ///
     /// A completion flow must check the same source and current proof
     /// conditions, then spend the pending row in the same transaction that
@@ -202,8 +227,30 @@ pub trait Db: Send + Sync {
         &self,
         request: Request,
         proof: PasswordProof,
-        pending: PendingPasswordHash,
+        pending: NewPendingPassword,
     ) -> impl Future<Output = Result<Committed<PasswordStart>, DbError>> + Send;
+
+    /// Lists the owner's unexpired, unrevoked continuations for their current
+    /// authentication configuration in selector order. A temporary throttle
+    /// does not hide a pending row. An unknown owner returns `NotFound`.
+    fn list_pending_passwords(
+        &self,
+        owner: UserId,
+        page: PageRequest<PendingPasswordId>,
+    ) -> impl Future<Output = Result<Page<PendingPasswordMetadata, PendingPasswordId>, DbError>> + Send;
+
+    /// Revokes a pending sign-in and records audit and outbox rows in the same
+    /// transaction. Missing, wrong-owner, already revoked, and expired rows
+    /// return `NotFound` without audit or outbox effects. A row is expired if
+    /// its deadline is at or before the writer's operation time, even if
+    /// cleanup has not removed it. Does not change any password throttle or
+    /// account version.
+    fn revoke_pending_password(
+        &self,
+        mutation: Mutation,
+        owner: UserId,
+        id: PendingPasswordId,
+    ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Replaces the password, advances the auth version and records the audit
     /// and outbox rows. Does not enable an account. A missing account is
@@ -221,14 +268,32 @@ pub trait Db: Send + Sync {
     /// Rechecks the confirmation step's acceptance window at operation time.
     /// Returns `AuthenticationRejected` outside that window, `NotFound` for a
     /// missing user, `Conflict` for a disabled user, existing enrollment or
-    /// stale version, and `InvalidInput` for an empty or duplicate recovery
-    /// set. Compare recovery digests in constant time.
+    /// stale version, and `InvalidInput` for an empty recovery set or duplicate
+    /// recovery IDs or digests. Compare recovery digests in constant time.
     fn enroll_totp(
         &self,
         mutation: Mutation,
         user: UserId,
         expected_auth_version: u64,
         enrollment: TotpEnrollment,
+    ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
+
+    /// Lists unspent, unrevoked recovery codes in identifier order under the
+    /// owner. An unknown owner returns `NotFound`; no enrollment is an empty page.
+    fn list_recovery_codes(
+        &self,
+        owner: UserId,
+        page: PageRequest<RecoveryCodeId>,
+    ) -> impl Future<Output = Result<Page<RecoveryCodeMetadata, RecoveryCodeId>, DbError>> + Send;
+
+    /// Revokes one recovery code without removing TOTP or affecting other
+    /// codes. Persists the change with audit and outbox rows. Missing,
+    /// wrong-owner and terminal codes return `NotFound`.
+    fn revoke_recovery_code(
+        &self,
+        mutation: Mutation,
+        owner: UserId,
+        id: RecoveryCodeId,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Checks and spends a fresh factor from the same live enrollment before

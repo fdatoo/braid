@@ -71,11 +71,12 @@ fn storage_keys_and_page_sizes_have_checked_bounds() {
 fn web_session_grants_share_one_thirty_day_expiry() {
     let now = time(100);
     let id = WebSessionId::from_timestamp(now, [0; 10]).unwrap();
-    let session = WebSession::for_grant(id, now).unwrap();
+    let session = WebSession::for_grant(id, now, [4; 4]).unwrap();
+    assert_eq!(session.display_hint, [4; 4]);
     assert_eq!(session.created_at, now);
     assert_eq!(session.expires_at, time(2_592_100));
     assert!(matches!(
-        WebSession::for_grant(id, Timestamp::from_unix_micros(i64::MAX)),
+        WebSession::for_grant(id, Timestamp::from_unix_micros(i64::MAX), [4; 4]),
         Err(DbError::InvalidInput),
     ));
 }

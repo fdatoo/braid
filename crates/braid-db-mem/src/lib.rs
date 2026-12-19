@@ -4,10 +4,12 @@ mod state;
 
 use braid_db::*;
 use braid_rt::Clock;
-use braid_types::{Actor, BraidComponent, Timestamp, UserId, WebSessionId};
+use braid_types::{
+    Actor, BraidComponent, PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId,
+};
 use state::{
-    Credential, Invite, PasskeySlot, PasswordFactor, State, Totp, after, checked_version,
-    next_version, page,
+    Credential, Invite, PasskeySlot, PasswordFactor, SetupToken, State, Totp, after,
+    checked_version, next_version, page,
 };
 use std::{
     io,
@@ -166,18 +168,31 @@ impl Db for MemDb {
     async fn rotate_setup_token(
         &self,
         request: Request,
-        hash: SetupTokenHash,
+        issued: IssuedCredential<SetupTokenHash>,
     ) -> Result<Committed<()>, DbError> {
         let actor = Actor::Braid {
             component: BraidComponent::Settings,
         };
-        self.change(Mutation { actor, request }, |state, _| {
+        self.change(Mutation { actor, request }, |state, now| {
             if !state.accounts.is_empty() {
                 return Err(DbError::Conflict);
             }
-            state.setup_token = Some(hash.into());
+            state.setup_token = Some(
+                SetupToken {
+                    hash: issued.hash,
+                    metadata: SetupTokenMetadata {
+                        display_hint: issued.display_hint,
+                        rotated_at: now,
+                    },
+                }
+                .into(),
+            );
             Ok(((), AuditAction::SetupTokenRotated))
         })
+    }
+
+    async fn setup_token_metadata(&self) -> Result<Option<SetupTokenMetadata>, DbError> {
+        self.read(|state| Ok(state.setup_token.as_ref().map(|row| row.metadata)))
     }
 
     async fn create_first_admin(
@@ -197,7 +212,7 @@ impl Db for MemDb {
                     || !state
                         .setup_token
                         .as_ref()
-                        .is_some_and(|hash| hash.ct_eq(&token))
+                        .is_some_and(|row| row.hash.ct_eq(&token))
                 {
                     return Err(DbError::AuthenticationRejected);
                 }
@@ -228,7 +243,7 @@ impl Db for MemDb {
         &self,
         mutation: Mutation,
         selector: InviteSelector,
-        hash: InviteTokenHash,
+        issued: IssuedCredential<InviteTokenHash>,
         expires_at: Timestamp,
     ) -> Result<Committed<()>, DbError> {
         self.change(mutation, |state, now| {
@@ -241,11 +256,49 @@ impl Db for MemDb {
             state.invites.insert(
                 selector,
                 Some(Invite {
-                    hash: hash.into(),
+                    hash: issued.hash.into(),
                     expires_at,
+                    display_hint: issued.display_hint,
                 }),
             );
             Ok(((), AuditAction::InviteIssued(selector)))
+        })
+    }
+
+    async fn list_invites(
+        &self,
+        request: PageRequest<InviteSelector>,
+    ) -> Result<Page<InviteMetadata, InviteSelector>, DbError> {
+        self.read(|state| {
+            let now = self.clock.now();
+            let entries = after(&state.invites, request.after).filter_map(|(selector, invite)| {
+                let invite = invite.as_ref().filter(|invite| now < invite.expires_at)?;
+                Some((
+                    selector,
+                    InviteMetadata {
+                        selector: *selector,
+                        expires_at: invite.expires_at,
+                        display_hint: invite.display_hint,
+                    },
+                ))
+            });
+            Ok(page(entries, request.limit))
+        })
+    }
+
+    async fn revoke_invite(
+        &self,
+        mutation: Mutation,
+        selector: InviteSelector,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, now| {
+            let slot = state
+                .invites
+                .get_mut(&selector)
+                .filter(|slot| slot.as_ref().is_some_and(|invite| now < invite.expires_at))
+                .ok_or(DbError::NotFound)?;
+            *slot = None;
+            Ok(((), AuditAction::InviteRevoked(selector)))
         })
     }
 
@@ -355,7 +408,7 @@ impl Db for MemDb {
         &self,
         request: Request,
         proof: PasswordProof,
-        pending: PendingPasswordHash,
+        pending: NewPendingPassword,
     ) -> Result<Committed<PasswordStart>, DbError> {
         self.change(
             Mutation {
@@ -377,6 +430,53 @@ impl Db for MemDb {
                 Ok((outcome, AuditAction::SignInDenied(SignInMethod::Password)))
             },
         )
+    }
+
+    async fn list_pending_passwords(
+        &self,
+        owner: UserId,
+        request: PageRequest<PendingPasswordId>,
+    ) -> Result<Page<PendingPasswordMetadata, PendingPasswordId>, DbError> {
+        self.read(|state| {
+            if !state.accounts.contains_key(&owner) {
+                return Err(DbError::NotFound);
+            }
+            let now = self.clock.now();
+            let entries = after(&state.pending_passwords, request.after)
+                .filter(|(_, row)| {
+                    row.proof.user == owner
+                        && !row.revoked
+                        && state.password_proof_is_current(&row.proof, now)
+                })
+                .map(|(id, row)| {
+                    (
+                        id,
+                        PendingPasswordMetadata {
+                            id: *id,
+                            expires_at: row.proof.expires_at,
+                            display_hint: row.issued.display_hint,
+                        },
+                    )
+                });
+            Ok(page(entries, request.limit))
+        })
+    }
+
+    async fn revoke_pending_password(
+        &self,
+        mutation: Mutation,
+        owner: UserId,
+        id: PendingPasswordId,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, now| {
+            let row = state
+                .pending_passwords
+                .get_mut(&id)
+                .filter(|row| row.proof.user == owner && !row.revoked && now < row.proof.expires_at)
+                .ok_or(DbError::NotFound)?;
+            row.revoked = true;
+            Ok(((), AuditAction::PendingPasswordRevoked(owner, id)))
+        })
     }
 
     async fn set_password(
@@ -412,6 +512,51 @@ impl Db for MemDb {
             account.totp = Some(Totp::new(enrollment, now)?);
             account.advance_version()?;
             Ok(((), AuditAction::TotpEnrolled(user)))
+        })
+    }
+
+    async fn list_recovery_codes(
+        &self,
+        owner: UserId,
+        request: PageRequest<RecoveryCodeId>,
+    ) -> Result<Page<RecoveryCodeMetadata, RecoveryCodeId>, DbError> {
+        self.read(|state| {
+            let account = state.accounts.get(&owner).ok_or(DbError::NotFound)?;
+            let entries = account
+                .totp
+                .iter()
+                .flat_map(|totp| after(&totp.recovery_codes, request.after))
+                .filter(|(_, code)| code.live())
+                .map(|(id, code)| {
+                    (
+                        id,
+                        RecoveryCodeMetadata {
+                            id: *id,
+                            display_hint: code.display_hint,
+                        },
+                    )
+                });
+            Ok(page(entries, request.limit))
+        })
+    }
+
+    async fn revoke_recovery_code(
+        &self,
+        mutation: Mutation,
+        owner: UserId,
+        id: RecoveryCodeId,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, _| {
+            let code = state
+                .account_mut(owner)?
+                .totp
+                .as_mut()
+                .and_then(|totp| totp.recovery_codes.get_mut(&id))
+                .ok_or(DbError::NotFound)?;
+            if !code.retire() {
+                return Err(DbError::NotFound);
+            }
+            Ok(((), AuditAction::RecoveryCodeRevoked(owner, id)))
         })
     }
 

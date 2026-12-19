@@ -25,7 +25,7 @@ pub async fn pending_password_sign_in<D: Db>(
         db.begin_password_sign_in(
             request(id),
             proof(1, version, 1, NOW + 30),
-            PendingPasswordHash::from_bytes([tag; 32]),
+            pending_input(id, tag),
         )
     };
     let accepted = begin(4, version, 1).await.unwrap();
@@ -70,13 +70,18 @@ pub async fn pending_password_sign_in<D: Db>(
     .await;
 }
 
-/// A digest can be reused at its exact expiry even if cleanup has not yet
-/// reached the expired proof. Once replaced, the digest is reserved again.
-pub async fn pending_password_expired_digest_reuse<D: Db>(
+/// A selector or digest can be reused at its exact expiry, independently
+/// of the other key and of bounded cleanup. Unexpired rows reserve both.
+pub async fn pending_password_expired_key_reuse<D: Db>(
     rt: &impl Runtime,
     open: impl AsyncFn(TestClock) -> D,
 ) {
-    for backlog in [false, true] {
+    for (backlog, reuse_selector, reuse_digest) in [
+        (false, false, true),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let clock = TestClock::new(rt);
         let db = open(clock.clone()).await;
         claim(&db).await;
@@ -88,50 +93,178 @@ pub async fn pending_password_expired_digest_reuse<D: Db>(
             .unwrap()
             .user
             .auth_version;
-        let start = |id, tag, until| {
+        let start = |request_id, selector, tag, until| {
             db.begin_password_sign_in(
-                request(id),
+                request(request_id),
                 proof(1, version, 1, until),
-                PendingPasswordHash::from_bytes([tag; 32]),
+                pending_input(selector, tag),
             )
         };
 
         let expires = NOW + 30;
-        let tag = if backlog { 70 } else { 1 };
+        let tag: u8 = if backlog { 72 } else { 2 };
         for other in 1..tag {
             assert_eq!(
-                start(u64::from(other) + 2, other, expires)
+                start(u64::from(other) + 2, other.into(), other, expires)
                     .await
                     .unwrap()
                     .value,
                 PasswordStart::Pending
             );
         }
-        let original = start(u64::from(tag) + 2, tag, expires).await.unwrap();
+        let original = start(u64::from(tag) + 2, tag.into(), tag, expires)
+            .await
+            .unwrap();
         assert_eq!(original.value, PasswordStart::Pending);
+        // Use two distinct expired rows when testing both keys at once.
+        let selector = if reuse_selector {
+            u64::from(tag - 1)
+        } else {
+            101
+        };
+        let digest = if reuse_digest { tag } else { 101 };
+        assert!(matches!(
+            start(101, selector, digest, expires + 10).await,
+            Err(DbError::Conflict)
+        ));
         clock.set(expires);
         let anchor = if backlog {
-            // One unrelated start can leave some of the 70 expired rows in
-            // SQLite. The largest fixture digest is still in that backlog.
-            let unrelated = start(100, 99, expires + 10).await.unwrap();
+            // One unrelated start reclaims only 64 rows in SQLite. The
+            // selectors and digests under test sort beyond that batch.
+            let unrelated = start(100, 100, 100, expires + 10).await.unwrap();
             assert_eq!(unrelated.value, PasswordStart::Pending);
             unrelated.seq
         } else {
             original.seq
         };
 
-        let replacement = start(101, tag, expires + 10)
+        let replacement = start(101, selector, digest, expires + 10)
             .await
-            .expect("expired digest is reusable");
+            .expect("expired selector and digest are reusable");
         assert_eq!(replacement.value, PasswordStart::Pending);
         assert!(matches!(
-            start(102, tag, expires + 20).await,
+            start(102, 102, digest, expires + 20).await,
+            Err(DbError::Conflict)
+        ));
+        assert!(matches!(
+            start(103, selector, 103, expires + 20).await,
             Err(DbError::Conflict)
         ));
         let mut entry = accepted_row(replacement.seq, 101, user);
         entry.recorded_at = time(expires);
         assert_changes(&db, anchor, vec![entry]).await;
     }
+    assert_mixed_key_conflicts(rt, open).await;
+}
+
+async fn assert_mixed_key_conflicts<D: Db>(rt: &impl Runtime, open: impl AsyncFn(TestClock) -> D) {
+    let clock = TestClock::new(rt);
+    let db = open(clock.clone()).await;
+    claim(&db).await;
+    let expires = NOW + 30;
+    let start = |request_id, selector, digest, until| {
+        db.begin_password_sign_in(
+            request(request_id),
+            proof(1, 1, 1, until),
+            pending_input(selector, digest),
+        )
+    };
+    assert_eq!(
+        start(3, 1, 1, expires).await.unwrap().value,
+        PasswordStart::Pending
+    );
+    let live = start(4, 2, 2, expires + 30).await.unwrap();
+    assert_eq!(live.value, PasswordStart::Pending);
+    let owner = user_id(1);
+    let list = async || {
+        db.list_pending_passwords(owner, page(None, 10))
+            .await
+            .unwrap()
+    };
+    let before = list().await;
+    assert_eq!(before.items.len(), 2);
+
+    clock.set(expires);
+    // In each request one key is unreserved, but the other key is still live.
+    assert!(matches!(
+        start(5, 1, 2, expires + 30).await,
+        Err(DbError::Conflict)
+    ));
+    assert!(matches!(
+        start(6, 2, 1, expires + 30).await,
+        Err(DbError::Conflict)
+    ));
+    assert_changes(&db, live.seq, vec![]).await;
+    assert_eq!(list().await.items, before.items[1..]);
+
+    // At the earlier time, the original expired row must still be there.
+    // A conflict must roll back even the deletion staged for key reuse.
+    clock.set(expires - 1);
+    assert_eq!(list().await, before);
+}
+
+/// Expired continuations cannot be revoked, whether cleanup has removed
+/// them or left them in a backlog. Unexpired continuations still revoke.
+pub async fn pending_password_expired_revocation<D: Db>(
+    rt: &impl Runtime,
+    open: impl AsyncFn(TestClock) -> D,
+) {
+    let clock = TestClock::new(rt);
+    let db = open(clock.clone()).await;
+    claim(&db).await;
+    let expires = NOW + 30;
+    let start = |tag: u8, until| {
+        db.begin_password_sign_in(
+            request(u64::from(tag) + 2),
+            proof(1, 1, 1, until),
+            pending_input(tag.into(), tag),
+        )
+    };
+    for tag in 1..=65 {
+        assert_eq!(
+            start(tag, expires).await.unwrap().value,
+            PasswordStart::Pending
+        );
+    }
+    let anchor = start(66, expires).await.unwrap();
+    assert_eq!(anchor.value, PasswordStart::Pending);
+    let owner = user_id(1);
+    let expired = pending_input(66, 66).id;
+    let revoke = |request_id, id| db.revoke_pending_password(admin_mutation(request_id), owner, id);
+
+    clock.set(expires);
+    assert!(matches!(revoke(69, expired).await, Err(DbError::NotFound)));
+    clock.set(expires + 1);
+    assert!(matches!(revoke(70, expired).await, Err(DbError::NotFound)));
+    assert_changes(&db, anchor.seq, vec![]).await;
+
+    // One successful start cleans up at most 64 rows in SQLite. Selector
+    // 66 sorts after that batch, but must behave as absent on both adapters.
+    let live = start(100, expires + 30).await.unwrap();
+    assert_eq!(live.value, PasswordStart::Pending);
+    assert!(matches!(revoke(103, expired).await, Err(DbError::NotFound)));
+    let live_id = pending_input(100, 100).id;
+    let revoked = revoke(104, live_id).await.unwrap();
+    assert!(matches!(revoke(105, live_id).await, Err(DbError::NotFound)));
+    assert!(
+        db.list_pending_passwords(owner, page(None, 10))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+
+    let mut accepted = accepted_row(live.seq, 102, owner);
+    accepted.recorded_at = time(expires + 1);
+    let mut audit = audit_row(
+        revoked.seq,
+        104,
+        Actor::User { user: owner },
+        AuditAction::PendingPasswordRevoked(owner, live_id),
+        AuditResult::Applied,
+    );
+    audit.recorded_at = time(expires + 1);
+    assert_changes(&db, anchor.seq, vec![accepted, audit]).await;
 }
 
 fn accepted_row(seq: OutboxSeq, request_id: u64, user: UserId) -> AuditEntry {

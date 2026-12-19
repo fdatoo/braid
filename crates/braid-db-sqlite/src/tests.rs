@@ -1,7 +1,10 @@
 use crate::{SqliteDb, storage};
 use braid_db::*;
 use braid_rt::{Clock, Runtime, oneshot};
-use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
+use braid_types::{
+    Actor, BraidComponent, PendingPasswordId, RecoveryCodeId, RequestId, Timestamp, UserId,
+    WebSessionId,
+};
 use rt_tokio::{Executor, TokioRuntime};
 use std::{
     error::Error,
@@ -89,6 +92,7 @@ fn session(n: u8) -> NewWebSession {
     NewWebSession {
         id: WebSessionId::from_timestamp(time(1), [n; 10]).unwrap(),
         hash: WebSessionHash::from_bytes([n; 32]),
+        display_hint: [n; 4],
     }
 }
 
@@ -96,8 +100,25 @@ fn setup(n: u8) -> SetupTokenHash {
     SetupTokenHash::from_bytes([n; 32])
 }
 
+fn setup_issued(n: u8) -> IssuedCredential<SetupTokenHash> {
+    IssuedCredential {
+        hash: setup(n),
+        display_hint: [n; 4],
+    }
+}
+
 fn recovery(n: u8) -> RecoveryCodeHash {
     RecoveryCodeHash::from_bytes([n; 32])
+}
+
+fn recovery_input(n: u8) -> NewRecoveryCode {
+    NewRecoveryCode {
+        id: RecoveryCodeId::from_timestamp(time(1), [n; 10]).unwrap(),
+        issued: IssuedCredential {
+            hash: recovery(n),
+            display_hint: [n; 4],
+        },
+    }
 }
 
 fn attempt(name: &str, address: &str) -> PasswordAttempt {
@@ -129,7 +150,9 @@ fn page<C>(after: Option<C>, limit: u16) -> PageRequest<C> {
 }
 
 async fn claim(db: &impl Db) {
-    db.rotate_setup_token(request(1), setup(1)).await.unwrap();
+    db.rotate_setup_token(request(1), setup_issued(1))
+        .await
+        .unwrap();
     let grant = db
         .create_first_admin(
             request(2),
@@ -141,7 +164,7 @@ async fn claim(db: &impl Db) {
         .unwrap();
     assert_eq!(
         grant.value,
-        WebSession::for_grant(session(1).id, time(100)).unwrap()
+        WebSession::for_grant(session(1).id, time(100), [1; 4]).unwrap()
     );
 }
 
@@ -194,10 +217,10 @@ fn d48_claim_rolls_back_on_late_audit_failure_and_serializes_claimants() {
     let (executor, rt, dir, clock) = fixture();
     executor.block_on(async {
         let first = open(&rt, dir.path(), &clock).await;
-        first.rotate_setup_token(request(1), setup(1)).await.unwrap();
+        first.rotate_setup_token(request(1), setup_issued(1)).await.unwrap();
         drop(first);
         let db = Arc::new(open(&rt, dir.path(), &clock).await);
-        let rotation = db.rotate_setup_token(request(2), setup(2)).await.unwrap();
+        let rotation = db.rotate_setup_token(request(2), setup_issued(2)).await.unwrap();
         assert!(matches!(
             db.create_first_admin(request(3), setup(1), user(3, "stale", None), session(3)).await,
             Err(DbError::AuthenticationRejected)
@@ -208,6 +231,7 @@ fn d48_claim_rolls_back_on_late_audit_failure_and_serializes_claimants() {
             Err(DbError::Storage(_))
         ));
         assert!(!db.is_claimed().await.unwrap());
+        assert_eq!(db.setup_token_metadata().await.unwrap().unwrap().display_hint, [2; 4]);
         assert!(db.lookup_login(&login("rolled-back")).await.unwrap().is_none());
         assert!(db.lookup_web_session(session(4).id, &session(4).hash).await.unwrap().is_none());
         assert!(db.read_outbox(page(Some(rotation.seq), 10)).await.unwrap().items.is_empty());
@@ -222,7 +246,8 @@ fn d48_claim_rolls_back_on_late_audit_failure_and_serializes_claimants() {
         assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
         assert_eq!(results.iter().filter(|result| matches!(result, Err(DbError::AuthenticationRejected))).count(), 1);
         assert!(db.is_claimed().await.unwrap());
-        assert!(matches!(db.rotate_setup_token(request(6), setup(3)).await, Err(DbError::Conflict)));
+        assert_eq!(db.setup_token_metadata().await.unwrap(), None);
+        assert!(matches!(db.rotate_setup_token(request(6), setup_issued(3)).await, Err(DbError::Conflict)));
 
         let audit = db.list_audit(page(None, 10)).await.unwrap().items;
         assert_eq!(audit.len(), 3);
@@ -241,12 +266,16 @@ fn ad_5_invite_collision_does_not_spend_and_one_claimant_wins() {
         claim(&*db).await;
         let selector = InviteSelector([7; 16]);
         let hash = || InviteTokenHash::from_bytes([42; 32]);
+        let issued = || IssuedCredential {
+            hash: hash(),
+            display_hint: [42; 4],
+        };
         assert!(matches!(
-            db.issue_invite(mutation(3), selector, hash(), time(100))
+            db.issue_invite(mutation(3), selector, issued(), time(100))
                 .await,
             Err(DbError::InvalidInput)
         ));
-        db.issue_invite(mutation(3), selector, hash(), time(120))
+        db.issue_invite(mutation(3), selector, issued(), time(120))
             .await
             .unwrap();
         assert!(matches!(
@@ -320,10 +349,10 @@ fn ad_5_mfa_rejection_and_audit_failure_do_not_spend_factors() {
             recovery_codes: codes,
         };
         assert!(matches!(
-            db.enroll_totp(mutation(3), user_id(1), 1, enrollment(vec![recovery(1), recovery(1)])).await,
+            db.enroll_totp(mutation(3), user_id(1), 1, enrollment(vec![recovery_input(1), recovery_input(1)])).await,
             Err(DbError::InvalidInput)
         ));
-        db.enroll_totp(mutation(3), user_id(1), 1, enrollment(vec![recovery(1), recovery(2)])).await.unwrap();
+        db.enroll_totp(mutation(3), user_id(1), 1, enrollment(vec![recovery_input(1), recovery_input(2)])).await.unwrap();
         let totp = |n| SignInAttempt::Prepared { proof: (proof(2, 200), step(11)), session: session(n) };
         assert!(matches!(db.redeem_totp_step(request(4), totp(1)).await, Err(DbError::Conflict)));
         execute_test_sql(&db, "CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
@@ -454,8 +483,17 @@ fn password_denial_rolls_back_outbox_when_audit_insert_fails() {
     });
 }
 
-fn pending_hash(n: u8) -> PendingPasswordHash {
-    PendingPasswordHash::from_bytes([n; 32])
+fn pending_hash(n: u8) -> NewPendingPassword {
+    // Keep fixture selectors ordered by n, outside UUIDv7's reserved bits.
+    let mut entropy = [0; 10];
+    entropy[9] = n;
+    NewPendingPassword {
+        id: PendingPasswordId::from_timestamp(time(1), entropy).unwrap(),
+        issued: IssuedCredential {
+            hash: PendingPasswordHash::from_bytes([n; 32]),
+            display_hint: [n; 4],
+        },
+    }
 }
 
 async fn pending_count(db: &SqliteDb) -> u32 {
@@ -470,6 +508,64 @@ async fn pending_count(db: &SqliteDb) -> u32 {
         })
         .await
         .unwrap()
+}
+
+#[test]
+fn wa_5_lifecycle_writes_roll_back_with_audit_and_outbox() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        let owner = user_id(1);
+        let selector = InviteSelector([7; 16]);
+        let invite_hash = || InviteTokenHash::from_bytes([7; 32]);
+        db.issue_invite(mutation(3), selector, IssuedCredential {
+            hash: invite_hash(), display_hint: [7; 4],
+        }, time(120)).await.unwrap();
+        db.enroll_totp(mutation(4), owner, 1, TotpEnrollment {
+            secret: EncryptedTotpSecret::from_ciphertext(vec![8]),
+            confirmed_step: step(10),
+            recovery_codes: vec![recovery_input(1)],
+        }).await.unwrap();
+        let anchor = db.begin_password_sign_in(request(5), proof(2, 120), pending_hash(5)).await.unwrap();
+        let code = recovery_input(1).id;
+        let pending = pending_hash(5).id;
+
+        execute_test_sql(&db, "CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
+        assert!(matches!(db.revoke_invite(mutation(6), selector).await, Err(DbError::Storage(_))));
+        assert!(matches!(db.revoke_recovery_code(mutation(7), owner, code).await, Err(DbError::Storage(_))));
+        assert!(matches!(db.revoke_pending_password(mutation(8), owner, pending).await, Err(DbError::Storage(_))));
+        assert!(matches!(
+            db.redeem_invite(request(9), selector, invite_hash(), user(2, "member", None)).await,
+            Err(DbError::Storage(_))
+        ));
+        let redeem_code = || SignInAttempt::Prepared {
+            proof: (proof(2, 120), recovery(1)),
+            session: session(10),
+        };
+        assert!(matches!(
+            db.redeem_recovery_code(request(10), redeem_code()).await,
+            Err(DbError::Storage(_))
+        ));
+
+        drop(db);
+        let db = open(&rt, dir.path(), &clock).await;
+        assert!(db.read_outbox(page(Some(anchor.seq), 10)).await.unwrap().items.is_empty());
+        assert!(db.list_audit(page(Some(anchor.seq), 10)).await.unwrap().items.is_empty());
+        assert!(db.lookup_login(&login("member")).await.unwrap().is_none());
+        assert!(db.lookup_web_session(session(10).id, &session(10).hash).await.unwrap().is_none());
+        assert_eq!(db.list_invites(page(None, 1)).await.unwrap().items[0].selector, selector);
+        assert_eq!(db.list_recovery_codes(owner, page(None, 1)).await.unwrap().items[0].id, code);
+        assert_eq!(db.list_pending_passwords(owner, page(None, 1)).await.unwrap().items[0].id, pending);
+        execute_test_sql(&db, "DROP TRIGGER fail_audit").await;
+        db.redeem_invite(request(9), selector, invite_hash(), user(2, "member", None)).await.unwrap();
+        assert!(matches!(
+            db.redeem_recovery_code(request(10), redeem_code()).await.unwrap().value,
+            SignInOutcome::Granted(_)
+        ));
+        db.revoke_pending_password(mutation(8), owner, pending).await.unwrap();
+        assert!(db.list_pending_passwords(owner, page(None, 1)).await.unwrap().items.is_empty());
+    });
 }
 
 #[test]
@@ -562,7 +658,7 @@ fn beginning_password_sign_in_is_atomic_and_never_grants_or_clears_throttle() {
         db.enroll_totp(mutation(8), user_id(1), 1, TotpEnrollment {
             secret: EncryptedTotpSecret::from_ciphertext(vec![10]),
             confirmed_step: VerifiedTotpStep { step: 33, valid_from: time(1000), expires_at: time(1020) },
-            recovery_codes: vec![recovery(1)],
+            recovery_codes: vec![recovery_input(1)],
         }).await.unwrap();
         let stale = db.begin_password_sign_in(request(9), proof(1, 1100), pending_hash(9)).await.unwrap();
         assert_eq!(stale.value, PasswordStart::Rejected);

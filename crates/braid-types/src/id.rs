@@ -135,6 +135,10 @@ entity_ids! {
     DeployKeyId,
     /// A web sign-in session.
     WebSessionId,
+    /// A pending password sign-in, separate from its continuation secret.
+    PendingPasswordId,
+    /// An individual recovery code, separate from its secret.
+    RecoveryCodeId,
     /// A registered SSH key.
     SshKeyId,
     /// An agent session.

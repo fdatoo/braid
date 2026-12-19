@@ -42,7 +42,7 @@ pub async fn concurrent_m0_operations<D: Db + 'static>(
 
     let setup = mutation(9000);
     let token = db
-        .rotate_setup_token(setup.request, setup_token(1))
+        .rotate_setup_token(setup.request, setup_issued(1))
         .await
         .unwrap();
     assert_eq!(token.seq, state.next_seq());
@@ -331,6 +331,7 @@ impl Model {
 fn admin_session(user: u64) -> WebSession {
     WebSession {
         id: session_id(user),
+        display_hint: [user as u8; 4],
         created_at: time(NOW),
         expires_at: time(NOW + 30 * 24 * 60 * 60),
     }

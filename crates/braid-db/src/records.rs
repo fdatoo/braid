@@ -1,5 +1,7 @@
 use crate::identity::InviteSelector;
-use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
+use braid_types::{
+    Actor, PendingPasswordId, RecoveryCodeId, RequestId, Timestamp, UserId, WebSessionId,
+};
 use std::{
     error::Error,
     fmt,
@@ -156,18 +158,24 @@ pub enum AuditAction {
     InviteIssued(InviteSelector),
     /// An invite was spent and its member account was created.
     InviteRedeemed(InviteSelector, UserId),
+    /// A live instance invite was revoked.
+    InviteRevoked(InviteSelector),
     /// An account was disabled and its web sessions revoked.
     UserDisabled(UserId),
     /// A failed password attempt. No account existence is implied.
     PasswordFailure,
     /// A password was accepted for a pending sign-in, not a web session.
     PasswordAccepted(UserId),
+    /// A pending password sign-in was revoked under its owner.
+    PendingPasswordRevoked(UserId, PendingPasswordId),
     /// A password was set.
     PasswordSet(UserId),
     /// TOTP and recovery codes were enrolled.
     TotpEnrolled(UserId),
     /// TOTP and its recovery codes were removed.
     TotpRemoved(UserId),
+    /// An individual recovery code was revoked under its owner.
+    RecoveryCodeRevoked(UserId, RecoveryCodeId),
     /// An account registered a passkey.
     PasskeyRegistered(UserId),
     /// An account removed a passkey.

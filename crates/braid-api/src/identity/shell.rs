@@ -4,11 +4,11 @@ use super::{
 };
 use crate::credentials::{self, CredentialKind, CredentialSubject, MintedCredential};
 use braid_db::{
-    Db, DbError, PasswordAttempt, PasswordHash, PasswordProof, PasswordStart, PasswordStatus,
-    PendingPasswordHash, Request,
+    Db, DbError, IssuedCredential, NewPendingPassword, PasswordAttempt, PasswordHash,
+    PasswordProof, PasswordStart, PasswordStatus, PendingPasswordHash, Request,
 };
 use braid_rt::{JoinError, Runtime};
-use braid_types::Timestamp;
+use braid_types::{PendingPasswordId, Timestamp};
 use std::{
     error::Error,
     fmt, io,
@@ -34,13 +34,22 @@ pub struct PasswordRequest {
 
 /// A continuation secret for the next sign-in step. It is not a web session
 /// credential and carries no account data or password proof.
-pub struct PasswordContinuation(MintedCredential);
+pub struct PasswordContinuation {
+    selector: PendingPasswordId,
+    credential: MintedCredential,
+}
 
 impl PasswordContinuation {
+    /// Public selector to deliver alongside the bearer. It is not proof of
+    /// password verification on its own.
+    pub fn selector(&self) -> PendingPasswordId {
+        self.selector
+    }
+
     /// Opaque purpose-tagged bearer for the trusted edge to deliver. Never
     /// log or issue it as a web session credential.
     pub fn bearer(&self) -> &str {
-        self.0.bearer()
+        self.credential.bearer()
     }
 }
 
@@ -85,7 +94,7 @@ pub enum PasswordSignInError {
     Entropy(io::Error),
     /// The process-local limiter is unavailable.
     Limiter,
-    /// The wall clock cannot represent the continuation deadline.
+    /// The wall clock cannot represent the selector timestamp or the deadline.
     Deadline,
 }
 
@@ -97,7 +106,7 @@ impl fmt::Display for PasswordSignInError {
             Self::AttemptTask(_) => "password sign-in task ended without a result",
             Self::Entropy(_) => "password continuation entropy unavailable",
             Self::Limiter => "password admission limiter unavailable",
-            Self::Deadline => "password sign-in deadline out of range",
+            Self::Deadline => "password sign-in time out of range",
         })
     }
 }
@@ -248,8 +257,8 @@ impl PasswordSignIn {
                     return Ok(pair_rejection(failure.value));
                 };
 
-                let expires_at = task_runtime
-                    .now()
+                let now = task_runtime.now();
+                let expires_at = now
                     .as_unix_micros()
                     .checked_add(PENDING_MICROS)
                     .map(Timestamp::from_unix_micros)
@@ -267,14 +276,30 @@ impl PasswordSignIn {
                     &task_runtime,
                 )
                 .map_err(PasswordSignInError::Entropy)?;
-                let digest = PendingPasswordHash::from_bytes(*minted.stored().digest().as_bytes());
+                let mut selector_entropy = [0; 10];
+                task_runtime
+                    .fill_bytes(&mut selector_entropy)
+                    .map_err(PasswordSignInError::Entropy)?;
+                let selector = PendingPasswordId::from_timestamp(now, selector_entropy)
+                    .map_err(|_| PasswordSignInError::Deadline)?;
+                let stored = minted.stored();
+                let pending = NewPendingPassword {
+                    id: selector,
+                    issued: IssuedCredential {
+                        hash: PendingPasswordHash::from_bytes(*stored.digest().as_bytes()),
+                        display_hint: stored.metadata().display_hint,
+                    },
+                };
                 match db
-                    .begin_password_sign_in(request, proof, digest)
+                    .begin_password_sign_in(request, proof, pending)
                     .await?
                     .value
                 {
                     PasswordStart::Pending => Ok(PasswordOutcome::Pending {
-                        continuation: PasswordContinuation(minted),
+                        continuation: PasswordContinuation {
+                            selector,
+                            credential: minted,
+                        },
                         expires_at,
                     }),
                     PasswordStart::Rejected => {

@@ -149,7 +149,7 @@ impl<B: Db, R: Db> Pair<B, R> {
             .await);
         for token in [1, 2] {
             same!(self, |db| db
-                .rotate_setup_token(request(token.into()), setup_token(token))
+                .rotate_setup_token(request(token.into()), setup_issued(token))
                 .await)
             .unwrap();
         }
@@ -164,7 +164,7 @@ impl<B: Db, R: Db> Pair<B, R> {
         .unwrap();
         let _ = same!(self, |db| db.is_claimed().await);
         let _ = same!(self, |db| db
-            .rotate_setup_token(request(5), setup_token(3))
+            .rotate_setup_token(request(5), setup_issued(3))
             .await);
         let _ = same!(self, |db| {
             db.create_first_admin(request(6), setup_token(2), new_user(9), session(9))
@@ -174,7 +174,7 @@ impl<B: Db, R: Db> Pair<B, R> {
             db.issue_invite(
                 admin_mutation(7),
                 InviteSelector([99; 16]),
-                invite_token(99),
+                invite_issued(99),
                 time(NOW + 30),
             )
             .await
@@ -211,7 +211,7 @@ impl<B: Db, R: Db> Pair<B, R> {
                     let tag = user as u8;
                     let selector = InviteSelector([tag; 16]);
                     same!(self, |db| {
-                        db.issue_invite(meta(0), selector, invite_token(tag), time(NOW + 10))
+                        db.issue_invite(meta(0), selector, invite_issued(tag), time(NOW + 10))
                             .await
                     })
                     .unwrap();
@@ -270,9 +270,11 @@ impl<B: Db, R: Db> Pair<B, R> {
                 let value = generator.pick(1_000) as u64;
                 let expires_at = NOW + 1 + generator.pick(30) as i64;
                 let pending = |tag| {
+                    let mut pending = pending_input(base + u64::from(tag), tag);
                     let mut bytes = [0; 32];
                     bytes[..3].copy_from_slice(&[user as u8, value as u8, tag]);
-                    PendingPasswordHash::from_bytes(bytes)
+                    pending.issued.hash = PendingPasswordHash::from_bytes(bytes);
+                    pending
                 };
                 let initial = same!(self, |db| db.list_web_sessions(owner, page(None, 10)).await);
                 let accepted = same!(self, |db| db

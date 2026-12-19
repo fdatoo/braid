@@ -4,8 +4,9 @@ use braid_db::{
     OutboxEvent, OutboxKind, OutboxSeq, Page, PageRequest, Request, SignInMethod, SubscriberId,
 };
 use braid_types::{
-    Actor, AgentId, BraidComponent, DeployKeyId, JobId, PushRule, RepoId, RequestId, SessionGrants,
-    SessionId, Timestamp, TokenId, TokenScope, TokenScopes, TrustTier, UserId, WebSessionId,
+    Actor, AgentId, BraidComponent, DeployKeyId, JobId, PendingPasswordId, PushRule,
+    RecoveryCodeId, RepoId, RequestId, SessionGrants, SessionId, Timestamp, TokenId, TokenScope,
+    TokenScopes, TrustTier, UserId, WebSessionId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
 use serde::{Deserialize, Serialize};
@@ -148,12 +149,15 @@ enum ActionRecord {
     UserCreated(UserId),
     InviteIssued(#[serde(with = "InviteRecord")] InviteSelector),
     InviteRedeemed(#[serde(with = "InviteRecord")] InviteSelector, UserId),
+    InviteRevoked(#[serde(with = "InviteRecord")] InviteSelector),
     UserDisabled(UserId),
     PasswordFailure,
     PasswordAccepted(UserId),
+    PendingPasswordRevoked(UserId, PendingPasswordId),
     PasswordSet(UserId),
     TotpEnrolled(UserId),
     TotpRemoved(UserId),
+    RecoveryCodeRevoked(UserId, RecoveryCodeId),
     PasskeyRegistered(UserId),
     PasskeyRemoved(UserId),
     SignedIn(UserId, WebSessionId),

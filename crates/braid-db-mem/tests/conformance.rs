@@ -56,6 +56,7 @@ fn ad_5_simulated_m0_interleavings() {
             conformance::ad_5_concurrent_totp_step(&rt, open).await;
             conformance::ad_5_concurrent_recovery_code(&rt, open).await;
             conformance::ad_5_concurrent_invite(&rt, open).await;
+            conformance::ad_5_revoke_races_with_redemption(&rt, open).await;
         });
         let outcome = (0..1_000)
             .map(|_| sim.step())
@@ -101,9 +102,36 @@ fn pending_password_sign_in() {
 }
 
 #[test]
-fn pending_password_expired_digest_reuse() {
+fn pending_password_expired_key_reuse() {
     let executor = Executor::new().unwrap();
-    executor.block_on(conformance::pending_password_expired_digest_reuse(
+    executor.block_on(conformance::pending_password_expired_key_reuse(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
+fn pending_password_expired_revocation() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::pending_password_expired_revocation(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
+fn wa_5_credential_lifecycle() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::wa_5_credential_lifecycle(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
+fn ad_5_revoke_races_with_redemption() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::ad_5_revoke_races_with_redemption(
         &executor.handle(),
         open,
     ));

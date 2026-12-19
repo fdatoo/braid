@@ -1,8 +1,9 @@
 use crate::{effects, sql, storage};
 use braid_db::{
     AccountStatus, AuditAction, Committed, DbError, EncryptedTotpSecret, InstanceRole,
-    InviteSelector, InviteTokenHash, Login, LoginKey, Mutation, NewUser, NewWebSession,
-    PasswordHash, Request, SetupTokenHash, User, WebSession,
+    InviteMetadata, InviteSelector, InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation,
+    NewUser, NewWebSession, Page, PageRequest, PasswordHash, Request, SetupTokenHash,
+    SetupTokenMetadata, User, WebSession,
 };
 use braid_types::{Actor, BraidComponent, Timestamp, UserId};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
@@ -16,14 +17,19 @@ pub(crate) fn rotate_setup_token(
     tx: &Transaction<'_>,
     now: Timestamp,
     request: Request,
-    hash: SetupTokenHash,
+    issued: IssuedCredential<SetupTokenHash>,
 ) -> Result<Committed<()>, DbError> {
     if is_claimed(tx)? {
         return Err(DbError::Conflict);
     }
     tx.execute(
-        "UPDATE settings_instance SET setup_digest = ?1 WHERE id = 1",
-        [hash.as_bytes()],
+        "UPDATE settings_instance SET setup_digest = ?1, setup_display_hint = ?2,
+         setup_rotated_at = ?3 WHERE id = 1",
+        (
+            issued.hash.as_bytes(),
+            issued.display_hint,
+            now.as_unix_micros(),
+        ),
     )
     .map_err(storage)?;
     effects::applied(
@@ -38,6 +44,24 @@ pub(crate) fn rotate_setup_token(
         AuditAction::SetupTokenRotated,
         (),
     )
+}
+
+pub(crate) fn setup_token_metadata(
+    conn: &Connection,
+) -> Result<Option<SetupTokenMetadata>, DbError> {
+    conn.query_row(
+        "SELECT setup_display_hint, setup_rotated_at FROM settings_instance
+         WHERE id = 1 AND setup_digest IS NOT NULL",
+        [],
+        |row| {
+            Ok(SetupTokenMetadata {
+                display_hint: row.get(0)?,
+                rotated_at: sql::timestamp(row, 1)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(storage)
 }
 
 pub(crate) fn create_first_admin(
@@ -64,7 +88,8 @@ pub(crate) fn create_first_admin(
     let user = insert_user(tx, new_user, InstanceRole::Admin)?;
     let session = crate::sign_in::insert_session(tx, now, user.id, session)?;
     tx.execute(
-        "UPDATE settings_instance SET setup_digest = NULL WHERE id = 1",
+        "UPDATE settings_instance SET setup_digest = NULL, setup_display_hint = NULL,
+         setup_rotated_at = NULL WHERE id = 1",
         [],
     )
     .map_err(storage)?;
@@ -98,7 +123,7 @@ pub(crate) fn issue_invite(
     now: Timestamp,
     mutation: Mutation,
     selector: InviteSelector,
-    hash: InviteTokenHash,
+    issued: IssuedCredential<InviteTokenHash>,
     expires_at: Timestamp,
 ) -> Result<Committed<()>, DbError> {
     if expires_at <= now {
@@ -109,15 +134,71 @@ pub(crate) fn issue_invite(
     }
     let inserted = tx
         .execute(
-            "INSERT INTO invites (selector, digest, expires_at) VALUES (?1, ?2, ?3)
+            "INSERT INTO invites (selector, digest, display_hint, expires_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (selector) DO NOTHING",
-            (&selector.0, hash.as_bytes(), expires_at.as_unix_micros()),
+            (&selector.0, issued.hash.as_bytes(), issued.display_hint, expires_at.as_unix_micros()),
         )
         .map_err(storage)?;
     if inserted == 0 {
         return Err(DbError::Conflict);
     }
     effects::applied(tx, mutation, now, AuditAction::InviteIssued(selector), ())
+}
+
+pub(crate) fn list_invites(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    page: PageRequest<InviteSelector>,
+) -> Result<Page<InviteMetadata, InviteSelector>, DbError> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT selector, display_hint, expires_at FROM invites
+         WHERE selector > ?1 AND retired_at IS NULL AND expires_at > ?2
+         ORDER BY selector LIMIT ?3",
+        )
+        .map_err(storage)?;
+    let after = page.after.as_ref().map_or(&[][..], |id| &id.0[..]);
+    let items = stmt
+        .query_map(
+            (after, now.as_unix_micros(), sql::limit_plus_one(page.limit)),
+            |row| {
+                Ok(InviteMetadata {
+                    selector: InviteSelector(row.get(0)?),
+                    display_hint: row.get(1)?,
+                    expires_at: sql::timestamp(row, 2)?,
+                })
+            },
+        )
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    Ok(sql::page(items, page.limit, |invite| invite.selector))
+}
+
+pub(crate) fn revoke_invite(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    selector: InviteSelector,
+) -> Result<Committed<()>, DbError> {
+    if !retire_invite(tx, now, selector)? {
+        return Err(DbError::NotFound);
+    }
+    effects::applied(tx, mutation, now, AuditAction::InviteRevoked(selector), ())
+}
+
+fn retire_invite(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    selector: InviteSelector,
+) -> Result<bool, DbError> {
+    tx.execute(
+        "UPDATE invites SET retired_at = ?2, digest = NULL
+         WHERE selector = ?1 AND retired_at IS NULL AND expires_at > ?2",
+        (&selector.0, now.as_unix_micros()),
+    )
+    .map(|changed| changed == 1)
+    .map_err(storage)
 }
 
 pub(crate) fn redeem_invite(
@@ -131,7 +212,7 @@ pub(crate) fn redeem_invite(
     let stored = tx
         .query_row(
             "SELECT digest FROM invites
-             WHERE selector = ?1 AND spent_at IS NULL AND expires_at > ?2",
+             WHERE selector = ?1 AND retired_at IS NULL AND expires_at > ?2",
             (&selector.0, now.as_unix_micros()),
             |row| row.get::<_, [u8; 32]>(0),
         )
@@ -141,11 +222,9 @@ pub(crate) fn redeem_invite(
         return Err(DbError::AuthenticationRejected);
     }
     let user = insert_user(tx, new_user, InstanceRole::Member)?;
-    tx.execute(
-        "UPDATE invites SET spent_at = ?2 WHERE selector = ?1",
-        (&selector.0, now.as_unix_micros()),
-    )
-    .map_err(storage)?;
+    if !retire_invite(tx, now, selector)? {
+        return Err(DbError::Conflict);
+    }
     effects::applied(
         tx,
         Mutation {

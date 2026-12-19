@@ -109,10 +109,40 @@ fn pending_password_sign_in() {
 }
 
 #[test]
-fn pending_password_expired_digest_reuse() {
+fn pending_password_expired_key_reuse() {
     let executor = Executor::new().unwrap();
     let fixture = Fixture::new(&executor);
-    executor.block_on(conformance::pending_password_expired_digest_reuse(
+    executor.block_on(conformance::pending_password_expired_key_reuse(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
+fn pending_password_expired_revocation() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::pending_password_expired_revocation(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
+fn wa_5_credential_lifecycle() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::wa_5_credential_lifecycle(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
+fn ad_5_revoke_races_with_redemption() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::ad_5_revoke_races_with_redemption(
         &fixture.rt,
         async |clock| fixture.open(clock).await,
     ));

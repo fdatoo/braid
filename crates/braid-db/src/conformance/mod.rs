@@ -6,13 +6,16 @@
 //! real in-memory adapter as the separate reference for the generated workload.
 
 mod concurrency;
+mod lifecycle;
 mod pending_password;
 mod redemption;
 mod sequential;
 
 pub use concurrency::concurrent_m0_operations;
+pub use lifecycle::{ad_5_revoke_races_with_redemption, wa_5_credential_lifecycle};
 pub use pending_password::{
-    pending_password_expired_digest_reuse, pending_password_sign_in, record_password_denial,
+    pending_password_expired_key_reuse, pending_password_expired_revocation,
+    pending_password_sign_in, record_password_denial,
 };
 pub use redemption::{
     ad_5_concurrent_invite, ad_5_concurrent_recovery_code, ad_5_concurrent_totp_step,
@@ -21,7 +24,10 @@ pub use sequential::pbt_m0_operations;
 
 use crate::*;
 use braid_rt::{Clock, Runtime, broadcast};
-use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
+use braid_types::{
+    Actor, BraidComponent, PendingPasswordId, RecoveryCodeId, RequestId, Timestamp, UserId,
+    WebSessionId,
+};
 use std::{
     net::Ipv4Addr,
     num::{NonZeroU16, NonZeroUsize},
@@ -155,6 +161,7 @@ fn session(id: u64) -> NewWebSession {
     NewWebSession {
         id: session_id(id),
         hash: session_hash(id),
+        display_hint: [id as u8; 4],
     }
 }
 
@@ -183,7 +190,7 @@ fn enrollment() -> TotpEnrollment {
     TotpEnrollment {
         secret: EncryptedTotpSecret::from_ciphertext(vec![1, 2, 3]),
         confirmed_step: totp(10),
-        recovery_codes: vec![recovery(1), recovery(2)],
+        recovery_codes: vec![recovery_input(1), recovery_input(2)],
     }
 }
 
@@ -191,12 +198,46 @@ fn recovery(code: u8) -> RecoveryCodeHash {
     RecoveryCodeHash::from_bytes([code; 32])
 }
 
+fn recovery_input(code: u8) -> NewRecoveryCode {
+    NewRecoveryCode {
+        id: RecoveryCodeId::from_timestamp(time(NOW), entropy(code.into())).unwrap(),
+        issued: IssuedCredential {
+            hash: recovery(code),
+            display_hint: [code; 4],
+        },
+    }
+}
+
 fn setup_token(token: u8) -> SetupTokenHash {
     SetupTokenHash::from_bytes([token; 32])
 }
 
+fn setup_issued(token: u8) -> IssuedCredential<SetupTokenHash> {
+    IssuedCredential {
+        hash: setup_token(token),
+        display_hint: [token; 4],
+    }
+}
+
 fn invite_token(token: u8) -> InviteTokenHash {
     InviteTokenHash::from_bytes([token; 32])
+}
+
+fn invite_issued(token: u8) -> IssuedCredential<InviteTokenHash> {
+    IssuedCredential {
+        hash: invite_token(token),
+        display_hint: [token; 4],
+    }
+}
+
+fn pending_input(id: u64, tag: u8) -> NewPendingPassword {
+    NewPendingPassword {
+        id: PendingPasswordId::from_timestamp(time(NOW), entropy(id)).unwrap(),
+        issued: IssuedCredential {
+            hash: PendingPasswordHash::from_bytes([tag; 32]),
+            display_hint: [tag; 4],
+        },
+    }
 }
 
 fn seq(position: i64) -> OutboxSeq {
@@ -220,7 +261,7 @@ fn settings(value: u64) -> InstanceSettings {
 }
 
 async fn claim(db: &impl Db) {
-    db.rotate_setup_token(request(1), setup_token(1))
+    db.rotate_setup_token(request(1), setup_issued(1))
         .await
         .unwrap();
     db.create_first_admin(request(2), setup_token(1), new_user(1), session(1))

@@ -1,10 +1,10 @@
 use crate::{accounts, effects, sign_in, sql, storage};
 use braid_db::{
     AccountStatus, AuditAction, Committed, DbError, Mutation, Page, PageRequest, Passkey,
-    PasskeyId, PasskeyProof, PasskeyState, RecoveryCodeHash, Request, SignInAttempt, SignInMethod,
-    SignInOutcome, TotpEnrollment, TotpRemovalProof, VerifiedTotpStep,
+    PasskeyId, PasskeyProof, PasskeyState, RecoveryCodeHash, RecoveryCodeMetadata, Request,
+    SignInAttempt, SignInMethod, SignInOutcome, TotpEnrollment, TotpRemovalProof, VerifiedTotpStep,
 };
-use braid_types::{Timestamp, UserId};
+use braid_types::{RecoveryCodeId, Timestamp, UserId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub(crate) fn enroll_totp(
@@ -24,12 +24,14 @@ pub(crate) fn enroll_totp(
         return Err(DbError::AuthenticationRejected);
     }
     let codes = enrollment.recovery_codes;
-    if codes.is_empty()
-        || codes
-            .iter()
-            .enumerate()
-            .any(|(idx, code)| codes[..idx].iter().any(|previous| code.ct_eq(previous)))
-    {
+    let mut duplicate = false;
+    for (idx, code) in codes.iter().enumerate() {
+        for prior in &codes[..idx] {
+            duplicate |= code.id == prior.id;
+            duplicate |= code.issued.hash.ct_eq(&prior.issued.hash);
+        }
+    }
+    if codes.is_empty() || duplicate {
         return Err(DbError::InvalidInput);
     }
     tx.execute(
@@ -42,16 +44,87 @@ pub(crate) fn enroll_totp(
     )
     .map_err(storage)?;
     let mut insert = tx
-        .prepare("INSERT INTO recovery_codes (user_id, ordinal, digest) VALUES (?1, ?2, ?3)")
+        .prepare(
+            "INSERT INTO recovery_codes (user_id, id, digest, display_hint)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
         .map_err(storage)?;
-    for (ordinal, code) in codes.into_iter().enumerate() {
-        let ordinal = i64::try_from(ordinal).map_err(|_| DbError::InvalidInput)?;
+    for code in codes {
         insert
-            .execute((user.as_bytes(), ordinal, code.as_bytes()))
+            .execute((
+                user.as_bytes(),
+                code.id.as_bytes(),
+                code.issued.hash.as_bytes(),
+                code.issued.display_hint,
+            ))
             .map_err(storage)?;
     }
     accounts::bump_auth_version(tx, &account)?;
     effects::applied(tx, mutation, now, AuditAction::TotpEnrolled(user), ())
+}
+
+pub(crate) fn list_recovery_codes(
+    tx: &Transaction<'_>,
+    owner: UserId,
+    page: PageRequest<RecoveryCodeId>,
+) -> Result<Page<RecoveryCodeMetadata, RecoveryCodeId>, DbError> {
+    accounts::require_user(tx, owner)?;
+    let mut stmt = tx
+        .prepare(
+            "SELECT id, display_hint FROM recovery_codes
+         WHERE user_id = ?1 AND id > ?2 AND retired_at IS NULL
+         ORDER BY id LIMIT ?3",
+        )
+        .map_err(storage)?;
+    let after = page.after.as_ref().map_or(&[][..], |id| &id.as_bytes()[..]);
+    let items = stmt
+        .query_map(
+            (owner.as_bytes(), after, sql::limit_plus_one(page.limit)),
+            |row| {
+                Ok(RecoveryCodeMetadata {
+                    id: sql::id(row, 0, RecoveryCodeId::from_bytes)?,
+                    display_hint: row.get(1)?,
+                })
+            },
+        )
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    Ok(sql::page(items, page.limit, |code| code.id))
+}
+
+pub(crate) fn revoke_recovery_code(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    owner: UserId,
+    id: RecoveryCodeId,
+) -> Result<Committed<()>, DbError> {
+    if !retire_recovery_code(tx, now, owner, id)? {
+        return Err(DbError::NotFound);
+    }
+    effects::applied(
+        tx,
+        mutation,
+        now,
+        AuditAction::RecoveryCodeRevoked(owner, id),
+        (),
+    )
+}
+
+pub(crate) fn retire_recovery_code(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    user: UserId,
+    id: RecoveryCodeId,
+) -> Result<bool, DbError> {
+    tx.execute(
+        "UPDATE recovery_codes SET retired_at = ?3, digest = NULL
+         WHERE user_id = ?1 AND id = ?2 AND retired_at IS NULL",
+        (user.as_bytes(), id.as_bytes(), now.as_unix_micros()),
+    )
+    .map(|changed| changed == 1)
+    .map_err(storage)
 }
 
 pub(crate) fn remove_totp(
@@ -107,18 +180,19 @@ pub(crate) fn unspent_recovery(
     conn: &Connection,
     user: UserId,
     code: &RecoveryCodeHash,
-) -> Result<Option<i64>, DbError> {
+) -> Result<Option<RecoveryCodeId>, DbError> {
     let mut select = conn
-        .prepare("SELECT ordinal, digest, spent_at IS NULL FROM recovery_codes WHERE user_id = ?1")
+        .prepare("SELECT id, digest FROM recovery_codes WHERE user_id = ?1")
         .map_err(storage)?;
     let mut rows = select.query([user.as_bytes()]).map_err(storage)?;
     let mut matched = None;
-    // Compare all rows, including already spent ones, and never use a digest
-    // as an indexed lookup key.
+    // Retired slots use a dummy digest to keep the scan independent of spends.
+    // The dummy cannot match, even if the presented digest consists of zeros.
     while let Some(row) = rows.next().map_err(storage)? {
-        let stored = RecoveryCodeHash::from_bytes(row.get(1).map_err(storage)?);
-        if code.ct_eq(&stored) && row.get::<_, bool>(2).map_err(storage)? {
-            matched = Some(row.get(0).map_err(storage)?);
+        let digest: Option<[u8; 32]> = row.get(1).map_err(storage)?;
+        let stored = RecoveryCodeHash::from_bytes(digest.unwrap_or_default());
+        if code.ct_eq(&stored) & digest.is_some() {
+            matched = Some(sql::id(row, 0, RecoveryCodeId::from_bytes).map_err(storage)?);
         }
     }
     Ok(matched)

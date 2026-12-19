@@ -1,5 +1,5 @@
 use braid_db::*;
-use braid_types::{Actor, Timestamp, UserId, WebSessionId};
+use braid_types::{Actor, PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Bound::{Excluded, Unbounded},
@@ -8,13 +8,13 @@ use std::{
 
 #[derive(Clone, Default)]
 pub(super) struct State {
-    pub setup_token: Option<Arc<SetupTokenHash>>,
-    // Keep spent selectors reserved without retaining their digests.
+    pub setup_token: Option<Arc<SetupToken>>,
+    // Keep terminal selectors reserved without retaining their digests.
     pub invites: BTreeMap<InviteSelector, Option<Invite>>,
     pub accounts: BTreeMap<UserId, Account>,
     pub logins: BTreeMap<LoginKey, UserId>,
     pub throttles: BTreeMap<PasswordAttempt, PasswordThrottle>,
-    pending_passwords: BTreeMap<[u8; 32], Arc<PasswordProof>>,
+    pub pending_passwords: BTreeMap<PendingPasswordId, PendingPassword>,
     pub sessions: BTreeMap<WebSessionId, Session>,
     pub passkeys: BTreeMap<PasskeyId, PasskeySlot>,
     // A wall clock rollback must never unspend a challenge.
@@ -69,14 +69,17 @@ impl State {
         self.throttles.get(pair).copied().unwrap_or_default()
     }
 
-    fn check_password_proof(&self, proof: &PasswordProof, now: Timestamp) -> Result<(), DbError> {
-        if now >= proof.expires_at
-            || self.logins.get(proof.attempt.login()) != Some(&proof.user)
-            || !self
+    pub fn password_proof_is_current(&self, proof: &PasswordProof, now: Timestamp) -> bool {
+        now < proof.expires_at
+            && self.logins.get(proof.attempt.login()) == Some(&proof.user)
+            && self
                 .accounts
                 .get(&proof.user)
                 .is_some_and(|account| account.matches_active_version(proof.auth_version))
-        {
+    }
+
+    fn check_password_proof(&self, proof: &PasswordProof, now: Timestamp) -> Result<(), DbError> {
+        if !self.password_proof_is_current(proof, now) {
             return Err(DbError::AuthenticationRejected);
         }
         if let PasswordStatus::Paused { until } = self.throttle(&proof.attempt).status(now) {
@@ -88,22 +91,31 @@ impl State {
     pub fn store_pending_password(
         &mut self,
         proof: PasswordProof,
-        pending: PendingPasswordHash,
+        pending: NewPendingPassword,
         now: Timestamp,
     ) -> Result<(), DbError> {
         self.check_password_proof(&proof, now)?;
-        let digest = *pending.as_bytes();
         if self
             .pending_passwords
-            .get(&digest)
-            .is_some_and(|pending| now < pending.expires_at)
+            .get(&pending.id)
+            .is_some_and(|row| now < row.proof.expires_at)
+            || self.pending_passwords.values().any(|row| {
+                now < row.proof.expires_at && row.issued.hash.ct_eq(&pending.issued.hash)
+            })
         {
             return Err(DbError::Conflict);
         }
-        // Reclaim expired rows, including any matching digest, before inserting.
+        // Reclaim expired rows, including any matching selector or digest.
         self.pending_passwords
-            .retain(|_, proof| now < proof.expires_at);
-        self.pending_passwords.insert(digest, proof.into());
+            .retain(|_, row| now < row.proof.expires_at);
+        self.pending_passwords.insert(
+            pending.id,
+            PendingPassword {
+                proof: proof.into(),
+                issued: pending.issued.into(),
+                revoked: false,
+            },
+        );
         Ok(())
     }
 
@@ -116,7 +128,7 @@ impl State {
         if self.sessions.contains_key(&session.id) {
             return Err(DbError::Conflict);
         }
-        let meta = WebSession::for_grant(session.id, now)?;
+        let meta = WebSession::for_grant(session.id, now, session.display_hint)?;
         self.sessions.insert(
             session.id,
             Session {
@@ -195,10 +207,23 @@ impl State {
     }
 }
 
+pub(super) struct SetupToken {
+    pub hash: SetupTokenHash,
+    pub metadata: SetupTokenMetadata,
+}
+
+#[derive(Clone)]
+pub(super) struct PendingPassword {
+    pub proof: Arc<PasswordProof>,
+    pub issued: Arc<IssuedCredential<PendingPasswordHash>>,
+    pub revoked: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct Invite {
     pub hash: Arc<InviteTokenHash>,
     pub expires_at: Timestamp,
+    pub display_hint: CredentialHint,
 }
 
 #[derive(Clone)]
@@ -227,9 +252,7 @@ impl Account {
             user: self.user.clone(),
             password: PasswordHash::from_phc(self.password.as_phc().to_owned()),
             totp: self.totp.as_ref().map(|totp| {
-                EncryptedTotpSecret::from_ciphertext(
-                    totp.enrollment.secret.as_ciphertext().to_vec(),
-                )
+                EncryptedTotpSecret::from_ciphertext(totp.secret.as_ciphertext().to_vec())
             }),
         }
     }
@@ -243,9 +266,25 @@ pub(super) enum PasswordFactor {
 
 #[derive(Clone)]
 pub(super) struct Totp {
-    enrollment: Arc<TotpEnrollment>,
+    secret: Arc<EncryptedTotpSecret>,
     last_step: u64,
-    spent: BTreeSet<usize>,
+    pub recovery_codes: BTreeMap<RecoveryCodeId, RecoveryCode>,
+}
+
+#[derive(Clone)]
+pub(super) struct RecoveryCode {
+    hash: Option<Arc<RecoveryCodeHash>>,
+    pub display_hint: CredentialHint,
+}
+
+impl RecoveryCode {
+    pub fn live(&self) -> bool {
+        self.hash.is_some()
+    }
+
+    pub fn retire(&mut self) -> bool {
+        self.hash.take().is_some()
+    }
 }
 
 impl Totp {
@@ -257,7 +296,8 @@ impl Totp {
         let mut duplicate = false;
         for (index, code) in codes.iter().enumerate() {
             for prior in &codes[..index] {
-                duplicate |= code.ct_eq(prior);
+                duplicate |= code.id == prior.id;
+                duplicate |= code.issued.hash.ct_eq(&prior.issued.hash);
             }
         }
         if codes.is_empty() || duplicate {
@@ -265,8 +305,20 @@ impl Totp {
         }
         Ok(Self {
             last_step: enrollment.confirmed_step.step,
-            enrollment: enrollment.into(),
-            spent: BTreeSet::new(),
+            secret: enrollment.secret.into(),
+            recovery_codes: enrollment
+                .recovery_codes
+                .into_iter()
+                .map(|code| {
+                    (
+                        code.id,
+                        RecoveryCode {
+                            hash: Some(code.issued.hash.into()),
+                            display_hint: code.issued.display_hint,
+                        },
+                    )
+                })
+                .collect(),
         })
     }
 
@@ -284,12 +336,14 @@ impl Totp {
 
     pub fn spend_recovery(&mut self, presented: &RecoveryCodeHash) -> Result<(), DbError> {
         let mut matched = None;
-        for (index, code) in self.enrollment.recovery_codes.iter().enumerate() {
-            if code.ct_eq(presented) {
-                matched = Some(index);
+        let retired = RecoveryCodeHash::from_bytes([0; 32]);
+        for code in self.recovery_codes.values_mut() {
+            let stored = code.hash.as_deref().unwrap_or(&retired);
+            if stored.ct_eq(presented) & code.live() {
+                matched = Some(code);
             }
         }
-        if matched.is_some_and(|index| self.spent.insert(index)) {
+        if matched.is_some_and(RecoveryCode::retire) {
             Ok(())
         } else {
             Err(DbError::AuthenticationRejected)
