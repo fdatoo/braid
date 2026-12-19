@@ -11,12 +11,16 @@ braid-authz = { path = "../braid-authz" }
 braid-db = { path = "../braid-db" }
 braid-rt.workspace = true
 braid-types = { workspace = true, features = ["api-schema"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 hex.workspace = true
+percent-encoding = "2.3"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+totp-rs = { version = "6", default-features = false, features = ["alloc", "zeroize"] }
 zeroize.workspace = true
 
 [dev-dependencies]

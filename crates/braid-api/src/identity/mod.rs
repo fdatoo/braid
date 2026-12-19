@@ -1,10 +1,12 @@
-//! Interactive password sign-in. This first step never authenticates a caller.
+//! Interactive sign-in primitives. Verification here never grants access.
 
 mod hash;
 mod limits;
 mod policy;
 mod shell;
 mod wire;
+
+pub mod totp;
 
 pub use hash::hash_password;
 pub use policy::{
