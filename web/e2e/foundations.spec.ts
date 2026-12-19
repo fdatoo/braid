@@ -1,52 +1,97 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-type Tokens = {
-  colorScheme: string;
-  bg: string;
-  text: string;
-  accent: string;
-  dangerFg: string;
+type Mode = "light" | "dark";
+
+// Expected light and dark values for every color token in section 1 of
+// braid.css. Fixed tokens resolve to the same value in both modes.
+const palettes: Record<string, Record<Mode, string>> = {
+  "--b-bg": { light: "#FBFAF7", dark: "#0E0E0C" },
+  "--b-panel": { light: "#F3F2EE", dark: "#141412" },
+  "--b-raised": { light: "#ECEBE6", dark: "#1C1C19" },
+  "--b-float": { light: "#FFFFFF", dark: "#1A1A17" },
+  "--b-line": { light: "#DEDCD5", dark: "#2B2B27" },
+  "--b-line-2": { light: "#C9C7BF", dark: "#3A3A35" },
+  "--b-text": { light: "#1C1B18", dark: "#EDECE6" },
+  "--b-text-2": { light: "#55534C", dark: "#A8A69D" },
+  "--b-text-3": { light: "#6B6962", dark: "#8C8A81" },
+  "--b-accent": { light: "#8B3FB3", dark: "#D699F2" },
+  "--b-accent-fg": { light: "#FFFFFF", dark: "#1A0F20" },
+  "--b-accent-soft": { light: "#F3E6FA", dark: "#2A1F30" },
+  "--b-success": { light: "#2E7D45", dark: "#8FD19E" },
+  "--b-warning": { light: "#9A6A12", dark: "#E8C27C" },
+  "--b-danger": { light: "#B8382B", dark: "#F0958A" },
+  "--b-info": { light: "#2F64C4", dark: "#8AB4FF" },
+  "--b-merged": { light: "#8B3FB3", dark: "#D699F2" },
+  "--b-success-soft": { light: "#E4F3E8", dark: "#15261A" },
+  "--b-warning-soft": { light: "#FAF0DC", dark: "#2A2316" },
+  "--b-danger-soft": { light: "#FBE6E3", dark: "#2B1715" },
+  "--b-info-soft": { light: "#E5EDFB", dark: "#161E2C" },
+  "--b-diff-add": { light: "#E6F4EA", dark: "#12241A" },
+  "--b-diff-del": { light: "#FBE9E7", dark: "#2B1715" },
+  "--b-diff-add-word": { light: "#BFE5CA", dark: "#1F4A2C" },
+  "--b-diff-del-word": { light: "#F5C4BE", dark: "#5A2620" },
+  "--b-p1": { light: "#E8A87C", dark: "#E8A87C" },
+  "--b-p2": { light: "#8AB4FF", dark: "#8AB4FF" },
+  "--b-p3": { light: "#7CCFC0", dark: "#7CCFC0" },
+  "--b-p4": { light: "#F2C46D", dark: "#F2C46D" },
+  "--b-p5": { light: "#C3B1FF", dark: "#C3B1FF" },
+  "--b-danger-fg": { light: "#1E0C0A", dark: "#1E0C0A" },
+  "--b-switch-thumb": { light: "#F5F4EF", dark: "#F5F4EF" },
+  "--b-avatar-fallback-fg": { light: "#0E0E0C", dark: "#0E0E0C" },
 };
 
-async function readTokens(page: import("@playwright/test").Page): Promise<Tokens> {
-  return page.evaluate(() => {
-    const cs = getComputedStyle(document.documentElement);
-    return {
-      colorScheme: cs.colorScheme,
-      bg: cs.getPropertyValue("--b-bg").trim(),
-      text: cs.getPropertyValue("--b-text").trim(),
-      accent: cs.getPropertyValue("--b-accent").trim(),
-      dangerFg: cs.getPropertyValue("--b-danger-fg").trim(),
-    };
-  });
+function hexToRgb(hex: string): string {
+  const value = hex.replace("#", "");
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
-async function setTheme(page: import("@playwright/test").Page, theme: "light" | "dark") {
+function expectedPalette(mode: Mode) {
+  const colors: Record<string, string> = {};
+  for (const [token, pair] of Object.entries(palettes)) {
+    colors[token] = hexToRgb(pair[mode]);
+  }
+  return { colorScheme: mode, colors };
+}
+
+// Resolve each token through a real CSS property on a temporary probe
+// element. getPropertyValue on a custom property returns the authored
+// serialization (light-dark(...) or uppercase hex) in dev, while the
+// computed color is the rendered value in both dev and production.
+async function readPalette(page: Page) {
+  return page.evaluate((tokens) => {
+    const probe = document.createElement("div");
+    probe.style.position = "absolute";
+    probe.style.visibility = "hidden";
+    document.body.appendChild(probe);
+    const colors: Record<string, string> = {};
+    try {
+      for (const token of tokens) {
+        probe.style.color = `var(${token})`;
+        colors[token] = getComputedStyle(probe).color;
+      }
+    } finally {
+      probe.remove();
+    }
+    return {
+      colorScheme: getComputedStyle(document.documentElement).colorScheme,
+      colors,
+    };
+  }, Object.keys(palettes));
+}
+
+async function setTheme(page: Page, theme: Mode) {
   await page.evaluate((value) => document.documentElement.setAttribute("data-theme", value), theme);
 }
-
-const lightTokens: Tokens = {
-  colorScheme: "light",
-  bg: "#fbfaf7",
-  text: "#1c1b18",
-  accent: "#8b3fb3",
-  dangerFg: "#1e0c0a",
-};
-
-const darkTokens: Tokens = {
-  colorScheme: "dark",
-  bg: "#0e0e0c",
-  text: "#edece6",
-  accent: "#d699f2",
-  dangerFg: "#1e0c0a",
-};
 
 test("light theme resolves the light token pair", async ({ browser }) => {
   const context = await browser.newContext({ colorScheme: "light" });
   const page = await context.newPage();
   await page.goto("/");
   await setTheme(page, "light");
-  await expect.poll(() => readTokens(page)).toEqual(lightTokens);
+  await expect.poll(() => readPalette(page)).toEqual(expectedPalette("light"));
   await context.close();
 });
 
@@ -55,7 +100,7 @@ test("dark theme resolves the dark token pair", async ({ browser }) => {
   const page = await context.newPage();
   await page.goto("/");
   await setTheme(page, "dark");
-  await expect.poll(() => readTokens(page)).toEqual(darkTokens);
+  await expect.poll(() => readPalette(page)).toEqual(expectedPalette("dark"));
   await context.close();
 });
 
@@ -64,7 +109,7 @@ test("without data-theme the dark default holds under both OS preferences", asyn
     const context = await browser.newContext({ colorScheme });
     const page = await context.newPage();
     await page.goto("/");
-    await expect.poll(() => readTokens(page)).toEqual(darkTokens);
+    await expect.poll(() => readPalette(page)).toEqual(expectedPalette("dark"));
     await context.close();
   }
 });
