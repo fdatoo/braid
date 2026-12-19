@@ -34,6 +34,13 @@ run `cargo xtask sim --seed <seed>`.
 `just pbt` also tests every ordered pair of credential purposes (WA-6).
 Only a bearer minted for the receiving operation's purpose can verify.
 
+## Generated API files
+
+Run `cargo xtask openapi` after changing a route or a wire type. Review
+and commit the document and client under `web/src/api/` together. The Web
+job regenerates them in a clean checkout before running `just web` and
+rejects both changed and untracked output.
+
 ## Pending correctness suites
 
 Each pending suite prints a notice locally. In GitHub Actions it emits a

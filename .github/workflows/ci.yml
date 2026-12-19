@@ -101,4 +101,14 @@ jobs:
         if: hashFiles('web/package.json') != ''
         with:
           package_json_file: web/package.json
+      - name: Check the generated API and client
+        run: |
+          cargo xtask openapi
+          git diff --exit-code -- web/src/api
+          git ls-files --others --exclude-standard -- web/src/api > "$RUNNER_TEMP/new-api-files"
+          if test -s "$RUNNER_TEMP/new-api-files"; then
+            echo "Generated API files are missing from Git:"
+            cat "$RUNNER_TEMP/new-api-files"
+            exit 1
+          fi
       - run: just web
