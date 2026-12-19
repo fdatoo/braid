@@ -6,6 +6,7 @@ mod policy;
 mod shell;
 mod wire;
 
+pub mod passkey;
 pub mod totp;
 
 pub use hash::hash_password;

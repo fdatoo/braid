@@ -1,10 +1,11 @@
 use crate::{accounts, effects, sign_in, sql, storage};
 use braid_db::{
     AccountStatus, AuditAction, Committed, DbError, Mutation, Page, PageRequest, Passkey,
-    PasskeyId, PasskeyProof, PasskeyState, RecoveryCodeHash, RecoveryCodeMetadata, Request,
-    SignInAttempt, SignInMethod, SignInOutcome, TotpEnrollment, TotpRemovalProof, VerifiedTotpStep,
+    PasskeyId, PasskeyMetadata, PasskeyName, PasskeyProof, PasskeyRegistration, PasskeyState,
+    RecoveryCodeHash, RecoveryCodeMetadata, Request, SignInAttempt, SignInMethod, SignInOutcome,
+    TotpEnrollment, TotpRemovalProof, VerifiedTotpStep,
 };
-use braid_types::{RecoveryCodeId, Timestamp, UserId};
+use braid_types::{RecoveryCodeId, Timestamp, UserId, WebSessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub(crate) fn enroll_totp(
@@ -24,19 +25,7 @@ pub(crate) fn enroll_totp(
     if !enrollment.is_timely_at(now, monotonic_micros) {
         return Err(DbError::AuthenticationRejected);
     }
-    let session_live: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM web_sessions
-         WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL AND expires_at > ?3)",
-            (
-                enrollment.session.as_bytes(),
-                user.as_bytes(),
-                now.as_unix_micros(),
-            ),
-            |row| row.get(0),
-        )
-        .map_err(storage)?;
-    if !session_live {
+    if !enrollment_session_is_live(tx, now, user, enrollment.session)? {
         return Err(DbError::AuthenticationRejected);
     }
     let codes = enrollment.recovery_codes;
@@ -214,15 +203,25 @@ pub(crate) fn unspent_recovery(
     Ok(matched)
 }
 
-pub(crate) struct PasskeyRegistration {
-    pub(crate) key: PasskeyId,
-    pub(crate) state: PasskeyState,
-    pub(crate) expires_at: Timestamp,
+fn enrollment_session_is_live(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    user: UserId,
+    session: WebSessionId,
+) -> Result<bool, DbError> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM web_sessions
+         WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL AND expires_at > ?3)",
+        (session.as_bytes(), user.as_bytes(), now.as_unix_micros()),
+        |row| row.get(0),
+    )
+    .map_err(storage)
 }
 
 pub(crate) fn register_passkey(
     tx: &Transaction<'_>,
     now: Timestamp,
+    monotonic_micros: u64,
     mutation: Mutation,
     user: UserId,
     expected_version: u64,
@@ -233,13 +232,16 @@ pub(crate) fn register_passkey(
     if account.status == AccountStatus::Disabled {
         return Err(DbError::Conflict);
     }
-    if registration.expires_at <= now {
+    if registration.expires_at <= now
+        || registration.monotonic_deadline <= monotonic_micros
+        || !enrollment_session_is_live(tx, now, user, registration.session)?
+    {
         return Err(DbError::AuthenticationRejected);
     }
     let prior = tx
         .query_row(
             "SELECT version, user_id IS NOT NULL FROM passkeys WHERE id = ?1",
-            [registration.key.as_bytes()],
+            [registration.id.as_bytes()],
             |row| Ok((sql::version(row, 0)?, row.get::<_, bool>(1)?)),
         )
         .optional()
@@ -249,20 +251,44 @@ pub(crate) fn register_passkey(
     }
     let version = sql::increment_version(prior.map(|(version, _)| version))?;
     tx.execute(
-        "INSERT INTO passkeys (id, user_id, version, state) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO passkeys (id, user_id, version, state, name, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (id) DO UPDATE SET user_id = excluded.user_id,
                                        version = excluded.version,
-                                       state = excluded.state",
+                                       state = excluded.state,
+                                       name = excluded.name,
+                                       created_at = excluded.created_at",
         (
-            registration.key.as_bytes(),
+            registration.id.as_bytes(),
             user.as_bytes(),
             version,
             registration.state.as_bytes(),
+            registration.name.as_str(),
+            now.as_unix_micros(),
         ),
     )
     .map_err(storage)?;
     accounts::bump_auth_version(tx, &account)?;
     effects::applied(tx, mutation, now, AuditAction::PasskeyRegistered(user), ())
+}
+
+pub(crate) fn rename_passkey(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    user: UserId,
+    key: PasskeyId,
+    name: PasskeyName,
+) -> Result<Committed<()>, DbError> {
+    let updated = tx
+        .execute(
+            "UPDATE passkeys SET name = ?3 WHERE id = ?1 AND user_id = ?2",
+            (key.as_bytes(), user.as_bytes(), name.as_str()),
+        )
+        .map_err(storage)?;
+    if updated == 0 {
+        return Err(DbError::NotFound);
+    }
+    effects::applied(tx, mutation, now, AuditAction::PasskeyRenamed(user), ())
 }
 
 pub(crate) fn remove_passkey(
@@ -275,7 +301,8 @@ pub(crate) fn remove_passkey(
     // Retain the version fence without retaining the former owner or state.
     let removed = tx
         .execute(
-            "UPDATE passkeys SET user_id = NULL, state = NULL WHERE id = ?1 AND user_id = ?2",
+            "UPDATE passkeys SET user_id = NULL, state = NULL, name = NULL, created_at = NULL,
+                last_used_at = NULL WHERE id = ?1 AND user_id = ?2",
             (key.as_bytes(), user.as_bytes()),
         )
         .map_err(storage)?;
@@ -313,13 +340,13 @@ pub(crate) fn list_passkeys(
     tx: &Transaction<'_>,
     user: UserId,
     page: PageRequest<PasskeyId>,
-) -> Result<Page<Passkey, PasskeyId>, DbError> {
-    let auth_version = accounts::require_user(tx, user)?.auth_version;
+) -> Result<Page<PasskeyMetadata, PasskeyId>, DbError> {
+    accounts::require_user(tx, user)?;
     // With no cursor, the SQL text value sorts before all BLOB keys, even the
     // empty credential ID. A supplied cursor is a BLOB and compares by bytes.
     let mut stmt = tx
         .prepare(
-            "SELECT id, version, state FROM passkeys
+            "SELECT id, name, created_at, last_used_at FROM passkeys
              WHERE user_id = ?1 AND id > coalesce(?2, '') ORDER BY id LIMIT ?3",
         )
         .map_err(storage)?;
@@ -331,11 +358,17 @@ pub(crate) fn list_passkeys(
                 sql::limit_plus_one(page.limit),
             ),
             |row| {
-                Ok(Passkey {
+                let name: String = row.get(1)?;
+                let name = PasskeyName::new(&name).ok_or_else(|| {
+                    sql::invalid_column(1, rusqlite::types::Type::Text, "invalid passkey label")
+                })?;
+                Ok(PasskeyMetadata {
                     id: PasskeyId::from_bytes(row.get(0)?),
-                    version: sql::version(row, 1)?,
-                    auth_version,
-                    state: PasskeyState::from_bytes(row.get(2)?),
+                    name,
+                    created_at: sql::timestamp(row, 2)?,
+                    last_used_at: row
+                        .get::<_, Option<i64>>(3)?
+                        .map(Timestamp::from_unix_micros),
                 })
             },
         )
@@ -348,6 +381,7 @@ pub(crate) fn list_passkeys(
 pub(crate) fn use_passkey(
     tx: &Transaction<'_>,
     now: Timestamp,
+    monotonic_micros: u64,
     request: Request,
     attempt: SignInAttempt<PasskeyProof>,
 ) -> Result<Committed<SignInOutcome>, DbError> {
@@ -358,7 +392,7 @@ pub(crate) fn use_passkey(
         SignInMethod::Passkey,
         attempt,
         |proof, session| {
-            if proof.expires_at <= now {
+            if proof.expires_at <= now || proof.monotonic_deadline <= monotonic_micros {
                 return Err(DbError::AuthenticationRejected);
             }
             let live = tx
@@ -386,11 +420,13 @@ pub(crate) fn use_passkey(
             let session = sign_in::insert_session(tx, now, proof.user, session)?;
             let version = sql::increment_version(Some(proof.key_version))?;
             tx.execute(
-                "UPDATE passkeys SET version = ?2, state = ?3 WHERE id = ?1",
+                "UPDATE passkeys SET version = ?2, state = ?3,
+                 last_used_at = max(?4, coalesce(last_used_at, created_at)) WHERE id = ?1",
                 params![
                     proof.key.as_bytes(),
                     version,
-                    proof.updated_state.as_bytes()
+                    proof.updated_state.as_bytes(),
+                    now.as_unix_micros(),
                 ],
             )
             .map_err(storage)?;

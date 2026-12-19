@@ -565,9 +565,14 @@ impl<B: Db, R: Db> Pair<B, R> {
                     admin_mutation(base + id),
                     owner,
                     version,
-                    key(i as u8),
-                    PasskeyState::from_bytes(vec![pack, i as u8]),
-                    time(NOW + 30),
+                    PasskeyRegistration {
+                        id: key(i as u8),
+                        name: PasskeyName::new("Hardware key").unwrap(),
+                        state: PasskeyState::from_bytes(vec![pack, i as u8]),
+                        session: session_id(base + 29),
+                        expires_at: time(NOW + 30),
+                        monotonic_deadline: u64::MAX,
+                    },
                 )
                 .await
             })
@@ -582,10 +587,19 @@ impl<B: Db, R: Db> Pair<B, R> {
             db.get_passkey(user_id(1), &key(0)).await
         ));
         for cursor in [None, Some(key(0)), Some(key(1))] {
-            let _ = same!(self, |db| passkey_page(
-                db.list_passkeys(owner, page(cursor.clone(), 1)).await
-            ));
+            let _ = same!(self, |db| db
+                .list_passkeys(owner, page(cursor.clone(), 1))
+                .await);
         }
+        same!(self, |db| db
+            .rename_passkey(
+                admin_mutation(base + 68),
+                owner,
+                &key(0),
+                PasskeyName::new("Renamed").unwrap(),
+            )
+            .await)
+        .unwrap();
         for id in [44, 45, 46] {
             let snapshot = same!(self, |db| passkey_view(
                 db.get_passkey(owner, &key(0)).await
@@ -607,6 +621,7 @@ impl<B: Db, R: Db> Pair<B, R> {
                             key_version: version,
                             challenge_id,
                             expires_at: time(NOW + 30),
+                            monotonic_deadline: u64::MAX,
                             updated_state: PasskeyState::from_bytes(vec![pack, id as u8]),
                         },
                         session: session(base + id),
@@ -726,13 +741,4 @@ fn passkey_fields(key: Passkey) -> KeyView {
 
 fn passkey_view(result: Result<Option<Passkey>, DbError>) -> Result<Option<KeyView>, DbError> {
     result.map(|value| value.map(passkey_fields))
-}
-
-fn passkey_page(
-    result: Result<Page<Passkey, PasskeyId>, DbError>,
-) -> Result<Page<KeyView, PasskeyId>, DbError> {
-    result.map(|page| Page {
-        items: page.items.into_iter().map(passkey_fields).collect(),
-        next: page.next,
-    })
 }

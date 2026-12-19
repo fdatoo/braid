@@ -1,15 +1,16 @@
 use crate::{SqliteDb, accounts, effects, factors, settings, sign_in};
 use braid_db::{
-    AuditEntry, Committed, Db, DbError, InstanceSettings, InviteMetadata, InviteSelector,
-    InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation, NewPendingPassword, NewUser,
-    NewWebSession, OutboxEvent, OutboxSeq, Page, PageLimit, PageRequest, Passkey, PasskeyId,
-    PasskeyProof, PasskeyState, PasswordAttempt, PasswordCompletion, PasswordHash, PasswordProof,
+    AuditAction, AuditEntry, AuditResult, Committed, Db, DbError, InstanceSettings, InviteMetadata,
+    InviteSelector, InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation,
+    NewPendingPassword, NewUser, NewWebSession, OutboxEvent, OutboxSeq, Page, PageLimit,
+    PageRequest, Passkey, PasskeyId, PasskeyMetadata, PasskeyName, PasskeyProof,
+    PasskeyRegistration, PasswordAttempt, PasswordCompletion, PasswordHash, PasswordProof,
     PasswordStart, PasswordStatus, PendingPasswordContext, PendingPasswordHash,
     PendingPasswordMetadata, PendingPasswordPresentation, RecoveryCodeMetadata, Request,
     SetupTokenHash, SetupTokenMetadata, SignInAttempt, SignInMethod, SignInOutcome, SubscriberId,
     TotpEnrollment, TotpRemovalProof, User, Versioned, WebSession, WebSessionHash,
 };
-use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
+use braid_types::{Actor, PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 
 impl Db for SqliteDb {
     async fn is_claimed(&self) -> Result<bool, DbError> {
@@ -258,25 +259,33 @@ impl Db for SqliteDb {
         mutation: Mutation,
         user: UserId,
         expected_auth_version: u64,
-        key: PasskeyId,
-        state: PasskeyState,
-        challenge_expires_at: Timestamp,
+        registration: PasskeyRegistration,
     ) -> Result<Committed<()>, DbError> {
+        let clock = self.clock.clone();
         self.write(move |tx, now| {
             factors::register_passkey(
                 tx,
                 now,
+                clock.monotonic_micros(),
                 mutation,
                 user,
                 expected_auth_version,
-                factors::PasskeyRegistration {
-                    key,
-                    state,
-                    expires_at: challenge_expires_at,
-                },
+                registration,
             )
         })
         .await
+    }
+
+    async fn rename_passkey(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        key: &PasskeyId,
+        name: PasskeyName,
+    ) -> Result<Committed<()>, DbError> {
+        let key = key.clone();
+        self.write(move |tx, now| factors::rename_passkey(tx, now, mutation, user, key, name))
+            .await
     }
 
     async fn remove_passkey(
@@ -300,7 +309,7 @@ impl Db for SqliteDb {
         &self,
         user: UserId,
         page: PageRequest<PasskeyId>,
-    ) -> Result<Page<Passkey, PasskeyId>, DbError> {
+    ) -> Result<Page<PasskeyMetadata, PasskeyId>, DbError> {
         self.read(move |tx| factors::list_passkeys(tx, user, page))
             .await
     }
@@ -310,8 +319,31 @@ impl Db for SqliteDb {
         request: Request,
         attempt: SignInAttempt<PasskeyProof>,
     ) -> Result<Committed<SignInOutcome>, DbError> {
-        self.write(move |tx, now| factors::use_passkey(tx, now, request, attempt))
-            .await
+        let clock = self.clock.clone();
+        self.write(move |tx, now| {
+            factors::use_passkey(tx, now, clock.monotonic_micros(), request, attempt)
+        })
+        .await
+    }
+
+    async fn record_passkey_counter_regression(
+        &self,
+        request: Request,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| {
+            effects::record(
+                tx,
+                Mutation {
+                    actor: Actor::Anonymous,
+                    request,
+                },
+                now,
+                AuditAction::PasskeyCounterRegression,
+                AuditResult::Denied,
+                (),
+            )
+        })
+        .await
     }
 
     async fn lookup_web_session(

@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 mod v1;
 mod v2;
+mod v3;
 
 const REGENERATE: &str = "scripts/schema-fixture.sh";
 const EPOCH: Timestamp = Timestamp::from_unix_micros(0);
@@ -16,7 +17,7 @@ const EPOCH: Timestamp = Timestamp::from_unix_micros(0);
 // Each hook maps the pre-migration rows to their expected post-migration form.
 // An intentional no-op hook asserts all rows are unchanged.
 type Expectation = fn(&mut Payload);
-const EXPECTATIONS: &[Expectation] = &[v2::expect_unknown_metadata];
+const EXPECTATIONS: &[Expectation] = &[v2::expect_unknown_metadata, v3::expect_legacy_and_fences];
 
 fn read_fixture(version: u32) -> [Vec<u8>; FILES.len()] {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -144,15 +145,14 @@ fn up_2_old_schema_rows_survive_to_head() {
                 .run(&v1::cases(), |input| run(&|tx| v1::populate(tx, &input)))
                 .map_err(|error| error.to_string()),
             2 => runner
+                .run(&v2::cases(), |(input, historical_activity, device)| {
+                    run(&|tx| v2::populate(tx, &input, historical_activity, device))
+                })
+                .map_err(|error| error.to_string()),
+            3 => runner
                 .run(
-                    &(
-                        v1::cases(),
-                        any::<bool>(),
-                        prop_oneof![Just(""), Just("Mobile browser")],
-                    ),
-                    |(input, historical_activity, device)| {
-                        run(&|tx| v2::populate(tx, &input, historical_activity, device))
-                    },
+                    &(v2::cases(), any::<(bool, bool, i64, [u8; 32])>()),
+                    |(input, passkeys)| run(&|tx| v3::populate(tx, &input, passkeys)),
                 )
                 .map_err(|error| error.to_string()),
             _ => panic!("v{version} needs an old-schema row generator"),
@@ -263,6 +263,133 @@ fn up_1_session_metadata_upgrade_recovers_schema_one_on_either_side_of_commit() 
             verify_upgrade(&rt, dir.path(), 1, REGISTRY, EXPECTATIONS)
                 .await
                 .unwrap();
+        }
+    });
+}
+
+fn seed_legacy_passkeys(conn: &Connection, owner: braid_types::UserId) {
+    conn.execute(
+        "INSERT INTO users (id, username, admin) VALUES (?1, 'legacy', 0)",
+        [owner.as_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO passkeys (id, user_id, version, state) VALUES
+         (x'', ?1, 2, x'88'), (x'01', NULL, 7, NULL), (x'02', ?1, 4, x'99')",
+        [owner.as_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO spent_passkey_challenges VALUES (zeroblob(32))",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn up_1_passkey_metadata_upgrade_recovers_schema_two_on_either_side_of_commit() {
+    let (executor, rt, _) = fixture();
+    executor.block_on(async {
+        for boundary in 0..=1 {
+            let dir = tempfile::tempdir().unwrap();
+            copy_fixture(&rt, dir.path(), &read_fixture(2))
+                .await
+                .unwrap();
+            let db_dir = dir.path().join("db");
+            let before = {
+                let old = open_files(&db_dir).unwrap();
+                seed_legacy_passkeys(
+                    &old,
+                    braid_types::UserId::from_timestamp(EPOCH, [1; 10]).unwrap(),
+                );
+                payload(&old, 2).unwrap()
+            };
+            run_child(dir.path(), "crash-passkey-metadata", boundary, 91);
+            start(&rt, dir.path(), SCHEMA_TWO).await.unwrap();
+            assert_eq!(payload(&open_files(&db_dir).unwrap(), 2).unwrap(), before);
+            verify_upgrade(&rt, dir.path(), 2, REGISTRY, EXPECTATIONS)
+                .await
+                .unwrap();
+        }
+    });
+}
+
+#[test]
+fn up_2_passkey_metadata_preserves_legacy_rows_without_activating_them() {
+    use braid_db::{PageLimit, PageRequest, PasskeyId};
+    use rusqlite::types::Value::{Blob, Integer, Null};
+
+    let (executor, rt, _) = fixture();
+    executor.block_on(async {
+        let owner = braid_types::UserId::from_timestamp(EPOCH, [1; 10]).unwrap();
+        for version in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            copy_fixture(&rt, dir.path(), &read_fixture(version))
+                .await
+                .unwrap();
+            let db_dir = dir.path().join("db");
+            seed_legacy_passkeys(&open_files(&db_dir).unwrap(), owner);
+            let pending = plan(&rt, dir.path()).await.unwrap();
+            assert_eq!(pending.len(), 3 - version as usize);
+            assert_eq!(
+                pending.last(),
+                Some(&PlannedMigration {
+                    version: 3,
+                    name: "add passkey metadata",
+                })
+            );
+            let db = crate::SqliteDb::open(&rt, dir.path()).await.unwrap();
+            assert_eq!(db.schema_version().await.unwrap(), 3);
+            assert!(plan(&rt, dir.path()).await.unwrap().is_empty());
+            assert!(db.is_claimed().await.unwrap());
+            let tables = rows(&open_files(&db_dir).unwrap()).unwrap();
+            let owner_bytes = Blob(owner.as_bytes().to_vec());
+            assert_eq!(
+                tables["main.legacy_passkeys"].rows,
+                [
+                    vec![
+                        Blob(vec![]),
+                        owner_bytes.clone(),
+                        Integer(2),
+                        Blob(vec![0x88])
+                    ],
+                    vec![Blob(vec![1]), Null, Integer(7), Null],
+                    vec![Blob(vec![2]), owner_bytes, Integer(4), Blob(vec![0x99])],
+                ]
+            );
+            assert_eq!(
+                tables["main.passkeys"].rows,
+                [
+                    vec![Blob(vec![]), Null, Integer(2), Null, Null, Null, Null],
+                    vec![Blob(vec![1]), Null, Integer(7), Null, Null, Null, Null],
+                    vec![Blob(vec![2]), Null, Integer(4), Null, Null, Null, Null],
+                ]
+            );
+            assert_eq!(
+                tables["main.spent_passkey_challenges"].rows,
+                [vec![Blob(vec![0; 32])]]
+            );
+            for key in [vec![], vec![1], vec![2]] {
+                assert!(
+                    db.get_passkey(owner, &PasskeyId::from_bytes(key))
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert!(
+                db.list_passkeys(
+                    owner,
+                    PageRequest {
+                        after: None,
+                        limit: PageLimit::new(10).unwrap()
+                    }
+                )
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+            );
         }
     });
 }

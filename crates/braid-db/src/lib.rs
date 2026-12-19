@@ -388,8 +388,10 @@ pub trait Db: Send + Sync {
     /// auth version and writing audit and outbox rows. The caller verifies
     /// registration against a fresh challenge bound to the user and expected
     /// auth version. Advancing that version prevents reuse of the registration
-    /// challenge. An expired challenge at operation time is
-    /// `AuthenticationRejected`. Missing user is `NotFound`; disabled user,
+    /// challenge. Rechecks that the initiating session belongs to the user
+    /// and is still live, and that neither the monotonic nor wall deadline
+    /// has elapsed. Either check failing is `AuthenticationRejected`.
+    /// Missing user is `NotFound`; disabled user,
     /// stale version or duplicate credential ID (even under a different user)
     /// is `Conflict`.
     fn register_passkey(
@@ -397,9 +399,18 @@ pub trait Db: Send + Sync {
         mutation: Mutation,
         user: UserId,
         expected_auth_version: u64,
-        key: PasskeyId,
-        state: PasskeyState,
-        challenge_expires_at: Timestamp,
+        registration: PasskeyRegistration,
+    ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
+
+    /// Changes the label of a passkey under its owner, recording audit and
+    /// outbox rows without changing the credential's authentication version.
+    /// A missing or wrong-owner key returns `NotFound`.
+    fn rename_passkey(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        key: &PasskeyId,
+        name: PasskeyName,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Removes a passkey under its owner, advances the auth version and adds
@@ -425,10 +436,10 @@ pub trait Db: Send + Sync {
         &self,
         user: UserId,
         page: PageRequest<PasskeyId>,
-    ) -> impl Future<Output = Result<Page<Passkey, PasskeyId>, DbError>> + Send;
+    ) -> impl Future<Output = Result<Page<PasskeyMetadata, PasskeyId>, DbError>> + Send;
 
     /// Grants a passkey-only session. Checks live owner, enabled state,
-    /// account and key versions, and challenge expiry. Consumes the challenge
+    /// account and key versions, and both challenge deadlines. Consumes the challenge
     /// even for authenticators without a signature counter. Consumption,
     /// credential state/version update, session grant, audit and outbox commit
     /// together. An invalid, previously consumed, expired or stale assertion
@@ -440,6 +451,14 @@ pub trait Db: Send + Sync {
         request: Request,
         attempt: SignInAttempt<PasskeyProof>,
     ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
+
+    /// Records an anonymous, denied passkey sign-in after the verifier checked
+    /// a valid signature with a non-increasing counter. Changes no credential,
+    /// challenge or session state.
+    fn record_passkey_counter_regression(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Authenticates a cookie in one read snapshot: load by session selector,
     /// compare its digest in constant time, and resolve the live account and

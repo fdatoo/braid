@@ -241,7 +241,9 @@ impl State {
         value: T,
     ) -> Result<Committed<T>, DbError> {
         let result = match action {
-            AuditAction::PasswordFailure | AuditAction::SignInDenied(_) => AuditResult::Denied,
+            AuditAction::PasswordFailure
+            | AuditAction::SignInDenied(_)
+            | AuditAction::PasskeyCounterRegression => AuditResult::Denied,
             _ => AuditResult::Applied,
         };
         let seq = self.append(mutation.actor.clone(), OutboxKind::Change(action.clone()))?;
@@ -461,6 +463,9 @@ impl PasskeySlot {
 pub(super) struct Credential {
     pub user: UserId,
     pub state: Arc<PasskeyState>,
+    pub name: PasskeyName,
+    pub created_at: Timestamp,
+    pub last_used_at: Option<Timestamp>,
 }
 
 pub(super) fn checked_version<T>(

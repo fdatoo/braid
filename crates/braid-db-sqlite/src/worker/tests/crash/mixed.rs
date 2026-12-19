@@ -181,7 +181,7 @@ fn restart_identity_child() {
         let db = SqliteDb::open_with_clock(&executor.handle(), &PathBuf::from(data), WorkloadClock)
             .await
             .unwrap();
-        assert_eq!(db.schema_version().await.unwrap(), 2);
+        assert_eq!(db.schema_version().await.unwrap(), 3);
         let integrity: String = db
             .read(|tx| {
                 tx.pragma_query_value(None, "integrity_check", |row| row.get(0))

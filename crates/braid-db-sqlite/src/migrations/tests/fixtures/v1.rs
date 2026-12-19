@@ -85,20 +85,22 @@ pub(super) fn cases() -> impl Strategy<Value = Case> {
 }
 
 pub(super) fn populate(tx: &Transaction<'_>, case: &Case) -> Result<(), DbError> {
-    populate_with_session_columns(tx, case, |_, _, _| None)
+    populate_with_session_columns(tx, case, "passkeys", |_, _, _| None)
 }
 
 pub(super) fn populate_with_session_columns(
     tx: &Transaction<'_>,
     case: &Case,
+    opaque_passkeys_table: &str,
     session_column: impl Fn(&str, bool, i64) -> Option<Value>,
 ) -> Result<(), DbError> {
     let mut covered: Vec<_> = TABLES.iter().map(|name| format!("main.{name}")).collect();
+    if opaque_passkeys_table != "passkeys" {
+        covered.push(format!("main.{opaque_passkeys_table}"));
+    }
     covered.sort();
     if user_tables(tx).map_err(storage)? != covered {
-        return Err(problem(
-            "schema 1 fixture tables do not match the row generator",
-        ));
+        return Err(problem("fixture tables do not match the row generator"));
     }
     for &table in TABLES {
         let singleton = matches!(table, "settings_instance" | "outbox_retention");
@@ -120,7 +122,12 @@ pub(super) fn populate_with_session_columns(
             // Exercise both sides of coupled constraints. Uncoupled columns
             // can vary independently of those constraints.
             for (filled, sample) in [(false, &case.sparse), (true, &case.populated)] {
-                write_row(tx, "main", table, singleton, |column| {
+                let storage_table = if table == "passkeys" {
+                    opaque_passkeys_table
+                } else {
+                    table
+                };
+                write_row(tx, "main", storage_table, singleton, |column| {
                     if table == "web_sessions"
                         && let Some(value) = session_column(&column.name, filled, sample.number)
                     {

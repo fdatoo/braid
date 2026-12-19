@@ -904,9 +904,14 @@ fn register_passkey(db: &MemDb, key: &PasskeyId) {
         mutation(),
         user.id,
         user.auth_version,
-        key.clone(),
-        PasskeyState::from_bytes(vec![1]),
-        time(150),
+        PasskeyRegistration {
+            id: key.clone(),
+            name: PasskeyName::new("Hardware key").unwrap(),
+            state: PasskeyState::from_bytes(vec![1]),
+            session: session(1).id,
+            expires_at: time(150),
+            monotonic_deadline: u64::MAX,
+        },
     ))
     .unwrap();
 }
@@ -929,6 +934,7 @@ fn ad_5_passkey_challenge_state_and_grant_recover_together() {
                     key_version: prior.version,
                     challenge_id: [3; 32],
                     expires_at: time(110),
+                    monotonic_deadline: u64::MAX,
                     updated_state: PasskeyState::from_bytes(vec![2]),
                 },
                 session: session(id),
@@ -1069,6 +1075,7 @@ fn ad_6_disable_revokes_sessions_and_refuses_every_grant() {
                     key,
                     challenge_id: [3; 32],
                     expires_at: time(110),
+                    monotonic_deadline: u64::MAX,
                     updated_state: PasskeyState::from_bytes(vec![2]),
                 },
                 session: session(3),

@@ -15,12 +15,16 @@ braid-rt.workspace = true
 braid-types = { workspace = true, features = ["api-schema"] }
 bytes.workspace = true
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+# The none-attestation profile is decoded before the WebAuthn verifier runs.
+ciborium = "0.2"
 futures-util.workspace = true
 hex.workspace = true
 hmac = { version = "0.13", features = ["zeroize"] }
 http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
+# The ceremony adapter supplies Passki's serializable server-state fields.
+passki = "=0.5.1"
 percent-encoding = "2.3"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 schemars = "1.2.3"
@@ -30,10 +34,12 @@ sha2 = { version = "0.11", default-features = false }
 subtle.workspace = true
 totp-rs = { version = "6", default-features = false, features = ["alloc", "zeroize"] }
 tracing.workspace = true
+url = "2"
 zeroize.workspace = true
 
 [dev-dependencies]
 braid-db-mem = { path = "../braid-db-mem" }
+p256 = "0.14"
 proptest.workspace = true
 rt-sim = { path = "../braid-rt/rt-sim" }
 rt-tokio = { path = "../braid-rt/rt-tokio" }

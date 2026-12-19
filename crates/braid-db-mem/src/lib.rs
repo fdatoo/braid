@@ -619,35 +619,62 @@ impl Db for MemDb {
         mutation: Mutation,
         user: UserId,
         expected_auth_version: u64,
-        key: PasskeyId,
-        credential: PasskeyState,
-        challenge_expires_at: Timestamp,
+        registration: PasskeyRegistration,
     ) -> Result<Committed<()>, DbError> {
         self.change(mutation, |state, now| {
+            let session_live = state
+                .sessions
+                .get(&registration.session)
+                .is_some_and(|session| session.user == user && session.live_at(now));
             let account = state.account_mut(user)?;
             if !account.matches_active_version(expected_auth_version) {
                 return Err(DbError::Conflict);
             }
-            if now >= challenge_expires_at {
+            if !session_live
+                || now >= registration.expires_at
+                || self.clock.monotonic_micros() >= registration.monotonic_deadline
+            {
                 return Err(DbError::AuthenticationRejected);
             }
             account.advance_version()?;
-            let prior = state.passkeys.get(&key);
+            let prior = state.passkeys.get(&registration.id);
             if prior.is_some_and(|slot| slot.credential.is_some()) {
                 return Err(DbError::Conflict);
             }
             let version = next_version(prior.map(|slot| slot.version))?;
             state.passkeys.insert(
-                key,
+                registration.id,
                 PasskeySlot {
                     version,
                     credential: Some(Credential {
                         user,
-                        state: credential.into(),
+                        state: registration.state.into(),
+                        name: registration.name,
+                        created_at: now,
+                        last_used_at: None,
                     }),
                 },
             );
             Ok(((), AuditAction::PasskeyRegistered(user)))
+        })
+    }
+
+    async fn rename_passkey(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        key: &PasskeyId,
+        name: PasskeyName,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(mutation, |state, _| {
+            let credential = state
+                .passkeys
+                .get_mut(key)
+                .and_then(|slot| slot.credential.as_mut())
+                .filter(|credential| credential.user == user)
+                .ok_or(DbError::NotFound)?;
+            credential.name = name;
+            Ok(((), AuditAction::PasskeyRenamed(user)))
         })
     }
 
@@ -684,12 +711,20 @@ impl Db for MemDb {
         &self,
         user: UserId,
         request: PageRequest<PasskeyId>,
-    ) -> Result<Page<Passkey, PasskeyId>, DbError> {
+    ) -> Result<Page<PasskeyMetadata, PasskeyId>, DbError> {
         self.read(|state| {
-            let account = state.accounts.get(&user).ok_or(DbError::NotFound)?;
+            state.accounts.get(&user).ok_or(DbError::NotFound)?;
             let entries = after(&state.passkeys, request.after).filter_map(|(key, slot)| {
-                slot.snapshot(key, &account.user)
-                    .map(|record| (key, record))
+                let credential = slot.owned_by(user)?;
+                Some((
+                    key,
+                    PasskeyMetadata {
+                        id: key.clone(),
+                        name: credential.name.clone(),
+                        created_at: credential.created_at,
+                        last_used_at: credential.last_used_at,
+                    },
+                ))
             });
             Ok(page(entries, request.limit))
         })
@@ -706,6 +741,7 @@ impl Db for MemDb {
             attempt,
             |state, now, proof, session| {
                 if now >= proof.expires_at
+                    || self.clock.monotonic_micros() >= proof.monotonic_deadline
                     || !state
                         .accounts
                         .get(&proof.user)
@@ -716,21 +752,36 @@ impl Db for MemDb {
                 let slot = state
                     .passkeys
                     .get_mut(&proof.key)
-                    .filter(|slot| {
-                        slot.version == proof.key_version && slot.owned_by(proof.user).is_some()
-                    })
+                    .filter(|slot| slot.version == proof.key_version)
+                    .ok_or(DbError::AuthenticationRejected)?;
+                let credential = slot
+                    .credential
+                    .as_mut()
+                    .filter(|credential| credential.user == proof.user)
                     .ok_or(DbError::AuthenticationRejected)?;
                 if !state.spent_challenges.insert(proof.challenge_id) {
                     return Err(DbError::AuthenticationRejected);
                 }
                 slot.version = next_version(Some(slot.version))?;
-                slot.credential = Some(Credential {
-                    user: proof.user,
-                    state: proof.updated_state.into(),
-                });
+                credential.state = proof.updated_state.into();
+                credential.last_used_at =
+                    Some(now.max(credential.last_used_at.unwrap_or(credential.created_at)));
                 let session = state.grant_session(proof.user, session, now)?;
                 Ok((proof.user, session))
             },
+        )
+    }
+
+    async fn record_passkey_counter_regression(
+        &self,
+        request: Request,
+    ) -> Result<Committed<()>, DbError> {
+        self.change(
+            Mutation {
+                actor: Actor::Anonymous,
+                request,
+            },
+            |_, _| Ok(((), AuditAction::PasskeyCounterRegression)),
         )
     }
 

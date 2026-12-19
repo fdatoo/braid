@@ -200,7 +200,7 @@ fn bundled_sqlite_owns_three_wal_files_and_read_only_connections() {
         }
         let synchronous: i64 = db.meta.write(|tx| tx.pragma_query_value(None, "synchronous", |row| row.get(0)).map_err(storage)).await.unwrap();
         assert_eq!(synchronous, 2);
-        assert_eq!(db.schema_version().await.unwrap(), 2);
+        assert_eq!(db.schema_version().await.unwrap(), 3);
         for name in ["meta", "stream", "search"] {
             assert!(rt.file_len(&dir.path().join("db").join(format!("{name}.db"))).await.unwrap() > 0);
         }
@@ -986,9 +986,7 @@ fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_
             mutation(3),
             owner,
             1,
-            key.clone(),
-            PasskeyState::from_bytes(vec![1]),
-            time(200),
+            passkey_registration(key.clone(), 1, 1, 200),
         )
         .await
         .unwrap();
@@ -1002,6 +1000,7 @@ fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_
                 key_version,
                 challenge_id: [5; 32],
                 expires_at: time(200),
+                monotonic_deadline: u64::MAX,
                 updated_state: PasskeyState::from_bytes(vec![3]),
             },
             session: session(5),
@@ -1011,7 +1010,7 @@ fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_
             db.meta
                 .read(|tx| {
                     tx.query_row(
-                        "SELECT id, version, user_id, state FROM passkeys",
+                        "SELECT id, version, user_id, state, name, created_at, last_used_at FROM passkeys",
                         [],
                         |row| {
                             Ok((
@@ -1019,6 +1018,9 @@ fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_
                                 row.get::<_, i64>(1)?,
                                 row.get::<_, Option<Vec<u8>>>(2)?,
                                 row.get::<_, Option<Vec<u8>>>(3)?,
+                                row.get::<_, Option<String>>(4)?,
+                                row.get::<_, Option<i64>>(5)?,
+                                row.get::<_, Option<i64>>(6)?,
                             ))
                         },
                     )
@@ -1026,7 +1028,7 @@ fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_
                 })
                 .await
                 .unwrap(),
-            (key.as_bytes().to_vec(), 1, None, None)
+            (key.as_bytes().to_vec(), 1, None, None, None, None, None)
         );
         drop(db);
         let db = open(&rt, dir.path(), &clock).await;
@@ -1042,9 +1044,7 @@ fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_
             mutation(5),
             owner,
             3,
-            key.clone(),
-            PasskeyState::from_bytes(vec![2]),
-            time(200),
+            passkey_registration(key.clone(), 2, 1, 200),
         )
         .await
         .unwrap();
@@ -1103,6 +1103,104 @@ fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_
     });
 }
 
+fn passkey_registration(
+    key: PasskeyId,
+    slot: u8,
+    session_slot: u8,
+    expiry: i64,
+) -> PasskeyRegistration {
+    PasskeyRegistration {
+        id: key,
+        name: PasskeyName::new("Hardware key").unwrap(),
+        state: PasskeyState::from_bytes(vec![slot]),
+        session: session(session_slot).id,
+        expires_at: time(expiry),
+        monotonic_deadline: u64::MAX,
+    }
+}
+
+#[test]
+fn ad_5_queued_passkey_grant_expires_despite_wall_clock_rollback() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = Arc::new(open(&rt, dir.path(), &clock).await);
+        claim(&*db).await;
+        let owner = user_id(1);
+        let id = PasskeyId::from_bytes(vec![42]);
+        db.register_passkey(
+            mutation(3),
+            owner,
+            1,
+            passkey_registration(id.clone(), 1, 1, 110),
+        )
+        .await
+        .unwrap();
+        let before = db.get_passkey(owner, &id).await.unwrap().unwrap();
+        let assertion = |monotonic_deadline| SignInAttempt::Prepared {
+            proof: PasskeyProof {
+                user: owner,
+                auth_version: before.auth_version,
+                key: id.clone(),
+                key_version: before.version,
+                challenge_id: [4; 32],
+                expires_at: time(110),
+                monotonic_deadline,
+                updated_state: PasskeyState::from_bytes(vec![2]),
+            },
+            session: session(4),
+        };
+        let (entered, writer_is_busy) = oneshot::channel();
+        let (resume, release) = mpsc::channel();
+        let blocked = db.clone();
+        let writer = rt.spawn(async move {
+            blocked
+                .meta
+                .write(move |_| {
+                    entered.send(()).unwrap();
+                    release.recv().map_err(storage)
+                })
+                .await
+        });
+        writer_is_busy.await.unwrap();
+
+        clock.set(101);
+        clock.monotonic.store(9, Ordering::SeqCst);
+        let mut pending = pin!(db.use_passkey(request(4), assertion(10)));
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        clock.set(100);
+        clock.monotonic.store(10, Ordering::SeqCst);
+        resume.send(()).unwrap();
+        writer.join().await.unwrap().unwrap();
+
+        assert_eq!(pending.await.unwrap().value, SignInOutcome::Rejected);
+        assert!(
+            db.lookup_web_session(session(4).id, &session(4).hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let unchanged = db.get_passkey(owner, &id).await.unwrap().unwrap();
+        assert_eq!(unchanged.state.as_bytes(), [1]);
+        assert_eq!(unchanged.version, before.version);
+        assert_eq!(
+            db.list_passkeys(owner, page(None, 10)).await.unwrap().items[0].last_used_at,
+            None
+        );
+        // A denial does not spend the prepared challenge.
+        assert!(matches!(
+            db.use_passkey(request(5), assertion(11))
+                .await
+                .unwrap()
+                .value,
+            SignInOutcome::Granted(_)
+        ));
+    });
+}
+
 #[test]
 fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() {
     let (executor, rt, dir, clock) = fixture();
@@ -1117,9 +1215,7 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
             mutation(4),
             user_id(1),
             1,
-            key.clone(),
-            PasskeyState::from_bytes(vec![1]),
-            time(110),
+            passkey_registration(key.clone(), 1, 1, 110),
         )
         .await
         .unwrap();
@@ -1128,9 +1224,38 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
                 mutation(5),
                 user_id(2),
                 1,
-                key.clone(),
-                PasskeyState::from_bytes(vec![2]),
-                time(110)
+                passkey_registration(key.clone(), 2, 1, 110),
+            )
+            .await,
+            Err(DbError::AuthenticationRejected)
+        ));
+        let mut other_proof = proof(1, 200);
+        other_proof.user = user_id(2);
+        other_proof.attempt = attempt("other", "192.0.2.1");
+        let source = other_proof.attempt.source();
+        assert_eq!(
+            db.begin_password_sign_in(request(5), other_proof, pending_hash(2))
+                .await
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+        assert!(matches!(
+            db.complete_password_sign_in(
+                request(5),
+                completion(2, source, PasswordFactor::PasswordOnly, 2),
+            )
+            .await
+            .unwrap()
+            .value,
+            SignInOutcome::Granted(_)
+        ));
+        assert!(matches!(
+            db.register_passkey(
+                mutation(5),
+                user_id(2),
+                1,
+                passkey_registration(key.clone(), 2, 2, 110),
             )
             .await,
             Err(DbError::Conflict)
@@ -1144,9 +1269,7 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
             mutation(7),
             user_id(1),
             2,
-            PasskeyId::from_bytes(vec![0]),
-            PasskeyState::from_bytes(vec![3]),
-            time(110),
+            passkey_registration(PasskeyId::from_bytes(vec![0]), 3, 1, 110),
         )
         .await
         .unwrap();
@@ -1158,7 +1281,7 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
             .unwrap();
         assert_eq!(next.items[0].id.as_bytes(), [0]);
         assert!(next.next.is_none());
-        let first = &first_page.items[0];
+        let first = &db.get_passkey(user_id(1), &key).await.unwrap().unwrap();
         let use_key = |stored: &Passkey, n, challenge| SignInAttempt::Prepared {
             proof: PasskeyProof {
                 user: user_id(1),
@@ -1167,6 +1290,7 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
                 key_version: stored.version,
                 challenge_id: [challenge; 32],
                 expires_at: time(110),
+                monotonic_deadline: u64::MAX,
                 updated_state: PasskeyState::from_bytes(vec![4]),
             },
             session: session(n),
@@ -1202,9 +1326,7 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
             mutation(11),
             user_id(1),
             4,
-            key.clone(),
-            PasskeyState::from_bytes(vec![5]),
-            time(110),
+            passkey_registration(key.clone(), 5, 1, 110),
         )
         .await
         .unwrap();

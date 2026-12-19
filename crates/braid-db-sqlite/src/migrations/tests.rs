@@ -8,6 +8,7 @@ mod durability;
 mod fixtures;
 
 static SCHEMA_ONE: &[Migration] = &[REGISTRY[0]];
+static SCHEMA_TWO: &[Migration] = &[REGISTRY[0], REGISTRY[1]];
 
 // These test-only steps exercise ordered upgrades across files.
 static TEST_REGISTRY: &[Migration] = &[
@@ -290,6 +291,8 @@ fn up_1_bootstrap_recovers_before_and_after_initial_commit() {
             run_child(dir.path(), "crash-bootstrap", boundary, 91);
             run_child(dir.path(), "old", 0, 0);
             assert_eq!(plan(&rt, dir.path()).await.unwrap()[0].version, 2);
+            start(&rt, dir.path(), REGISTRY).await.unwrap();
+            assert!(plan(&rt, dir.path()).await.unwrap().is_empty());
         }
     });
 }
@@ -453,21 +456,30 @@ fn migration_child() {
                 let conn = Connection::open(path.join("db/meta.db")).unwrap();
                 conn.execute_batch(
                     "PRAGMA journal_mode = WAL;
-                     PRAGMA wal_autocheckpoint = 0;
-                     INSERT INTO schema_migrations VALUES (3, 0);",
+                     PRAGMA wal_autocheckpoint = 0;",
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO schema_migrations VALUES (?1, 0)",
+                    [head(REGISTRY) + 1],
                 )
                 .unwrap();
                 std::process::exit(91);
             }
-            "crash" | "crash-session-metadata" => {
+            "crash" | "crash-session-metadata" | "crash-passkey-metadata" => {
                 let boundary: usize = std::env::var("BRAID_MIGRATION_BOUNDARY")
                     .unwrap()
                     .parse()
                     .unwrap();
-                let (target, registry) = if action == "crash" {
-                    (CRASH_BOUNDARIES[boundary], TEST_REGISTRY)
-                } else {
-                    ([Stage::Applied(2), Stage::Committed(2)][boundary], REGISTRY)
+                let (target, registry) = match action.as_str() {
+                    "crash" => (CRASH_BOUNDARIES[boundary], TEST_REGISTRY),
+                    "crash-session-metadata" => {
+                        ([Stage::Applied(2), Stage::Committed(2)][boundary], REGISTRY)
+                    }
+                    "crash-passkey-metadata" => {
+                        ([Stage::Applied(3), Stage::Committed(3)][boundary], REGISTRY)
+                    }
+                    _ => unreachable!(),
                 };
                 let result = prepare(&rt, path, rt.now(), registry, move |stage| {
                     if matches!(target, Stage::Restored(_)) && stage == Stage::Verified {

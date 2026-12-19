@@ -380,7 +380,7 @@ fn restart_child() {
         let db = SqliteDb::open(&executor.handle(), &directory)
             .await
             .unwrap();
-        assert_eq!(db.schema_version().await.unwrap(), 2);
+        assert_eq!(db.schema_version().await.unwrap(), 3);
         assert_eq!(first_write(&db).await.seq.get(), expected);
     });
 }

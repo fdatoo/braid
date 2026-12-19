@@ -178,8 +178,12 @@ pub enum AuditAction {
     RecoveryCodeRevoked(UserId, RecoveryCodeId),
     /// An account registered a passkey.
     PasskeyRegistered(UserId),
+    /// An account renamed a passkey.
+    PasskeyRenamed(UserId),
     /// An account removed a passkey.
     PasskeyRemoved(UserId),
+    /// An authentic passkey assertion presented a non-increasing counter.
+    PasskeyCounterRegression,
     /// A web sign-in granted a session.
     SignedIn(UserId, WebSessionId),
     /// A session grant was denied, with no account existence implied.

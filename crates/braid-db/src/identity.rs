@@ -478,6 +478,24 @@ impl PasskeyId {
     }
 }
 
+/// A trimmed, nonempty passkey label with at most 128 UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyName(String);
+
+impl PasskeyName {
+    /// Rejects empty labels, oversized labels and control characters.
+    pub fn new(input: &str) -> Option<Self> {
+        let name = input.trim();
+        (!name.is_empty() && name.len() <= 128 && !input.chars().any(char::is_control))
+            .then(|| Self(name.to_owned()))
+    }
+
+    /// Label chosen by the account owner.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Verified WebAuthn credential data, including authenticator state.
 ///
 /// The WebAuthn service owns its encoding. The adapter treats it as a blob.
@@ -507,6 +525,37 @@ pub struct Passkey {
     pub state: PasskeyState,
 }
 
+/// Owner-visible passkey metadata, without verifier material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyMetadata {
+    /// Authenticator credential identifier.
+    pub id: PasskeyId,
+    /// Label chosen by the account owner.
+    pub name: PasskeyName,
+    /// Time the credential was registered.
+    pub created_at: Timestamp,
+    /// Most recent committed use, or `None` until the first grant. A backward
+    /// wall-clock step does not make this earlier than creation or a prior use.
+    pub last_used_at: Option<Timestamp>,
+}
+
+/// Registration verified outside the writer and bound to an enrollment session.
+pub struct PasskeyRegistration {
+    /// Authenticator credential identifier.
+    pub id: PasskeyId,
+    /// Label chosen by the account owner.
+    pub name: PasskeyName,
+    /// Verified credential material.
+    pub state: PasskeyState,
+    /// Live authenticated web session that opened the ceremony.
+    pub session: WebSessionId,
+    /// Exclusive challenge deadline in wall time.
+    pub expires_at: Timestamp,
+    /// Exclusive challenge deadline in microseconds from the writer's
+    /// process-local monotonic clock origin.
+    pub monotonic_deadline: u64,
+}
+
 /// An assertion verified by the sign-in service against a server challenge.
 ///
 /// The service binds the challenge identifier and deadline to the issued
@@ -525,6 +574,8 @@ pub struct PasskeyProof {
     pub challenge_id: [u8; 32],
     /// Exclusive challenge deadline.
     pub expires_at: Timestamp,
+    /// Exclusive deadline from the writer's process-local monotonic origin.
+    pub monotonic_deadline: u64,
     /// Credential state after verification, including any counter update.
     pub updated_state: PasskeyState,
 }

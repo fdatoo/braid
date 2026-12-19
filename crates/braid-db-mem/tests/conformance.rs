@@ -65,6 +65,7 @@ fn ad_5_simulated_m0_interleavings() {
             conformance::ad_5_concurrent_totp_step(&rt, open).await;
             conformance::ad_5_concurrent_recovery_code(&rt, open).await;
             conformance::ad_5_concurrent_invite(&rt, open).await;
+            conformance::ad_5_competing_passkey_challenge(&rt, open).await;
             conformance::ad_5_revoke_races_with_redemption(&rt, open).await;
             conformance::ad_5_pending_completion_races(&rt, open).await;
         });

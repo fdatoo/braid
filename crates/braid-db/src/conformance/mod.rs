@@ -27,7 +27,8 @@ pub use pending_password::{
     pending_password_sign_in, record_password_denial,
 };
 pub use redemption::{
-    ad_5_concurrent_invite, ad_5_concurrent_recovery_code, ad_5_concurrent_totp_step,
+    ad_5_competing_passkey_challenge, ad_5_concurrent_invite, ad_5_concurrent_recovery_code,
+    ad_5_concurrent_totp_step,
 };
 pub use sequential::{pbt_m0_operations, pbt_m0_operations_with_checkpoint};
 pub use web_sessions::{wa_5_web_session_lifecycle, web_session_lifecycle_with_checkpoint};

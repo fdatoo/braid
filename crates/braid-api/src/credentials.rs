@@ -50,6 +50,12 @@ credential_kinds! {
     PendingPassword => "brd_pending_",
     /// Device trust for a subsequent sign-in. Not a session.
     TrustedDevice => "brd_device_",
+    /// WebAuthn registration challenge, scoped to the registering account.
+    PasskeyRegistration => "brd_pkreg_",
+    /// WebAuthn assertion challenge, issued before the user is known.
+    PasskeyAuthentication => "brd_pkauth_",
+    /// Browser binding for a pending WebAuthn sign-in. Never a session.
+    PasskeyBrowser => "brd_pkbrowser_",
 }
 
 /// Subject fixed by the authoritative row at issuance, never asserted by the
@@ -70,8 +76,14 @@ impl CredentialKind {
             Self::SetupToken => matches!(subject, CredentialSubject::Instance),
             Self::Invite => matches!(subject, CredentialSubject::Invite(_)) && expires_at.is_some(),
             Self::RecoveryCode => matches!(subject, CredentialSubject::Account(_)),
-            Self::WebSession | Self::PendingPassword | Self::TrustedDevice => {
+            Self::WebSession
+            | Self::PendingPassword
+            | Self::TrustedDevice
+            | Self::PasskeyRegistration => {
                 matches!(subject, CredentialSubject::Account(_)) && expires_at.is_some()
+            }
+            Self::PasskeyAuthentication | Self::PasskeyBrowser => {
+                matches!(subject, CredentialSubject::Instance) && expires_at.is_some()
             }
         }
     }

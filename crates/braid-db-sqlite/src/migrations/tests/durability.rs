@@ -328,7 +328,7 @@ async fn replay_bootstrap(rt: &TokioRuntime, image: &Image, cut: &str) {
         let conn = Connection::open(dir.path().join("db/meta.db")).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), head(registry), "{cut}");
         assert!(!crate::accounts::is_claimed(&conn).unwrap(), "{cut}");
-        if head(registry) == 2 {
+        if std::ptr::eq(registry, BOOTSTRAP_REGISTRY) {
             let stream = Connection::open(dir.path().join("db/stream.db")).unwrap();
             stream
                 .execute("INSERT INTO bootstrapped VALUES (1)", [])

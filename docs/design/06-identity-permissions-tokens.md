@@ -58,6 +58,27 @@ Web sessions last 30 days, are bound to a cookie with `HttpOnly`, `Secure` and `
 
 New sessions record a display-only device description and the address verified by the sign-in edge. Existing sessions without this metadata show it as unknown. Successful use updates the recorded activity at most once every five minutes without extending expiry. Revoking other sessions checks the current session in the writer and leaves it in place.
 
+Passkeys are discoverable and require user verification at registration and
+sign-in. Braid requests and accepts only none attestation. The RP ID is the
+configured public URL's domain and the origin matches its scheme, host and
+effective port exactly. Registration is bound to the current web session.
+Sign-in starts before account lookup and binds the ceremony to the browser
+with a separate, same-site `HttpOnly` cookie. Both challenges expire after
+two minutes. The writer rechecks the account and challenge deadlines,
+consumes an assertion and records its credential update in the same
+transaction that grants the session (AD-5). A disabled account never gains
+a session (AD-6). A non-increasing counter is denied and audited unless both
+counts are zero, which represents credentials without a counter.
+
+[Passki](https://docs.rs/passki/0.5.1/passki/struct.Passki.html) verifies
+the WebAuthn responses. Braid builds its options and supplies the library's
+serializable server state from the shared credential minter. The verifier
+does not call the library's random challenge generators or enable
+certificate trust checks, which read the wall clock. Schema 3 preserves
+the original opaque rows separately and copies only identifiers and version
+fences into the new credential table. The old schemas had no WebAuthn
+issuer or defined verifier encoding, so no legacy passkeys are activated.
+
 ## Credentials
 
 | Credential | Format and lifetime | Scope |

@@ -19,14 +19,17 @@ use std::{
 
 fn subject(kind: CredentialKind, seed: [u8; 32]) -> CredentialSubject {
     match kind {
-        CredentialKind::SetupToken => CredentialSubject::Instance,
+        CredentialKind::SetupToken
+        | CredentialKind::PasskeyAuthentication
+        | CredentialKind::PasskeyBrowser => CredentialSubject::Instance,
         CredentialKind::Invite => {
             CredentialSubject::Invite(InviteSelector(seed[..16].try_into().unwrap()))
         }
         CredentialKind::WebSession
         | CredentialKind::RecoveryCode
         | CredentialKind::PendingPassword
-        | CredentialKind::TrustedDevice => CredentialSubject::Account(
+        | CredentialKind::TrustedDevice
+        | CredentialKind::PasskeyRegistration => CredentialSubject::Account(
             UserId::from_timestamp(time(0), seed[..10].try_into().unwrap()).unwrap(),
         ),
     }

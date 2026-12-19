@@ -2,6 +2,109 @@ use super::*;
 
 const CONTENDERS: [u64; 4] = [10, 11, 12, 13];
 
+/// AD-5: the same challenge cannot grant twice even with assertions from
+/// different keys, where comparing the key version alone cannot detect replay.
+pub async fn ad_5_competing_passkey_challenge<D: Db + 'static>(
+    rt: &impl Runtime,
+    open: impl AsyncFn(TestClock) -> D,
+) {
+    let db = Arc::new(open(TestClock::new(rt)).await);
+    claim(db.as_ref()).await;
+    let owner = user_id(1);
+    let make_key = |n| PasskeyId::from_bytes(vec![n]);
+    let registration = |n, expires_at, monotonic_deadline| PasskeyRegistration {
+        id: make_key(n),
+        name: PasskeyName::new("Hardware key").unwrap(),
+        state: PasskeyState::from_bytes(vec![0]),
+        session: session_id(1),
+        expires_at,
+        monotonic_deadline,
+    };
+    for (wall, monotonic) in [(time(NOW), u64::MAX), (time(NOW + 30), 0)] {
+        assert!(matches!(
+            db.register_passkey(
+                admin_mutation(3),
+                owner,
+                1,
+                registration(1, wall, monotonic)
+            )
+            .await,
+            Err(DbError::AuthenticationRejected)
+        ));
+    }
+    for n in [1, 2] {
+        db.register_passkey(
+            admin_mutation(2 + u64::from(n)),
+            owner,
+            u64::from(n),
+            registration(n, time(NOW + 30), u64::MAX),
+        )
+        .await
+        .unwrap();
+    }
+    let mut tasks = Vec::new();
+    for n in [1, 2] {
+        let key = make_key(n);
+        let before = db.get_passkey(owner, &key).await.unwrap().unwrap();
+        let attempt = move |monotonic_deadline, id| SignInAttempt::Prepared {
+            proof: PasskeyProof {
+                user: owner,
+                auth_version: before.auth_version,
+                key: key.clone(),
+                key_version: before.version,
+                challenge_id: [9; 32],
+                expires_at: time(NOW + 30),
+                monotonic_deadline,
+                updated_state: PasskeyState::from_bytes(vec![n]),
+            },
+            session: session(id),
+        };
+        assert_eq!(
+            db.use_passkey(request(5), attempt(0, 5))
+                .await
+                .unwrap()
+                .value,
+            SignInOutcome::Rejected,
+        );
+        let db = db.clone();
+        tasks.push(async move {
+            let id = u64::from(n) + 10;
+            let result = db
+                .use_passkey(request(id), attempt(u64::MAX, id))
+                .await
+                .unwrap();
+            (n, id, result)
+        });
+    }
+    let mut grants = 0;
+    for (n, id, commit) in start_together(rt, tasks).await {
+        let live = db
+            .lookup_web_session(session_id(id), &session_hash(id))
+            .await
+            .unwrap();
+        let key = db.get_passkey(owner, &make_key(n)).await.unwrap().unwrap();
+        let page = db.list_passkeys(owner, page(None, 10)).await.unwrap();
+        let metadata = page.items.iter().find(|item| item.id == key.id).unwrap();
+        assert_eq!(metadata.created_at, time(NOW));
+        match commit.value {
+            SignInOutcome::Granted(session) => {
+                grants += 1;
+                assert_eq!(session.id, session_id(id));
+                assert_eq!(live.unwrap().id, owner);
+                assert_eq!(key.state.as_bytes(), [n]);
+                assert_eq!(metadata.last_used_at, Some(time(NOW)));
+            }
+            SignInOutcome::Rejected => {
+                assert!(live.is_none());
+                assert_eq!(key.state.as_bytes(), [0]);
+                assert_eq!(metadata.last_used_at, None);
+            }
+            other => panic!("unexpected sign-in: {other:?}"),
+        }
+    }
+    assert_eq!(grants, 1);
+}
+
 /// AD-5: only one concurrent grant may spend the same TOTP step. Stale or
 /// expired proofs and a conflicting session ID must not spend it.
 pub async fn ad_5_concurrent_totp_step<D: Db + 'static>(

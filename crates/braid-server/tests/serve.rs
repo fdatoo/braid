@@ -57,7 +57,7 @@ fn up_3_serve_migrates_before_listening_and_excludes_upgrade() {
                 0
             ))
             .unwrap(),
-            2
+            3
         );
         drop(db);
 

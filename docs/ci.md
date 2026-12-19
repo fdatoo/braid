@@ -31,12 +31,13 @@ prints the seed and writes the replay command to the CI job summary. Run
 with the same `BRAID_SEED`, including a run with extra entropy draws.
 For each seed it also checks live credential revocation (WA-5) and concurrent
 in-memory database operations on the seeded scheduler, including races to
-redeem TOTP steps, recovery codes and invites (AD-5). The outbox subscriber
+redeem TOTP steps, recovery codes, invites and passkey challenges (AD-5).
+The passkey workload signs deterministic WebAuthn assertions and verifies
+passwordless grants, browser binding and counter denial. The outbox subscriber
 test restarts after commit and again after sending an effect without a
-checkpoint. The HTTP workload
-checks request caps and deadlines, rate-limit refill and admission before
-resource or password work (AD-4, OP-1). These checks do not exercise the
-full sign-in flow. To replay only the simulator workload,
+checkpoint. The HTTP workload checks request caps and deadlines, rate-limit
+refill and admission before resource or password work (AD-4, OP-1). These
+checks do not exercise the full sign-in flow. To replay only the simulator workload,
 run `cargo xtask sim --seed <seed>`.
 
 Each seed also runs SQLite conformance through the fault-injecting VFS.
@@ -46,7 +47,9 @@ These tests exercise the real SQLite writer outside the simulator. The DST
 job has a 20-minute limit including compilation and all six seed runs.
 
 `just pbt` also tests every ordered pair of credential purposes (WA-6).
-Only a bearer minted for the receiving operation's purpose can verify.
+Only a bearer minted for the receiving operation's purpose can verify. The
+passkey property checks that a disabled account cannot get a session, even
+with a valid signature and current credential versions (AD-6).
 
 ## Generated API files
 

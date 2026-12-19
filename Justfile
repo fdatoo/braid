@@ -37,6 +37,7 @@ dst-seed:
     cargo test --locked -p rt-sim --test simulation
     cargo test --locked -p braid-api --lib wa_5_
     cargo test --locked -p braid-api --lib identity::workload::dst_
+    cargo test --locked -p braid-api --lib identity::passkey::tests::dst_
     cargo test --locked -p braid-api --test http_transport simulated_http
     cargo test --locked -p braid-api --lib op_1_admission_
     cargo test --locked -p braid-api --lib dst_session_wire_
@@ -54,6 +55,7 @@ pbt:
     cargo test --locked -p braid-api --lib wa_6_
     cargo test --locked -p braid-api --lib ad_10_
     cargo test --locked -p braid-api --lib identity::tests::
+    cargo test --locked -p braid-api --lib ad_6_disabled_account_never_gets_a_passkey_session
     cargo test --locked -p braid-api --lib identity::limits::
     cargo test --locked -p braid-api --lib token_bucket_matches_credit_model
     cargo test --locked -p braid-api --lib ad_6_disabled_accounts_neither_reuse_nor_gain_cookies

@@ -108,6 +108,16 @@ fn ad_5_concurrent_recovery_code() {
 }
 
 #[test]
+fn ad_5_competing_passkey_challenge() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::ad_5_competing_passkey_challenge(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
 fn ad_5_concurrent_invite() {
     let executor = Executor::new().unwrap();
     let fixture = Fixture::new(&executor);

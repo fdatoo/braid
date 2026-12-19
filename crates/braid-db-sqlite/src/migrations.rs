@@ -66,6 +66,14 @@ pub(crate) static REGISTRY: &[Migration] = &[
                 .map_err(storage)
         },
     },
+    Migration {
+        version: 3,
+        name: "add passkey metadata",
+        apply: |tx| {
+            tx.execute_batch(include_str!("migrations/003_passkey_metadata.sql"))
+                .map_err(storage)
+        },
+    },
 ];
 
 /// Lists the migrations startup would apply, without creating or changing files.
