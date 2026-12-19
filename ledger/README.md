@@ -1,3 +1,90 @@
 # Ledger data
 
-This directory will map rows from the [scar ledger](../docs/ledger.md) to test IDs.
+This directory maps rows from the [scar ledger](../docs/ledger.md) to
+tagged tests. It is the Python equivalent of `cargo xtask ledger`: the
+Rust xtask does not exist yet, so `check.py` is the gate CI runs.
+
+## Files
+
+- `rows.toml` is generated. Do not edit it by hand. Regenerate it with
+  `python3 ledger/generate.py` after changing `docs/ledger.md` or
+  `docs/design/18-sequencing.md`.
+- `generate.py` parses the 118 rows, slices and titles from
+  `docs/ledger.md` and expands the milestone ranges in section 18 of
+  `docs/design/18-sequencing.md` into owning milestones. The first
+  milestone that mentions a row owns it; later mentions become
+  `rechecked_in`. WA-8 is the only waiver, recorded with decision D27
+  (SAML is out of scope for 1.0). Section 18 assigns WA-8 no milestone,
+  so it is recorded as M9, where the waiver applies.
+- `check.py` scans the workspace and reports every row as `tests`,
+  `waiver` or `missing`, with the first piece of evidence.
+- `test_check.py` covers the scanner, the gates and stale-map detection.
+
+## Current milestone
+
+The current milestone is defined in exactly one place:
+`[meta] current_milestone` in `rows.toml`. `check.py` reads it from
+there and never hardcodes it. To advance the milestone, regenerate with
+`python3 ledger/generate.py --current-milestone M1` (or edit the one
+`[meta]` line and regenerate the rest).
+
+## Running the check
+
+```sh
+python3 -B -m unittest discover -s ledger
+python3 -B ledger/check.py --report
+python3 -B ledger/check.py
+```
+
+Default mode fails when a row owned by the current or an earlier
+milestone is missing. `--report` is nonblocking for missing rows only,
+until BRA-59; a stale `rows.toml` still fails in both modes. Stale
+means the IDs, owning milestones or `rechecked_in` values in
+`rows.toml` no longer match `docs/ledger.md` and section 18.
+
+`--root PATH` checks a different checkout without modifying it, for
+example `python3 -B ledger/check.py --root /path/to/main --report`.
+`--rows PATH` overrides the `rows.toml` location.
+
+## How a test is recognized
+
+Only `crates/`, `web/`, `spec/`, `scripts/` and `tests/` under the root
+are scanned. Hidden directories and build output (`target/`,
+`node_modules/`, `dist/`, and similar) are skipped, so other worktrees
+are never scanned. Filenames alone never count as tests.
+
+- Rust: a test function named `wa_5_...`, that is, the lowercase prefix,
+  an underscore, the number, and an underscore or opening parenthesis.
+- TypeScript, including Playwright: a `test`, `it` or `describe` title
+  that starts with `[WA-11]`. This includes
+  `test.each([...])("[WA-11] rejects %s (%s)", ...)`.
+- TLA+: a dedicated comment line in `spec/`, for example
+  `(* [MQ-1] main only fast-forwards *)`.
+- LOAD: a dedicated comment line containing `LOAD` and the ID, for
+  example `// LOAD: [SC-3] empty-push p99 budget`.
+
+## AD-9 and build checks
+
+AD-9 is closed by a build check, not by a test file. The scanner
+recognizes it when `scripts/check-lints.py` references both `AD-9` and
+the fixture it loads, `tests/lint-fixtures/src/ad_9_tls.rs`, and that
+fixture exists. A dedicated `[AD-9]` comment line in `scripts/` also
+counts. The fixture file alone does not count, and
+`tests/lint-fixtures/` is excluded from the Rust scan because fixtures
+are inputs to lints, not tests. To record a genuinely executed AD-9
+check that the scanner does not recognize, add a tagged Rust test
+(`fn ad_9_...`) or a `[AD-9]` comment line in the script that runs the
+check, and keep the script loading the fixture.
+
+Rows whose Test column mentions a CI check (for example UP-3, the
+upgrade matrix, and RS-7, the SSH audit) carry a `CI` kind and a note
+in `rows.toml`. The scanner reports them missing until a tagged test
+or build-check evidence appears, which is the intended signal.
+
+## Agent-specific and rechecked rows
+
+M3 owns CI-1 to CI-17 except agent-specific parts; the agent-specific
+parts (agent trust tiers) are rechecked in M6, and every CI row carries
+that note. MQ rows are re-checked with stack units in M7, RS-3 is
+rechecked in M7 for stacked state, SC-5 is rechecked in M9, and WA-5
+is also listed in M6. These appear as `rechecked_in` in `rows.toml`.
