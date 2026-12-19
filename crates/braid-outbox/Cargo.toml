@@ -1,0 +1,13 @@
+[package]
+name = "braid-outbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+braid-db = { path = "../braid-db" }
+braid-rt.workspace = true
+
+[lints]
+workspace = true

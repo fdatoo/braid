@@ -11,6 +11,7 @@ braid-authz = { path = "../braid-authz" }
 braid-blob = { path = "../braid-blob" }
 braid-db = { path = "../braid-db" }
 braid-db-mem = { path = "../braid-db-mem" }
+braid-outbox = { path = "../braid-outbox" }
 braid-rt.workspace = true
 braid-types.workspace = true
 futures-util.workspace = true

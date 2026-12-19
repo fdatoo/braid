@@ -226,6 +226,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "braid-outbox"
+version = "0.1.0"
+dependencies = [
+ "braid-db",
+ "braid-rt",
+]
+
+[[package]]
 name = "braid-pipeline"
 version = "0.1.0"
 
@@ -325,6 +333,7 @@ dependencies = [
  "braid-blob",
  "braid-db",
  "braid-db-mem",
+ "braid-outbox",
  "braid-rt",
  "braid-types",
  "futures-util",
