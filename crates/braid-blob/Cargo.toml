@@ -5,5 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+braid-rt.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+rt-tokio = { path = "../braid-rt/rt-tokio" }
+tempfile.workspace = true
+
 [lints]
 workspace = true
