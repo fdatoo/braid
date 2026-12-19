@@ -23,8 +23,9 @@ type ListboxProps = {
 } & (({ multiple: true } & Selection<string[]>) | ({ multiple?: false } & Selection<string | null>));
 
 export function Listbox(props: ListboxProps) {
-  const commands = useContext(CommandsContext);
-  const hint = useShortcutHint(selectListItem.shortcut[0].split(" ")[0]);
+  const commands = useContext(CommandsContext) ?? createCommands();
+  const selectionKey = () => commands.shortcutFor(selectListItem)?.[0];
+  const hint = useShortcutHint(() => selectionKey()?.split(" ")[0] ?? "");
   let list: HTMLDivElement | undefined;
   let lastHighlighted: string | null = null;
   let binding: ReturnType<ReturnType<typeof createCommands>["registerList"]> | undefined;
@@ -42,7 +43,7 @@ export function Listbox(props: ListboxProps) {
   const select = () => highlighted()?.click();
   createEffect(() => props.multiple, (multiple) => {
     if (!multiple) return;
-    const registration = (commands ?? createCommands()).registerList({ select, available: () => !!highlighted() });
+    const registration = commands.registerList({ select, available: () => !!highlighted() });
     binding = registration;
     if (list && list.ownerDocument.activeElement === list) registration.focus();
     return () => {
@@ -54,8 +55,9 @@ export function Listbox(props: ListboxProps) {
   const onKeyDown: JSX.EventHandler<HTMLDivElement, KeyboardEvent> = (event) => {
     // Claim the registered shortcut before the SDK listbox's typeahead sees it.
     // The document-level shortcut listener runs too late for this one key.
-    if (event.target !== list || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        !matchesShortcut(event, selectListItem.shortcut[0])) return;
+    const key = selectionKey();
+    if (!key || event.target !== list || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        !matchesShortcut(event, key)) return;
     event.preventDefault();
     if (!event.repeat) binding?.run();
   };
@@ -65,7 +67,7 @@ export function Listbox(props: ListboxProps) {
       {...omit(props, "label")}
       ref={(node) => { list = node; }}
       aria-label={props.label}
-      aria-keyshortcuts={props.multiple ? hint.ariaKeyshortcuts() : undefined}
+      aria-keyshortcuts={props.multiple && selectionKey() ? hint.ariaKeyshortcuts() : undefined}
       onFocus={(event) => { if (event.target === list) binding?.focus(); }}
       onFocusOut={(event) => {
         // ui-sdk clears the virtual highlight on blur, including when the

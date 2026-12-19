@@ -7,6 +7,7 @@ import { Kbd } from "../../src/components/kbd";
 import { Button } from "../../src/components/ui/button";
 import { Listbox, ListboxItem } from "../../src/components/ui/listbox";
 import { CommandsProvider, useCommands, useCommandScope } from "../../src/features/commands";
+import { AppPreferences } from "../../src/features/shell/preferences";
 
 function Subject() {
   const commands = useCommands();
@@ -37,4 +38,7 @@ function Subject() {
   );
 }
 
-render(() => <CommandsProvider><Subject /></CommandsProvider>, document.getElementById("root")!);
+render(
+  () => <AppPreferences><CommandsProvider><Subject /></CommandsProvider></AppPreferences>,
+  document.getElementById("root")!,
+);

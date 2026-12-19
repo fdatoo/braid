@@ -1,15 +1,9 @@
-import { createColorScheme, createLocalStorage, createPreference } from "@ui-sdk/core";
+import { createColorScheme, createLocalStorage } from "@ui-sdk/core";
 import { Preferences, usePreference } from "@ui-sdk/solid/preferences";
 import type { ParentProps } from "solid-js";
+import { singleKeyShortcuts } from "../commands/preferences";
 
 export const theme = createColorScheme({ storage: createLocalStorage("braid.theme") });
-
-export const singleKeyShortcuts = createPreference({
-  values: ["on", "off"],
-  defaultValue: "on",
-  attribute: "data-single-key-shortcuts",
-  storage: createLocalStorage("braid.single-key-shortcuts"),
-});
 
 const preferences = [theme, singleKeyShortcuts];
 
