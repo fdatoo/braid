@@ -112,6 +112,7 @@ test("the question-mark shortcut can be turned off on this device", async ({ pag
 
   await page.keyboard.press("ControlOrMeta+k");
   const palette = page.getByRole("dialog", { name: "Command menu" });
+  await palette.getByRole("combobox", { name: "Search commands" }).fill("keyboard shortcuts");
   const help = palette.getByRole("option", { name: "Keyboard shortcuts" });
   await expect(help).toBeVisible();
   await expect(help.locator("kbd")).toHaveCount(0);
@@ -186,6 +187,61 @@ test("Inbox navigation stays in the shell and supports browser history", async (
   await expect(page).toHaveURL("/braid/queue?batch=14");
   await expect(title).toHaveText("Merge queue");
 });
+
+for (const singleKeys of [true, false]) {
+  test(`Inbox navigation from the command palette with single keys ${singleKeys ? "on" : "off"}`, async ({ page }) => {
+    const from = "/braid/queue?batch=14";
+    await page.goto(from);
+    const title = page.getByRole("heading", { level: 1 });
+    await expect(title).toHaveText("Merge queue");
+    const inbox = page.getByRole("link", { name: "Inbox", exact: true });
+
+    if (!singleKeys) {
+      await page.getByRole("button", { name: "Keyboard shortcuts" }).click();
+      const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+      const toggle = dialog.getByRole("checkbox", { name: "Single-key shortcuts" });
+      await expect(dialog.getByText("Go to Inbox")).toBeVisible();
+      await toggle.press("Space");
+      await expect(dialog.getByText("Go to Inbox")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await page.reload();
+      await expect(title).toHaveText("Merge queue");
+    }
+
+    await inbox.focus();
+    const prior = await inbox.elementHandle();
+    await page.keyboard.press("g");
+    await expect(page).toHaveURL(from);
+    await page.keyboard.press("i");
+    if (singleKeys) {
+      await expect(page).toHaveURL("/inbox");
+      await expect(title).toHaveText("Inbox");
+      await expect(inbox).toBeFocused();
+      await page.goBack();
+      await expect(title).toHaveText("Merge queue");
+    } else {
+      await expect(page).toHaveURL(from);
+      await expect(title).toHaveText("Merge queue");
+    }
+
+    await page.keyboard.press("ControlOrMeta+k");
+    const palette = page.getByRole("dialog", { name: "Command menu" });
+    const search = palette.getByRole("combobox", { name: "Search commands" });
+    await expect(search).toBeFocused();
+    await search.fill("inbox");
+    const command = palette.getByRole("option", { name: "Go to Inbox" });
+    if (singleKeys) await expect(command.locator("kbd")).toHaveText([/G/, /I/]);
+    else await expect(command.locator("kbd")).toHaveCount(0);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL("/inbox");
+    await expect(title).toHaveText("Inbox");
+    await expect(palette).toHaveCount(0);
+    await expect(inbox).toHaveAttribute("aria-current", "page");
+    expect(await prior!.evaluate((element) => element.isConnected)).toBe(true);
+  });
+}
 
 test.describe("Inbox and command dialogs accessibility", () => {
   test.use({ reducedMotion: "reduce" });

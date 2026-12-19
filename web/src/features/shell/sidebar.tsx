@@ -1,9 +1,19 @@
-import { useMatch } from "@solidjs/router";
+import { useMatch, useNavigate } from "@solidjs/router";
 import { Icon } from "../../components/icon";
+import { useCommandScope } from "../commands";
+
+const inboxPath = "/inbox";
 
 export function Sidebar() {
   const home = useMatch(() => "/");
-  const inbox = useMatch(() => "/inbox");
+  const inbox = useMatch(() => inboxPath);
+  const navigate = useNavigate();
+  useCommandScope("global", [{
+    id: "go-to-inbox",
+    label: "Go to Inbox",
+    shortcut: ["g", "i"],
+    run: () => navigate(inboxPath),
+  }]);
 
   return (
     <nav class="b-sidebar" aria-label="Workspace">
@@ -19,7 +29,7 @@ export function Sidebar() {
         </svg>
         <strong>braid</strong>
       </div>
-      <a class="b-nav" href="/inbox" aria-current={home() || inbox() ? "page" : undefined}>
+      <a class="b-nav" href={inboxPath} aria-current={home() || inbox() ? "page" : undefined}>
         <Icon name="inbox" />
         Inbox
       </a>
