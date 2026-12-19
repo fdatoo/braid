@@ -2,7 +2,7 @@ import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { renderInDom } from "../../test/render";
 import { Collapsible } from "./collapsible";
-import { Kbd } from "./kbd";
+import { Kbd } from "../kbd";
 import { Link } from "./link";
 import { Pagination } from "./pagination";
 import { Tabs } from "./tabs";

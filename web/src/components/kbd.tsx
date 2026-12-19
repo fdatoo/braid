@@ -1,5 +1,8 @@
-import type { JSX } from "@solidjs/web";
+import { useShortcutHint } from "@ui-sdk/solid/shortcuts";
 
-export function Kbd(props: { children: JSX.Element }) {
-  return <kbd>{props.children}</kbd>;
+type KbdProps = { label: string; keys?: never } | { keys: string; label?: never };
+
+export function Kbd(props: KbdProps) {
+  const hint = useShortcutHint(() => props.keys ?? "");
+  return <kbd>{props.label ?? hint.text()}</kbd>;
 }

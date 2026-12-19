@@ -44,9 +44,9 @@ test("Avatar keeps a stable name and shows initials when a photo fails", () => {
   expect(agent.textContent).toBe("CC");
 });
 
-test("Kbd uses the native keyboard-input element", () => {
-  const view = renderInDom(() => <Kbd>Tab</Kbd>);
-  expect(view.querySelector("kbd")?.textContent).toBe("Tab");
+test("Kbd renders a literal label without formatting it as a shortcut", () => {
+  const view = renderInDom(() => <Kbd label="mod+k" />);
+  expect(view.querySelector("kbd")?.textContent).toBe("mod+k");
 });
 
 test("StatusIcon uses different shapes for different states", () => {
@@ -93,15 +93,93 @@ test("Listbox moves the highlight between groups without changing selection", as
   expect(second.querySelector(".b-meta")?.textContent).toBe("12m");
   list.focus();
   flush();
-  list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-  flush();
+  keydown(list, "ArrowDown");
   expect(first.hasAttribute("data-selected")).toBe(true);
   expect(second.hasAttribute("data-highlighted")).toBe(true);
   expect(second.hasAttribute("data-selected")).toBe(false);
-  list.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
-  flush();
+  keydown(list, " ");
   expect(second.getAttribute("aria-selected")).toBe("true");
 });
+
+test("X toggles the highlighted multiselect row without replacing native keys or typeahead", () => {
+  const [disabled, setDisabled] = createSignal(false);
+  const view = renderInDom(() => (
+    <Listbox label="Issues" multiple defaultValue={["alpha"]}>
+      <ListRow value="alpha" title="Alpha" />
+      <ListRow value="beta" title="Beta" disabled={disabled()} />
+      <ListRow value="xray" title="X-ray" />
+    </Listbox>
+  ));
+  const list = view.querySelector<HTMLElement>('[role="listbox"]')!;
+  const [alpha, beta, xray] = list.querySelectorAll('[role="option"]');
+  list.focus();
+  flush();
+  keydown(list, "ArrowDown");
+  expect(list.getAttribute("aria-activedescendant")).toBe(beta.id);
+  expect(list.getAttribute("aria-keyshortcuts")).toBe("X");
+
+  expect(keydown(list, "x").defaultPrevented).toBe(true);
+  expect(beta.getAttribute("aria-selected")).toBe("true");
+  expect(alpha.getAttribute("aria-selected")).toBe("true");
+  expect(list.getAttribute("aria-activedescendant")).toBe(beta.id);
+  keydown(list, "x", { repeat: true });
+  expect(beta.getAttribute("aria-selected")).toBe("true");
+  keydown(list, "X", { shiftKey: true });
+  expect(beta.getAttribute("aria-selected")).toBe("false");
+
+  keydown(list, " ");
+  expect(beta.getAttribute("aria-selected")).toBe("true");
+  keydown(list, "Enter");
+  expect(beta.getAttribute("aria-selected")).toBe("false");
+  setDisabled(true);
+  flush();
+  keydown(list, "x");
+  expect(beta.getAttribute("aria-selected")).toBe("false");
+  expect(alpha.getAttribute("aria-selected")).toBe("true");
+  keydown(list, "a");
+  expect(list.getAttribute("aria-activedescendant")).toBe(alpha.id);
+  expect(xray.getAttribute("aria-selected")).toBe("false");
+});
+
+test("X leaves unrelated fields, modified keys and single-select typeahead alone", () => {
+  const change = vi.fn();
+  const view = renderInDom(() => (
+    <>
+      <Listbox label="Issues" multiple onValueChange={change}>
+        <ListRow value="alpha" title="Alpha" />
+      </Listbox>
+      <input aria-label="Filter" />
+      <Listbox label="Sort">
+        <ListRow value="alpha" title="Alpha" />
+        <ListRow value="xray" title="X-ray" />
+      </Listbox>
+    </>
+  ));
+  const [multiple, single] = view.querySelectorAll<HTMLElement>('[role="listbox"]');
+  const input = view.querySelector<HTMLInputElement>('input[aria-label="Filter"]')!;
+  multiple.focus();
+  flush();
+  expect(keydown(multiple, "x", { ctrlKey: true }).defaultPrevented).toBe(false);
+  expect(keydown(multiple, "x", { isComposing: true }).defaultPrevented).toBe(false);
+  input.focus();
+  expect(keydown(input, "x").defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(input);
+  expect(change).not.toHaveBeenCalled();
+
+  single.focus();
+  flush();
+  keydown(single, "x");
+  const xray = single.querySelectorAll('[role="option"]')[1];
+  expect(single.getAttribute("aria-activedescendant")).toBe(xray.id);
+  expect(xray.getAttribute("aria-selected")).toBe("false");
+});
+
+function keydown(target: HTMLElement, key: string, options?: KeyboardEventInit) {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options });
+  target.dispatchEvent(event);
+  flush();
+  return event;
+}
 
 test("Banner distinguishes advisory status from urgent alerts", () => {
   const view = renderInDom(() => (
