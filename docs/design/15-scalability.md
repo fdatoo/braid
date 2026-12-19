@@ -42,7 +42,8 @@ These are the starting budgets. The first milestone measures them on real hardwa
 | Issue or pull request list page (50 rows) at 100,000 rows, p95 | 50 ms |  |
 | Code search on 1 GB of unique blobs, p95 | 200 ms, hard deadline 2 s | SE-1 |
 | Creating 1,000 branches of the same tree | No new index work | SE-4 |
-| Event delivery to 1,000 streams, p99 | 250 ms |  |
+| Password plus TOTP, single active flow, production hashing, p95 | 1 s on constrained, 500 ms on reference, excluding enrollment and think time; sample counts recorded, concurrency measured separately (D49) |  |
+| Event delivery to 1,000 streams, p99 | 250 ms on both profiles (D49) |  |
 | Crawler walking every commit URL of a large repository | Signed-in p95 latency unchanged within 20% | OP-1 |
 | Each schema migration on a large generated instance | Stated estimate, and within it | UP-4 |
 

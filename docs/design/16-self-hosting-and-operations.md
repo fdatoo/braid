@@ -19,10 +19,10 @@ Secure defaults ship in every distribution, and the container image is tested wi
 
 ## First-run setup
 
-`/setup` is reachable only while no account exists. It needs a one-time setup token printed to the server’s log at first start, so a stranger who reaches a fresh instance first cannot claim it. The four steps on the canvas map to:
+`/setup` is reachable only while no account exists. While no account exists, each startup rotates the setup token, invalidates the previous token hash, and prints a fresh token to the server’s log, so a stranger who reaches a fresh instance first cannot claim it. Only a hash is stored, never a retrievable token. The first admin claim consumes the token and creates the admin account and a signed-in session in one transaction, then closes the setup routes (D48). The four steps on the canvas map to:
 
 1. **Admin account.** Creates the first user as instance admin.
-2. **Instance URL.** The public URL, the SSH host and port, and the optional content origin. Braid checks that it can reach itself at those names.
+2. **Instance URL.** Completed in authenticated admin settings after the claim. The public URL, the SSH host and port, and the optional content origin. Braid checks that it can reach itself at those names.
 3. **Runners.** “On this machine” probes for `runsc`, free disk and the capability network isolation needs, and shows each result with a fix link. “On other machines” issues a registration token for `braid runner register`. “Skip” leaves pipelines, the queue and sessions waiting, while review and issues work.
 4. **Agents.** Pick hosted agents and enter their API keys as instance secrets, or skip.
 

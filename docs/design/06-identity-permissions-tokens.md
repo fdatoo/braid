@@ -47,7 +47,7 @@ Aggregate views (inbox, search, feeds, the pull request list across repositories
 
 | Method | Details |
 | --- | --- |
-| Password | Argon2id. Lockout after repeated failures (the canvas shows “4 tries left before a 15-minute pause”). A password never authenticates git, LFS or the API (WA-4). |
+| Password | Argon2id. Five failed passwords for a normalized login and source address pair pause that pair for 15 minutes. Unknown logins get the same failure response and pause. Separate bounded prehash limits apply per source address, and distributed attempts are throttled per account (D47). A password never authenticates git, LFS or the API (WA-4). |
 | Two-factor | TOTP with single-use steps, and recovery codes. “Trust this browser for 30 days” is a separate device cookie. |
 | Passkeys | WebAuthn, usable as the only factor. |
 | Identity provider | OpenID Connect only. Discovery and token calls go through the filtered outbound client. Signing in never changes an account’s enabled state (AD-6). |

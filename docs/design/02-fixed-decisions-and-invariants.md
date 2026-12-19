@@ -1,6 +1,6 @@
 # Fixed decisions and invariants
 
-These were decided before this doc and are treated as constraints. Decisions made in this doc are numbered D1 to D40 and listed with reasons in the last section.
+These were decided before this doc and are treated as constraints. Decisions made in this doc are numbered D1 to D49 and listed with reasons in the last section.
 
 | Area | Fixed decision |
 | --- | --- |
