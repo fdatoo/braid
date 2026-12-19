@@ -1,5 +1,5 @@
-//! Startup-only upgrades. The durable marker is also understood by older
-//! binaries: while present, the verified snapshot is the authoritative schema.
+//! Startup-only upgrades. Schema 1 is the first supported baseline with this
+//! recovery protocol. While the marker exists, the snapshot is authoritative.
 
 use crate::storage;
 use braid_db::DbError;
@@ -68,9 +68,22 @@ pub async fn plan(rt: &impl Runtime, data_dir: &Path) -> Result<Vec<PlannedMigra
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Stage {
+pub(crate) enum FsEdge<'a> {
+    DirectoryCreated(&'a Path),
+    DirectorySynced(&'a Path),
+    FileCreated(&'a Path),
+    FileSynced(&'a Path),
+    Removed(&'a Path),
+    Renamed { from: &'a Path, to: &'a Path },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage<'a> {
+    Filesystem(FsEdge<'a>),
+    BackupVerified(&'a Path),
     SnapshotCopied(&'static str),
     SnapshotReady,
+    DatabasesOpened,
     Applied(u32),
     Committed(u32),
     Verified,
@@ -78,36 +91,99 @@ pub(crate) enum Stage {
     Finished,
 }
 
+type Observer<'a> = dyn Fn(Stage<'_>) -> Result<(), DbError> + Send + Sync + 'a;
+
+// Report after each completed filesystem operation. An observer may terminate
+// the process here even when the operation's effect is not yet durable.
+struct UpgradeFiles<'a, R> {
+    rt: &'a R,
+    observe: &'a Observer<'a>,
+}
+
+impl<R: Runtime> UpgradeFiles<'_, R> {
+    fn event(&self, stage: Stage<'_>) -> Result<(), DbError> {
+        (self.observe)(stage)
+    }
+
+    async fn create_dir(&self, path: &Path) -> Result<(), DbError> {
+        self.rt.create_dir_all(path).await.map_err(storage)?;
+        self.event(Stage::Filesystem(FsEdge::DirectoryCreated(path)))
+    }
+
+    async fn sync_dir(&self, path: &Path) -> Result<(), DbError> {
+        self.rt.sync_dir(path).await.map_err(storage)?;
+        self.event(Stage::Filesystem(FsEdge::DirectorySynced(path)))
+    }
+
+    async fn create_file(&self, path: &Path) -> Result<R::File, DbError> {
+        let file = self.rt.create_file(path).await.map_err(storage)?;
+        self.event(Stage::Filesystem(FsEdge::FileCreated(path)))?;
+        Ok(file)
+    }
+
+    async fn sync_file(&self, path: &Path, mut file: R::File) -> Result<(), DbError> {
+        file.sync_all().await.map_err(storage)?;
+        self.event(Stage::Filesystem(FsEdge::FileSynced(path)))
+    }
+
+    async fn remove(&self, path: &Path) -> Result<bool, DbError> {
+        match self.rt.remove_file(path).await {
+            Ok(()) => {
+                self.event(Stage::Filesystem(FsEdge::Removed(path)))?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(storage(error)),
+        }
+    }
+
+    async fn remove_sidecars(&self, path: &Path) -> Result<(), DbError> {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            self.remove(&sidecar(path, suffix)).await?;
+        }
+        Ok(())
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), DbError> {
+        self.rt.rename(from, to).await.map_err(storage)?;
+        self.event(Stage::Filesystem(FsEdge::Renamed { from, to }))
+    }
+}
+
 pub(crate) async fn prepare(
     rt: &impl Runtime,
     data_dir: &Path,
     now: Timestamp,
     registry: &'static [Migration],
-    observe: impl Fn(Stage) -> Result<(), DbError> + Send + Sync + 'static,
+    observe: impl Fn(Stage<'_>) -> Result<(), DbError> + Send + Sync + 'static,
 ) -> Result<(), DbError> {
     let directory = data_dir.join("db");
     let snapshot = directory.join(SNAPSHOT_DIR);
     let marker = snapshot.join(PENDING);
     let (interrupted, version) = inspect(rt, &directory, registry).await?;
     let event = Arc::new(observe);
+    let fs = UpgradeFiles {
+        rt,
+        observe: event.as_ref(),
+    };
 
     if interrupted {
-        restore(rt, &directory, &snapshot, event.as_ref()).await?;
-        finish(rt, &snapshot, &marker).await?;
+        restore(&fs, &directory, &snapshot).await?;
+        finish(&fs, &snapshot, &marker).await?;
     }
     if version == head(registry) {
         if exists(rt, &db_path(&snapshot, "main")).await? {
             // An interrupted snapshot can fill the disk without ever arming
             // recovery. Reclaim its space before handing the DB to workers.
-            reclaim_snapshot(rt, &snapshot).await;
+            reclaim_snapshot(&fs, &snapshot).await;
         }
         return Ok(());
     }
 
     let staged = async {
-        rt.create_dir_all(&snapshot).await.map_err(storage)?;
-        rt.sync_dir(&directory).await.map_err(storage)?;
-        rt.sync_dir(data_dir).await.map_err(storage)?;
+        fs.create_dir(&snapshot).await?;
+        fs.sync_dir(&directory).await?;
+        fs.sync_dir(data_dir).await?;
         for schema in FILES {
             let from = db_path(&directory, schema);
             let from = if version == 0 && !exists(rt, &from).await? {
@@ -117,26 +193,26 @@ pub(crate) async fn prepare(
             } else {
                 Some(from)
             };
-            verified_copy(rt, from, db_path(&snapshot, schema)).await?;
+            verified_copy(&fs, from, db_path(&snapshot, schema)).await?;
             event(Stage::SnapshotCopied(schema))?;
         }
         // Persist all three file names before making the marker visible.
-        rt.sync_dir(&snapshot).await.map_err(storage)
+        fs.sync_dir(&snapshot).await
     }
     .await;
     if let Err(error) = staged {
-        reclaim_snapshot(rt, &snapshot).await;
+        reclaim_snapshot(&fs, &snapshot).await;
         return Err(error);
     }
-    mark_pending(rt, &snapshot, &marker).await?;
+    mark_pending(&fs, &snapshot, &marker).await?;
 
     let result = async {
         event(Stage::SnapshotReady)?;
         let path = directory.clone();
         let observer = Arc::clone(&event);
         on_thread(move || apply(&path, now, registry, version, observer.as_ref())).await?;
-        rt.sync_dir(&directory).await.map_err(storage)?;
-        finish(rt, &snapshot, &marker).await
+        fs.sync_dir(&directory).await?;
+        finish(&fs, &snapshot, &marker).await
     }
     .await;
 
@@ -145,10 +221,10 @@ pub(crate) async fn prepare(
             // A failed directory sync after marker removal leaves publication
             // uncertain. Re-arm recovery before touching any live file.
             if !exists(rt, &marker).await? {
-                mark_pending(rt, &snapshot, &marker).await?;
+                mark_pending(&fs, &snapshot, &marker).await?;
             }
-            restore(rt, &directory, &snapshot, event.as_ref()).await?;
-            finish(rt, &snapshot, &marker).await
+            restore(&fs, &directory, &snapshot).await?;
+            finish(&fs, &snapshot, &marker).await
         }
         .await;
         return Err(storage(UpgradeFailure {
@@ -310,7 +386,7 @@ fn apply(
     now: Timestamp,
     registry: &[Migration],
     version: u32,
-    event: &impl Fn(Stage) -> Result<(), DbError>,
+    event: &Observer<'_>,
 ) -> Result<(), DbError> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
     if version == 0 {
@@ -341,6 +417,7 @@ fn apply(
         conn.pragma_update(Some(schema), "synchronous", "FULL")
             .map_err(storage)?;
     }
+    event(Stage::DatabasesOpened)?;
     for step in &registry[version as usize..] {
         let result = (|| {
             let tx = conn
@@ -400,13 +477,14 @@ fn check_integrity(conn: &Connection, schema: &str) -> Result<(), DbError> {
 }
 
 async fn verified_copy(
-    rt: &impl Runtime,
+    fs: &UpgradeFiles<'_, impl Runtime>,
     from: Option<PathBuf>,
     to: PathBuf,
 ) -> Result<(), DbError> {
-    remove_sqlite_files(rt, &to).await?;
+    fs.remove_sidecars(&to).await?;
+    fs.remove(&to).await?;
     // Create exclusively through the runtime before passing the file to SQLite.
-    drop(rt.create_file(&to).await.map_err(storage)?);
+    drop(fs.create_file(&to).await?);
     let target = to.clone();
     on_thread(move || {
         let source = match from {
@@ -428,26 +506,22 @@ async fn verified_copy(
     })
     .await
     .map_err(|error| context(format!("copy and verify {}", to.display()), error))?;
+    fs.event(Stage::BackupVerified(&to))?;
     // The backup commit in FULL mode syncs nonempty databases. Also handle
     // an empty source, and explicitly sync the file before publication.
-    rt.open_file(&to)
+    fs.sync_file(&to, fs.rt.open_file(&to).await.map_err(storage)?)
         .await
-        .map_err(storage)?
-        .sync_all()
-        .await
-        .map_err(storage)
 }
 
 async fn restore(
-    rt: &impl Runtime,
+    fs: &UpgradeFiles<'_, impl Runtime>,
     directory: &Path,
     snapshot: &Path,
-    event: &impl Fn(Stage) -> Result<(), DbError>,
 ) -> Result<(), DbError> {
     for schema in FILES {
         let source = db_path(snapshot, schema);
         let staged = source.with_extension("restore");
-        verified_copy(rt, Some(source), staged).await?;
+        verified_copy(fs, Some(source), staged).await?;
     }
     for schema in FILES {
         let staged = db_path(snapshot, schema).with_extension("restore");
@@ -455,59 +529,46 @@ async fn restore(
         // No connection may be open here. A WAL belongs only to the file it
         // accompanied, never to the replacement. Keep the marker present
         // throughout so a crash here replays restoration from the snapshot.
-        for suffix in ["-wal", "-shm", "-journal"] {
-            remove(rt, &sidecar(&live, suffix)).await?;
-        }
-        rt.rename(&staged, &live).await.map_err(storage)?;
-        rt.sync_dir(directory).await.map_err(storage)?;
-        event(Stage::Restored(schema))?;
+        fs.remove_sidecars(&live).await?;
+        fs.rename(&staged, &live).await?;
+        fs.sync_dir(directory).await?;
+        fs.event(Stage::Restored(schema))?;
     }
-    rt.sync_dir(snapshot).await.map_err(storage)
+    fs.sync_dir(snapshot).await
 }
 
-async fn mark_pending(rt: &impl Runtime, snapshot: &Path, marker: &Path) -> Result<(), DbError> {
-    rt.create_file(marker)
-        .await
-        .map_err(storage)?
-        .sync_all()
-        .await
-        .map_err(storage)?;
-    rt.sync_dir(snapshot).await.map_err(storage)
+async fn mark_pending(
+    fs: &UpgradeFiles<'_, impl Runtime>,
+    snapshot: &Path,
+    marker: &Path,
+) -> Result<(), DbError> {
+    fs.sync_file(marker, fs.create_file(marker).await?).await?;
+    fs.sync_dir(snapshot).await
 }
 
-async fn finish(rt: &impl Runtime, snapshot: &Path, marker: &Path) -> Result<(), DbError> {
-    rt.remove_file(marker).await.map_err(storage)?;
-    rt.sync_dir(snapshot).await.map_err(storage)?;
-    reclaim_snapshot(rt, snapshot).await;
+async fn finish(
+    fs: &UpgradeFiles<'_, impl Runtime>,
+    snapshot: &Path,
+    marker: &Path,
+) -> Result<(), DbError> {
+    if !fs.remove(marker).await? {
+        return Err(problem("upgrade marker disappeared before publication"));
+    }
+    fs.sync_dir(snapshot).await?;
+    reclaim_snapshot(fs, snapshot).await;
     Ok(())
 }
 
-async fn reclaim_snapshot(rt: &impl Runtime, snapshot: &Path) {
+async fn reclaim_snapshot(fs: &UpgradeFiles<'_, impl Runtime>, snapshot: &Path) {
     // The upgrade or restore is now durable. Failure to reclaim an obsolete
     // copy must not change the outcome; the next upgrade can reuse the paths.
     for schema in FILES.into_iter().rev() {
-        if remove_sqlite_files(rt, &db_path(snapshot, schema))
-            .await
-            .is_err()
-        {
+        let path = db_path(snapshot, schema);
+        if fs.remove_sidecars(&path).await.is_err() || fs.remove(&path).await.is_err() {
             // Keep meta.db as evidence of the stale snapshot until all other
             // copies are removed.
             break;
         }
-    }
-}
-
-async fn remove_sqlite_files(rt: &impl Runtime, path: &Path) -> Result<(), DbError> {
-    for suffix in ["-wal", "-shm", "-journal"] {
-        remove(rt, &sidecar(path, suffix)).await?;
-    }
-    remove(rt, path).await
-}
-
-async fn remove(rt: &impl Runtime, path: &Path) -> Result<(), DbError> {
-    match rt.remove_file(path).await {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(storage(error)),
-        _ => Ok(()),
     }
 }
 

@@ -4,6 +4,8 @@ use braid_rt::Clock;
 use rt_tokio::{Executor, TokioRuntime};
 use std::process::Command;
 
+mod durability;
+
 // M0 ships only version 1. These two future versions exercise ordered
 // upgrades across files without publishing artificial production migrations.
 static TEST_REGISTRY: &[Migration] = &[
@@ -150,7 +152,7 @@ fn up_1_restart_after_each_durable_boundary() {
     });
 }
 
-const CRASH_BOUNDARIES: &[Stage] = &[
+const CRASH_BOUNDARIES: &[Stage<'static>] = &[
     Stage::SnapshotCopied("main"),
     Stage::SnapshotCopied("stream"),
     Stage::SnapshotCopied("search"),
@@ -428,6 +430,16 @@ fn migration_child() {
                 })
                 .await;
                 panic!("bootstrap did not reach crash boundary: {result:?}");
+            }
+            "crash-recovery" => {
+                let result = prepare(&rt, path, rt.now(), REGISTRY, |stage| {
+                    if matches!(stage, Stage::Filesystem(FsEdge::Renamed { .. })) {
+                        std::process::exit(91);
+                    }
+                    Ok(())
+                })
+                .await;
+                panic!("recovery did not reach the first rename: {result:?}");
             }
             _ => panic!("unknown subprocess action"),
         }

@@ -28,9 +28,14 @@ Secure defaults ship in every distribution, and the container image is tested wi
 
 ## Upgrades
 
-- **Any version upgrades straight to the latest** (UP-3). Migrations are ordered, each checks its own preconditions, and all complete before the new code serves a request. There are no background migrations that later code assumes have finished.
+M0 is the first baseline. No earlier Braid binary has shipped. Schema version 1
+is the first supported bootstrap with the recovery protocol. Databases made by
+pre-migration development builds are unsupported, even if they recorded version
+1. Start with a fresh data directory rather than upgrading one of those snapshots.
+
+- **Any supported version upgrades straight to the latest** (UP-3). Migrations are ordered, each checks its own preconditions, and all complete before the new code serves a request. There are no background migrations that later code assumes have finished.
 - **An upgrade either completes or leaves the old version runnable** (UP-1). On start, a newer binary snapshots the three database files, verifies the snapshot opens, runs migrations, and on any failure restores the snapshot and exits with the reason. Blobs are immutable and are never migrated in place.
-- **Migrations are tested on old data** (UP-2). CI keeps a fixture database from every released version, plus generated rows that satisfy only the old schema’s constraints, and upgrades each straight to head.
+- **Migrations are tested on old data** (UP-2). UP-2 owns the released-version fixture matrix and generated rows that satisfy only their original schema's constraints. Until there are releases, UP-1 tests use the schema 1 baseline and synthetic later registries against real SQLite.
 - **The upgrade states its cost first** (UP-4). `braid upgrade --plan` lists migrations and a time estimate from row counts.
 - **Storage format changes hold writes, validate by diff and can be reversed** (RP-3).
 
