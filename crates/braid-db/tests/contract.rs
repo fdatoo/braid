@@ -2,7 +2,7 @@
 
 use braid_db::{
     AuditAction, AuditEntry, AuditResult, DbError, LoginKey, OutboxSeq, PageLimit, PasswordAttempt,
-    PasswordStatus, PasswordThrottle, Request, WebSession,
+    PasswordStatus, PasswordThrottle, Request, VerifiedTotpStep, WebSession,
 };
 use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
 
@@ -81,11 +81,23 @@ fn web_session_grants_share_one_thirty_day_expiry() {
 }
 
 #[test]
+fn totp_window_is_half_open_at_operation_time() {
+    let proof = VerifiedTotpStep {
+        step: 4,
+        valid_from: time(120),
+        expires_at: time(150),
+    };
+    assert!(!proof.is_valid_at(time(119)));
+    assert!(proof.is_valid_at(time(120)));
+    assert!(proof.is_valid_at(time(149)));
+    assert!(!proof.is_valid_at(time(150)));
+}
+
+#[test]
 fn ci_10_system_audit_actor_is_distinct_from_target_user() {
     let user = UserId::from_timestamp(time(100), [0; 10]).unwrap();
     let request = Request {
         id: RequestId::from_timestamp(time(100), [0; 10]).unwrap(),
-        now: time(100),
     };
     let action = AuditAction::UserDisabled(user);
     let actor = Actor::Braid {
@@ -94,6 +106,7 @@ fn ci_10_system_audit_actor_is_distinct_from_target_user() {
     let entry = AuditEntry {
         seq: OutboxSeq::new(1).unwrap(),
         request,
+        recorded_at: time(101),
         actor: actor.clone(),
         action: action.clone(),
         result: AuditResult::Applied,

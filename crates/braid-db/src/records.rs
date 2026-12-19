@@ -1,3 +1,4 @@
+use crate::identity::InviteSelector;
 use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
 use std::{
     error::Error,
@@ -61,14 +62,11 @@ impl Error for DbError {
     }
 }
 
-/// Caller-supplied request metadata. `now` is sampled from the runtime clock
-/// when preparing to submit the transaction, never decoded from a request.
+/// Caller-supplied request metadata. It does not set the operation time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request {
     /// Audit correlation identifier.
     pub id: RequestId,
-    /// Timestamp used for persistence and deadline checks.
-    pub now: Timestamp,
 }
 
 /// Context for a mutation already authorized by the service.
@@ -76,7 +74,7 @@ pub struct Request {
 pub struct Mutation {
     /// Authenticated actor or explicit `Actor::Braid` component.
     pub actor: Actor,
-    /// Correlation and clock data.
+    /// Request correlation.
     pub request: Request,
 }
 
@@ -154,6 +152,10 @@ pub enum AuditAction {
     InstanceClaimed(UserId),
     /// An account was provisioned.
     UserCreated(UserId),
+    /// An administrator issued an invite.
+    InviteIssued(InviteSelector),
+    /// An invite was spent and its member account was created.
+    InviteRedeemed(InviteSelector, UserId),
     /// An account was disabled and its web sessions revoked.
     UserDisabled(UserId),
     /// A failed password attempt. No account existence is implied.
@@ -170,12 +172,25 @@ pub enum AuditAction {
     PasskeyRemoved(UserId),
     /// A web sign-in granted a session.
     SignedIn(UserId, WebSessionId),
+    /// An MFA or passkey sign-in was denied, with no account existence implied.
+    SignInDenied(SignInMethod),
     /// A session was revoked under its owning account.
     WebSessionRevoked(UserId, WebSessionId),
     /// Public instance settings changed.
     InstanceSettingsSet,
     /// A named feature flag changed.
     FeatureFlagSet(String),
+}
+
+/// Verification flow used by a denied sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInMethod {
+    /// Password and TOTP.
+    Totp,
+    /// Password and recovery code.
+    RecoveryCode,
+    /// Passkey assertion.
+    Passkey,
 }
 
 /// Outcome of an operation recorded in the audit trail.
@@ -192,8 +207,10 @@ pub enum AuditResult {
 pub struct AuditEntry {
     /// Key of this entry, the sequence of the corresponding outbox event.
     pub seq: OutboxSeq,
-    /// Correlation and clock data.
+    /// Request correlation.
     pub request: Request,
+    /// Operation time sampled inside the writer.
+    pub recorded_at: Timestamp,
     /// Actor that caused the action, including an explicit system identity.
     pub actor: Actor,
     /// What happened and to which resource.

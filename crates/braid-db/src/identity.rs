@@ -152,11 +152,23 @@ macro_rules! stored_digests {
 stored_digests! {
     /// First-run setup token digest.
     SetupTokenHash,
+    /// Invite token digest. The service requires the invite purpose tag and
+    /// derives the digest for that purpose before submitting it.
+    ///
+    /// ```compile_fail,E0308
+    /// use braid_db::{InviteTokenHash, SetupTokenHash};
+    /// let _: InviteTokenHash = SetupTokenHash::from_bytes([0; 32]);
+    /// ```
+    InviteTokenHash,
     /// One recovery code digest.
     RecoveryCodeHash,
     /// The digest of the secret portion of a web session cookie.
     WebSessionHash,
 }
+
+/// Public lookup selector for an invite, separate from its bearer secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InviteSelector(pub [u8; 16]);
 
 /// An Argon2id PHC record prepared by the account service, never a password.
 pub struct PasswordHash(String);
@@ -249,10 +261,38 @@ pub struct Login {
 pub struct TotpEnrollment {
     /// Encrypted seed.
     pub secret: EncryptedTotpSecret,
-    /// Time step used to confirm enrollment, already spent.
-    pub confirmed_step: u64,
+    /// Verified step used to confirm enrollment, spent on successful enrollment.
+    pub confirmed_step: VerifiedTotpStep,
     /// Initial recovery-code digests.
     pub recovery_codes: Vec<RecoveryCodeHash>,
+}
+
+/// A TOTP step verified by the service and its acceptance window under that
+/// verifier's policy. The window derives from the step, not a TTL starting at
+/// verification. The writer independently checks it against its clock after
+/// queueing, as well as the live enrollment and replay marker.
+pub struct VerifiedTotpStep {
+    /// Authenticator time step, ordered within an enrollment.
+    pub step: u64,
+    /// Inclusive start of the acceptance window.
+    pub valid_from: Timestamp,
+    /// Exclusive end of the acceptance window.
+    pub expires_at: Timestamp,
+}
+
+impl VerifiedTotpStep {
+    /// Whether the supplied operation time is within the verified window.
+    pub fn is_valid_at(&self, now: Timestamp) -> bool {
+        self.valid_from <= now && now < self.expires_at
+    }
+}
+
+/// Fresh second-factor material for TOTP removal. Not a wire type.
+pub enum TotpRemovalProof {
+    /// Verified against this enrollment and subject to window and replay checks.
+    VerifiedStep(VerifiedTotpStep),
+    /// A recovery code digest to check and spend against the live enrollment.
+    RecoveryCode(RecoveryCodeHash),
 }
 
 /// Trusted input from the sign-in service, not a wire type or a bearer token.
@@ -340,6 +380,35 @@ pub struct NewWebSession {
     pub id: WebSessionId,
     /// Digest of the separate, secret portion of the cookie.
     pub hash: WebSessionHash,
+}
+
+/// Input to an audited MFA or passkey sign-in. Neither variant is a wire type.
+pub enum SignInAttempt<P> {
+    /// The service prepared proof material and a proposed grant. The writer
+    /// still decides whether the live credentials allow it.
+    Prepared {
+        /// Verification material tied to the credential snapshot.
+        proof: P,
+        /// Session granted only if all checks pass.
+        session: NewWebSession,
+    },
+    /// Verification failed in the service, without preparing a session.
+    Rejected,
+}
+
+/// Committed result of an MFA or passkey sign-in. Only `Granted` is an
+/// authentication success, even when a denial's audit commit returned `Ok`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInOutcome {
+    /// Credentials were accepted and a web session was granted.
+    Granted(WebSession),
+    /// Credentials were rejected and a denial was recorded.
+    Rejected,
+    /// The attempt was denied and recorded while its password pair was paused.
+    PasswordPaused {
+        /// The first instant a fresh password attempt is allowed.
+        until: Timestamp,
+    },
 }
 
 /// Session metadata safe to list without returning credentials.

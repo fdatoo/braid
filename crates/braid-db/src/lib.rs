@@ -17,9 +17,22 @@ use braid_types::{Timestamp, UserId, WebSessionId};
 /// Cancellation or [`DbError::CommitUnknown`] may leave a committed operation
 /// with no reply, so callers must reconcile before retrying.
 ///
+/// At commit time, the adapter samples its injected `braid_rt::Clock` inside
+/// the writer, after any queue wait and before checking mutable preconditions.
+/// Use that one sample for expiry, TOTP windows, throttles, grants and audit
+/// timestamps. With group commit this is the operation's execution time, not
+/// the end of the outer fsync. Time-sensitive reads use the adapter clock while
+/// reading their snapshot, not a timestamp supplied by a handler.
+///
 /// All web session grants use [`WebSession::for_grant`] for the 30-day expiry.
 /// A normal sign-in records the newly authenticated user as actor. First
 /// admin claim records an anonymous actor and the new admin as the target.
+/// A denied MFA or passkey sign-in is a committed result: append an anonymous
+/// `SignInDenied` audit entry with result `Denied` and its outbox row, without
+/// changing credentials, throttles, or sessions. This includes verification
+/// rejected by the service as well as stale, expired, disabled or replayed
+/// credentials rejected by the writer. If the audit or outbox write fails,
+/// roll back and return a storage error instead of a committed outcome.
 ///
 /// The service authenticates, authorizes via `authz::decide`, and does slow
 /// verification outside the transaction. The adapter rechecks each operation's
@@ -71,6 +84,44 @@ pub trait Db: Send + Sync {
         user: NewUser,
     ) -> impl Future<Output = Result<Committed<User>, DbError>> + Send;
 
+    /// Issues a single-use member invite from an authorized administrator on a
+    /// claimed instance. Stores only its public selector, purpose-bound digest
+    /// and expiry as token data, plus audit and outbox rows in the same commit.
+    /// The service sends the link only after success. Returns `Conflict` for
+    /// an unclaimed instance or duplicate selector, and `InvalidInput` if
+    /// expiry is not strictly after the writer's operation time.
+    fn issue_invite(
+        &self,
+        mutation: Mutation,
+        selector: InviteSelector,
+        hash: InviteTokenHash,
+        expires_at: Timestamp,
+    ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
+
+    /// Loads the invite by its public selector and checks the presented digest
+    /// in constant time. Spending it, creating an enabled member (never an
+    /// admin), and writing anonymous redemption audit and outbox rows are
+    /// one transaction. Unknown, spent, wrong-digest or expired invites (at
+    /// or past expiry at operation time) return `AuthenticationRejected`. User
+    /// ID or login collisions return `Conflict` without spending the invite.
+    ///
+    /// There is no AD-5 consume-only form:
+    /// ```compile_fail,E0061
+    /// use braid_db::{Db, InviteSelector, InviteTokenHash, Request};
+    /// fn ad_5_spend_without_user(
+    ///     db: &impl Db, request: Request, selector: InviteSelector, token: InviteTokenHash,
+    /// ) {
+    ///     let _result = db.redeem_invite(request, selector, token);
+    /// }
+    /// ```
+    fn redeem_invite(
+        &self,
+        request: Request,
+        selector: InviteSelector,
+        hash: InviteTokenHash,
+        user: NewUser,
+    ) -> impl Future<Output = Result<Committed<User>, DbError>> + Send;
+
     /// Disables an enabled account, invalidates pending proofs by changing the
     /// auth version, revokes all of its web sessions, and writes audit and
     /// outbox rows atomically. Unknown accounts return `NotFound`; an already
@@ -95,7 +146,6 @@ pub trait Db: Send + Sync {
     fn password_status(
         &self,
         attempt: &PasswordAttempt,
-        now: Timestamp,
     ) -> impl Future<Output = Result<PasswordStatus, DbError>> + Send;
 
     /// Applies [`PasswordThrottle::after_failure`] to the current pair and
@@ -122,9 +172,11 @@ pub trait Db: Send + Sync {
 
     /// Enrolls TOTP with the confirmation step already spent, installs the
     /// recovery set, advances the auth version and adds audit and outbox rows.
-    /// Returns `NotFound` for a missing user, `Conflict` for a disabled user,
-    /// existing enrollment or stale version, and `InvalidInput` for an empty
-    /// or duplicate recovery set. Compare recovery digests in constant time.
+    /// Rechecks the confirmation step's acceptance window at operation time.
+    /// Returns `AuthenticationRejected` outside that window, `NotFound` for a
+    /// missing user, `Conflict` for a disabled user, existing enrollment or
+    /// stale version, and `InvalidInput` for an empty or duplicate recovery
+    /// set. Compare recovery digests in constant time.
     fn enroll_totp(
         &self,
         mutation: Mutation,
@@ -133,20 +185,35 @@ pub trait Db: Send + Sync {
         enrollment: TotpEnrollment,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
-    /// Removes TOTP, its replay marker and all recovery codes, advances the
-    /// auth version and writes audit and outbox rows. Returns `NotFound` for a
-    /// missing user or enrollment and `Conflict` for stale version.
+    /// Checks and spends a fresh factor from the same live enrollment before
+    /// removing TOTP and its recovery set, advancing the auth version, and
+    /// writing audit and outbox rows in one transaction. The TOTP step must
+    /// still be within its window and newer than the last spent step, or the
+    /// recovery digest must match an unspent code in constant time. There is
+    /// no factor spend on rollback.
+    /// Returns `NotFound` for a missing user or enrollment, `Conflict` for
+    /// stale version, and `AuthenticationRejected` for a disabled account or
+    /// absent, expired or spent factor.
+    ///
+    /// ```compile_fail,E0061
+    /// use braid_db::{Db, Mutation};
+    /// use braid_types::UserId;
+    /// fn remove_without_fresh_factor(db: &impl Db, mutation: Mutation, user: UserId) {
+    ///     let _result = db.remove_totp(mutation, user, 1);
+    /// }
+    /// ```
     fn remove_totp(
         &self,
         mutation: Mutation,
         user: UserId,
         expected_auth_version: u64,
+        proof: TotpRemovalProof,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Grants a web session only for a verified password on an account
     /// without TOTP. All password grants recheck the enabled account, matching
-    /// login, auth version, proof expiry and pair throttle at the supplied
-    /// time. The caller verifies the proof is bound to the current source.
+    /// login, auth version, proof expiry and pair throttle at operation time.
+    /// The caller verifies the proof is bound to the current source.
     /// Each successful grant clears only that pair's failures, writes a
     /// session expiring in 30 days, and records sign-in audit and outbox rows
     /// in one transaction. Returns `AuthenticationRejected` for invalid
@@ -159,61 +226,63 @@ pub trait Db: Send + Sync {
         session: NewWebSession,
     ) -> impl Future<Output = Result<Committed<WebSession>, DbError>> + Send;
 
-    /// Applies the same password grant checks as [`Db::create_web_session`],
-    /// but requires an enrolled TOTP factor and a time step verified by the
-    /// service against that enrollment at `request.now`. The step must be
-    /// strictly newer than the stored step. Advancing the step, granting a
-    /// session, clearing the throttle, and adding audit and outbox rows are
-    /// indivisible; a failed grant does not spend the step. A missing
-    /// enrollment or replay returns `AuthenticationRejected`. As with any
-    /// password grant, the shared checks can return `PasswordPaused` for an
-    /// active lockout or `Conflict` for a duplicate session ID.
+    /// Rechecks the password grant conditions and requires a step verified
+    /// against the live enrollment, inside its acceptance window and newer
+    /// than the stored step. On success, advancing the step, granting a session,
+    /// clearing the pair's throttle and inserting audit and outbox rows are
+    /// indivisible. A verification failure, stale proof, missing enrollment or
+    /// replay commits `Rejected`; an active pair pause commits
+    /// `SignInOutcome::PasswordPaused`. Duplicate session IDs return `Conflict`
+    /// and do not spend the step.
     ///
     /// There is no AD-5 check-only or consume-only form:
-    /// ```compile_fail,E0061
-    /// use braid_db::{Db, PasswordProof, Request};
-    /// fn ad_5_consume_without_grant(db: &impl Db, request: Request, proof: PasswordProof) {
-    ///     let _result = db.redeem_totp_step(request, proof, 58);
+    /// ```compile_fail,E0063
+    /// use braid_db::{Db, PasswordProof, Request, SignInAttempt, VerifiedTotpStep};
+    /// fn ad_5_consume_without_grant(
+    ///     db: &impl Db, request: Request, password: PasswordProof, step: VerifiedTotpStep,
+    /// ) {
+    ///     let _result = db.redeem_totp_step(
+    ///         request, SignInAttempt::Prepared { proof: (password, step) },
+    ///     );
     /// }
     /// ```
     fn redeem_totp_step(
         &self,
         request: Request,
-        password: PasswordProof,
-        verified_step: u64,
-        session: NewWebSession,
-    ) -> impl Future<Output = Result<Committed<WebSession>, DbError>> + Send;
+        attempt: SignInAttempt<(PasswordProof, VerifiedTotpStep)>,
+    ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
 
-    /// Applies the same password grant checks as [`Db::create_web_session`],
-    /// but requires a recovery digest from the live enrollment. Finds the
-    /// matching unspent digest with constant-time comparisons, spends it,
-    /// grants a session, clears the throttle and adds audit and outbox rows in
-    /// one transaction. An absent or spent code returns
-    /// `AuthenticationRejected`; no code is spent on grant failure. The shared
-    /// checks can return `PasswordPaused` or `Conflict` as in a password grant.
+    /// Rechecks password grant conditions and matches an unspent digest from
+    /// the live enrollment in constant time. Spends that code, grants a
+    /// session, clears the pair's throttle and adds audit and outbox rows in
+    /// one transaction. An invalid or spent code commits `Rejected`. A paused
+    /// pair commits `SignInOutcome::PasswordPaused`, and a duplicate session
+    /// ID returns `Conflict`. No code is spent on rejection or rollback.
     ///
-    /// ```compile_fail,E0061
-    /// use braid_db::{Db, PasswordProof, RecoveryCodeHash, Request};
+    /// ```compile_fail,E0063
+    /// use braid_db::{Db, PasswordProof, RecoveryCodeHash, Request, SignInAttempt};
     /// fn ad_5_consume_without_grant(
-    ///     db: &impl Db, request: Request, proof: PasswordProof, code: RecoveryCodeHash,
+    ///     db: &impl Db, request: Request, password: PasswordProof, code: RecoveryCodeHash,
     /// ) {
-    ///     let _result = db.redeem_recovery_code(request, proof, code);
+    ///     let _result = db.redeem_recovery_code(
+    ///         request, SignInAttempt::Prepared { proof: (password, code) },
+    ///     );
     /// }
     /// ```
     fn redeem_recovery_code(
         &self,
         request: Request,
-        password: PasswordProof,
-        code: RecoveryCodeHash,
-        session: NewWebSession,
-    ) -> impl Future<Output = Result<Committed<WebSession>, DbError>> + Send;
+        attempt: SignInAttempt<(PasswordProof, RecoveryCodeHash)>,
+    ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
 
     /// Registers a verified credential for the enabled user, advancing the
     /// auth version and writing audit and outbox rows. The caller verifies
     /// registration against a fresh challenge bound to the user and expected
     /// auth version. Advancing that version prevents reuse of the registration
-    /// challenge. Missing user is `NotFound`; disabled user, stale version or
-    /// duplicate credential ID (even under a different user) is `Conflict`.
+    /// challenge. An expired challenge at operation time is
+    /// `AuthenticationRejected`. Missing user is `NotFound`; disabled user,
+    /// stale version or duplicate credential ID (even under a different user)
+    /// is `Conflict`.
     fn register_passkey(
         &self,
         mutation: Mutation,
@@ -221,6 +290,7 @@ pub trait Db: Send + Sync {
         expected_auth_version: u64,
         key: PasskeyId,
         state: PasskeyState,
+        challenge_expires_at: Timestamp,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Removes a passkey under its owner, advances the auth version and adds
@@ -252,16 +322,15 @@ pub trait Db: Send + Sync {
     /// account and key versions, and challenge expiry. Consumes the challenge
     /// even for authenticators without a signature counter. Consumption,
     /// credential state/version update, session grant, audit and outbox commit
-    /// together. A previously consumed, expired or stale assertion returns
-    /// `AuthenticationRejected`; duplicate session IDs return `Conflict`.
+    /// together. An invalid, previously consumed, expired or stale assertion
+    /// commits `Rejected`; duplicate session IDs return `Conflict`.
     /// Consumed challenges must remain spent even if the wall clock steps
     /// backward (for example, prune only behind a persisted expiry floor).
     fn use_passkey(
         &self,
         request: Request,
-        proof: PasskeyProof,
-        session: NewWebSession,
-    ) -> impl Future<Output = Result<Committed<WebSession>, DbError>> + Send;
+        attempt: SignInAttempt<PasskeyProof>,
+    ) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send;
 
     /// Authenticates a cookie in one read snapshot: load by session selector,
     /// compare its digest in constant time, and resolve the live account and
@@ -271,7 +340,6 @@ pub trait Db: Send + Sync {
         &self,
         id: WebSessionId,
         hash: &WebSessionHash,
-        now: Timestamp,
     ) -> impl Future<Output = Result<Option<User>, DbError>> + Send;
 
     /// Lists a user's live web sessions in ascending session ID order without
@@ -280,7 +348,6 @@ pub trait Db: Send + Sync {
     fn list_web_sessions(
         &self,
         user: UserId,
-        now: Timestamp,
         page: PageRequest<WebSessionId>,
     ) -> impl Future<Output = Result<Page<WebSession, WebSessionId>, DbError>> + Send;
 
