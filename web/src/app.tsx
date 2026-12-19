@@ -2,6 +2,7 @@ import "@ui-sdk/core/layer.css";
 import "@ui-sdk/core/web.css";
 import "./styles/fonts.css";
 import "./styles/braid.css";
+import "./styles/reset.css";
 import { createRouter } from "@solidjs/router";
 import { render } from "@solidjs/web";
 import { ConfirmHost } from "./components/ui/alert-dialog";
