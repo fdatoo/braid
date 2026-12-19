@@ -13,7 +13,7 @@ build:
 deny:
     cargo deny --locked check
 
-dst:
+dst: (_pending-suite "DST" "No simulator workload is wired (BRA-31, BRA-58). This job exercises only the seed harness.")
     python3 -B -m unittest discover -s scripts -p test_dst.py
     python3 scripts/dst.py just dst-seed
 
@@ -23,17 +23,26 @@ replay $seed:
 dst-seed:
     @echo "DST workload not present yet (seed $BRAID_SEED)."
 
-pbt:
-    @echo "PBT harness not present yet."
+pbt: (_pending-suite "PBT" "No property test suite is wired (BRA-17, BRA-26).")
 
-diff:
-    @echo "DIFF harness not present yet."
+diff: (_pending-suite "DIFF" "No Git differential suite is wired (Git M1).")
 
-adv:
-    @echo "ADV harness not present yet."
+adv: (_pending-suite "ADV" "No adversarial fixture suite is wired (BRA-29).")
 
-load-constrained:
-    @echo "Constrained LOAD harness not present yet (BRA-52)."
+load-constrained: (_pending-suite "LOAD-constrained" "No constrained load suite is wired (BRA-52, BRA-59).")
+
+[private]
+_pending-suite $SUITE $DETAIL:
+    #!/bin/sh
+    set -eu
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        printf '::warning title=%s pending::%s\n' "$SUITE" "$DETAIL"
+    else
+        printf '%s pending: %s\n' "$SUITE" "$DETAIL"
+    fi
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        printf '### %s pending\n\n%s\n\n' "$SUITE" "$DETAIL" >> "$GITHUB_STEP_SUMMARY"
+    fi
 
 web:
     #!/usr/bin/env bash

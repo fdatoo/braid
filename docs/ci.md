@@ -9,8 +9,8 @@ the `Justfile`, so the same entry points run locally.
 | `just rust` | Formatting, Clippy, BRA-7 lint fixtures when present, and workspace tests. CI runs this on Linux x86-64 and arm64. |
 | `just build` | Workspace build on macOS. |
 | `just deny` | `cargo deny` checks, including RustSec advisories. There are no advisory exceptions. |
-| `just dst` | Seed runner regression tests followed by fixed and fresh seeds. |
-| `just pbt`, `just diff`, `just adv`, `just load-constrained` | Reserved checks that report their harnesses are not present yet. |
+| `just dst` | Seed runner regression tests followed by fixed and fresh seed dispatch. No simulator workload yet. |
+| `just pbt`, `just diff`, `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |
 | `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
 
 Install `just`, Rust via rustup (the version is in `rust-toolchain.toml`),
@@ -25,5 +25,22 @@ prints the seed and writes the replay command to the CI job summary. Run
 `dst-seed` currently only reports the seed. When the simulator workload lands,
 wire it into that recipe and read `BRAID_SEED` as an unsigned 64-bit integer.
 
-The reserved checks do not verify the missing suites. The constrained LOAD
-harness must enforce the profile in §15 when it is wired into CI.
+## Pending correctness suites
+
+Each pending suite prints a notice locally. In GitHub Actions it emits a
+warning and writes the same notice to its job summary. A passing bootstrap
+slot never counts as suite evidence. In particular, the DST seed runner tests
+check seed selection, dispatch and replay reporting, not simulator behavior.
+
+| Slot | Work that wires in the suite |
+| --- | --- |
+| DST | BRA-31, BRA-58 |
+| PBT | BRA-17, BRA-26 |
+| DIFF | Git M1 |
+| ADV | BRA-29 |
+| LOAD-constrained | BRA-52, BRA-59 |
+
+Wire real workloads into the corresponding `just` recipe as they are
+introduced, with failures still failing the job. Replace the pending notice
+when the suite is wired. The constrained LOAD workload must enforce the
+profile in §15.
