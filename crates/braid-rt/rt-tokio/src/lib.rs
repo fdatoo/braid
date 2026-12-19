@@ -4,10 +4,14 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 mod file;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod private_dir;
 #[cfg(test)]
 mod tests;
 
 pub use file::TokioFile;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use private_dir::{PrivateDir, read_regular_file};
 
 use braid_rt::{Clock, Duration, Rng, Runtime, TcpListener};
 use braid_types::Timestamp;

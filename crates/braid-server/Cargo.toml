@@ -9,5 +9,14 @@ license.workspace = true
 name = "braid"
 path = "src/main.rs"
 
+[dependencies]
+braid-rt.workspace = true
+rt-tokio = { path = "../braid-rt/rt-tokio" }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+zeroize = { version = "1.9", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true
