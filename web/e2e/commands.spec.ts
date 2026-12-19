@@ -2,9 +2,12 @@ import { expect, test } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/e2e/fixtures/commands.html");
+  await expect(page.getByRole("button", { name: /Open commands/ })).toBeVisible();
 });
 
 test("commands run from the keyboard and the list keeps its selection and typeahead semantics", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
   const list = page.getByRole("listbox", { name: "Issues" });
   const second = list.getByRole("option", { name: "Second issue" });
   await list.focus();
@@ -34,6 +37,7 @@ test("commands run from the keyboard and the list keeps its selection and typeah
   await page.keyboard.press("ControlOrMeta+k");
   await search.fill("highlighted");
   await expect(palette.getByText("No matching commands")).toBeVisible();
+  expect(errors).toEqual([]);
 });
 
 test("sequences cancel on interruption and ignore focus in a text field or modal", async ({ page }) => {
@@ -78,24 +82,51 @@ test("sequences cancel on interruption and ignore focus in a text field or modal
   await page.keyboard.type("gq");
   await expect(visits).toHaveText("1");
   await page.keyboard.press("Tab");
-  await expect(filter).toBeFocused();
+  await expect(help.getByRole("checkbox", { name: "Single-key shortcuts" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(help).toBeHidden();
   await expect(opener).toBeFocused();
 });
 
-test("a shell button opens the palette and selecting help preserves the original focus return", async ({ page }) => {
+test("disabling single keys leaves explicit list and queue commands usable", async ({ page }) => {
   const opener = page.getByRole("button", { name: /Open commands/ });
-  await opener.click();
-  const search = page.getByRole("combobox", { name: "Search commands" });
-  await expect(search).toBeFocused();
-  await search.fill("keyboard shortcuts");
-  await expect(page.getByRole("option", { name: "Keyboard shortcuts" })).toBeVisible();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("?");
   const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  await expect(help.getByRole("textbox", { name: "Filter shortcuts" })).toBeFocused();
+  const toggle = help.getByRole("checkbox", { name: "Single-key shortcuts" });
+  await toggle.press("Space");
+  await expect(toggle).not.toBeChecked();
+  await expect(help.getByRole("region", { name: "Lists" })).toHaveCount(0);
+  await expect(help.getByText("Merge queue")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(help).toBeHidden();
-  await expect(opener).toBeFocused();
+
+  await opener.focus();
+  await page.keyboard.type("gq");
+  await expect(page.getByLabel("Queue visits")).toHaveText("0");
+  const list = page.getByRole("listbox", { name: "Issues" });
+  const first = list.getByRole("option", { name: "First issue" });
+  await list.focus();
+  await expect(list).not.toHaveAttribute("aria-keyshortcuts", /./);
+  await page.keyboard.press("x");
+  const xray = list.getByRole("option", { name: "X-ray issue" });
+  await expect(list).toHaveAttribute("aria-activedescendant", (await xray.getAttribute("id"))!);
+  await expect(first).toHaveAttribute("aria-selected", "false");
+  await expect(xray).toHaveAttribute("aria-selected", "false");
+  await page.keyboard.press("Home");
+
+  await page.keyboard.press("ControlOrMeta+k");
+  const search = page.getByRole("combobox", { name: "Search commands" });
+  await search.fill("highlighted");
+  const select = page.getByRole("option", { name: "Toggle highlighted list item" });
+  await expect(select).toBeEnabled();
+  await expect(select.locator("kbd")).toHaveCount(0);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(first).toHaveAttribute("aria-selected", "true");
+
+  await page.keyboard.press("ControlOrMeta+k");
+  await search.fill("merge queue");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Queue visits")).toHaveText("1");
 });
