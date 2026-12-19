@@ -420,11 +420,13 @@ impl Driver {
         for _ in 0..4096 {
             self.process.transport.lock().unwrap().step();
             let step = self.simulation.step();
-            let idle = step == Step::Complete && self.process.transport.lock().unwrap().finish();
+            // Sample before receiving: even the last arrival may wake a task
+            // and invalidate the runtime's Step::Stalled or Step::Complete.
+            let idle = matches!(step, Step::Stalled | Step::Complete)
+                && self.process.transport.lock().unwrap().settle_at_idle();
             self.observe_step(scenario)?;
-            if idle {
-                scenario.quiescent(&self.process)?;
-                return self.report();
+            if !idle {
+                continue;
             }
             if step == Step::Stalled {
                 return Err(Violation::new(
@@ -432,6 +434,8 @@ impl Driver {
                     "pending tasks have no wakeups",
                 ));
             }
+            scenario.quiescent(&self.process)?;
+            return self.report();
         }
         Err(Violation::new(
             "step-budget",

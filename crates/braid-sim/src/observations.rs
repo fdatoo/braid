@@ -13,7 +13,7 @@ pub enum MessageFault {
     Duplicate,
     /// Hold the message for this many driver steps, independently of wall time.
     Delay(u8),
-    /// Hold the message behind the next send. Release at idle if it has no successor.
+    /// Hold the message behind the next send. Release at drain idle if it has no successor.
     Reorder,
 }
 
@@ -61,9 +61,15 @@ impl Transport {
         std::mem::take(&mut self.arrivals)
     }
 
-    pub fn finish(&mut self) -> bool {
+    /// Called when the runtime has no work. A queued arrival can wake a
+    /// sender that overtakes the held tail, so only flush the tail once the
+    /// other messages have been processed.
+    pub fn settle_at_idle(&mut self) -> bool {
+        if !self.delayed.is_empty() || !self.arrivals.is_empty() {
+            return false;
+        }
         self.arrivals.extend(self.held.take());
-        self.delayed.is_empty()
+        self.arrivals.is_empty()
     }
 }
 

@@ -52,7 +52,10 @@ only then records it in `Report::received_events`. It also monitors the
 committed log independently after every step and, at quiescence, requires
 at least one receipt or explicit drop for every committed row.
 It does not prune history. Supply a finite workload that lets its tasks
-complete; a stalled or endlessly runnable executor is not quiescence.
+complete. During the final drain, transport arrivals can wake otherwise
+stalled tasks. If no other messages remain, a held reorder tail is released
+even when a task is waiting for it. Tasks still blocked with no wakeups
+after the transport drains fail the run.
 
 For user-facing isolation, register distinct canaries under fixture owners
 before issuing requests. Call `Process::observe_response` with each client's

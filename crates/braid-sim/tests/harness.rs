@@ -4,9 +4,10 @@ use braid_db::{
     AuditAction, Db, Mutation, OutboxEvent, OutboxKind, OutboxSeq, PageLimit, PageRequest, Request,
     SetupTokenHash,
 };
-use braid_rt::Runtime;
+use braid_rt::{Runtime, oneshot};
 use braid_sim::{Action, Check, Fault, MessageFault, Process, Scenario, Violation, example, run};
 use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn example_replays_trace_fingerprint_and_deliveries() {
@@ -125,6 +126,68 @@ fn quiescence_delivers_the_delayed_or_reordered_tail() {
         assert_eq!(report.delivered(), [seq(1)]);
         assert_eq!(report.received_events(), [event(seq(1))]);
         assert!(report.dropped().is_empty());
+    }
+}
+
+#[derive(Default)]
+struct AwaitReceipt {
+    acknowledge: Option<oneshot::Sender<OutboxEvent>>,
+    completed: Arc<Mutex<Option<OutboxEvent>>>,
+}
+
+impl Scenario for AwaitReceipt {
+    type Operation = ();
+
+    fn submit(&mut self, process: &Process, _: &()) -> Check {
+        let (acknowledge, received) = oneshot::channel();
+        self.acknowledge = Some(acknowledge);
+        let completed = Arc::clone(&self.completed);
+        let process = process.clone();
+        process.runtime.clone().spawn_detached(async move {
+            let commit = process.db.append_outbox(mutation()).await.unwrap();
+            process.send_event(event(commit.seq));
+            let confirmed = received.await.unwrap();
+            *completed.lock().unwrap() = Some(confirmed);
+        });
+        Ok(())
+    }
+
+    fn receive_event(&mut self, event: &OutboxEvent) -> Check {
+        self.acknowledge
+            .take()
+            .unwrap()
+            .send(event.clone())
+            .unwrap();
+        Ok(())
+    }
+
+    fn quiescent(&mut self, _: &Process) -> Check {
+        if *self.completed.lock().unwrap() != Some(event(seq(1))) {
+            return Err(Violation::new(
+                "test-completion",
+                "task did not consume the receipt",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn delayed_or_held_receiver_wake_completes_a_pending_task() {
+    for fault in [
+        MessageFault::Delay(1),
+        MessageFault::Delay(7),
+        MessageFault::Reorder,
+    ] {
+        let stream = [
+            Action::Fault(Fault::Message(fault)),
+            Action::Operation(()),
+            Action::Poll,
+        ];
+        let report = run(42, &stream, AwaitReceipt::default).unwrap_or_else(|err| {
+            panic!("{fault:?}: {err}");
+        });
+        assert_eq!(report.received_events(), [event(seq(1))]);
     }
 }
 
