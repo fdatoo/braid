@@ -272,6 +272,8 @@ dependencies = [
 name = "braid-sim"
 version = "0.1.0"
 dependencies = [
+ "braid-api",
+ "braid-authz",
  "braid-blob",
  "braid-db",
  "braid-db-mem",

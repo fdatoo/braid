@@ -1,4 +1,4 @@
-use std::{ffi::OsString, process::ExitCode};
+use std::{ffi::OsString, fmt::Display, process::ExitCode};
 
 const USAGE: &str = "Usage: cargo xtask sim --seed <unsigned 64-bit integer>";
 
@@ -15,20 +15,30 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    match braid_sim::example::replay(seed) {
-        Ok(report) => {
-            println!(
-                "Adapter smoke seed {seed}: trace {:016x}, delivered: {}, dropped: {} (M0 handlers pending)",
-                report.trace_hash(),
-                report.delivered().len(),
-                report.dropped().len(),
-            );
-            ExitCode::SUCCESS
-        }
-        Err(failure) => {
-            eprintln!("{failure}");
-            eprintln!("Replay: cargo xtask sim --seed {seed}");
-            ExitCode::FAILURE
-        }
+    let adapter = match braid_sim::example::replay(seed) {
+        Ok(report) => report,
+        Err(failure) => return failed("Adapter smoke", seed, failure),
+    };
+    let shell = match braid_sim::shell::replay(seed) {
+        Ok(report) => report,
+        Err(failure) => return failed("Health and session shell", seed, failure),
+    };
+    for (name, report) in [
+        ("Adapter smoke", adapter),
+        ("Health and session shell", shell),
+    ] {
+        println!(
+            "{name} seed {seed}: trace {:016x}, delivered: {}, dropped: {}",
+            report.trace_hash(),
+            report.delivered().len(),
+            report.dropped().len(),
+        );
     }
+    ExitCode::SUCCESS
+}
+
+fn failed(name: &str, seed: u64, failure: impl Display) -> ExitCode {
+    eprintln!("{name}: {failure}");
+    eprintln!("Replay: cargo xtask sim --seed {seed}");
+    ExitCode::FAILURE
 }

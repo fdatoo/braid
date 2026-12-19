@@ -5,12 +5,32 @@ and seed regenerate the same actions and executor schedule. The command
 prints the trace fingerprint and delivery counts or exits nonzero with
 the seed, failed check and minimized actions.
 
-The current command runs an adapter smoke workload. It uses the real
-`MemDb` to update instance settings, inspect audit rows, replay the committed
-outbox and persist a test consumer's checkpoint. It puts blobs through
-`MemoryBlobStore`. There are no M0 request handlers or live event-delivery
-services on this base. The example does not stand in for either one and
-does not close any M0 ledger row.
+The command runs two workloads independently on `rt-sim` with `MemDb` and
+`MemoryBlobStore`.
+
+- The adapter smoke workload updates instance settings, inspects audit rows,
+  replays the committed outbox, persists a test consumer's checkpoint and
+  writes a blob. It exercises the fault script without simulating a route.
+- The shell workload provisions an admin and a member with real session
+  rows and credentials minted using the simulated runtime. Before and
+  after restart it schedules the same mix of six client requests in seeded
+  orders: both own cookies, both crossed selector/bearer pairs, an anonymous
+  request and a request over the health route's body cap. It calls
+  `authenticate_web_session` on the current database for each supplied
+  cookie. Accepted snapshots supply the actor and principal to the
+  production `GET /healthz` entry in `ROUTES`, using injected `Services`.
+  Rejected cookies stop before dispatch, even though health is public.
+
+The shell workload derives private account canaries from the verifier's
+actual `User` snapshots after checking their fixture owners. Each request
+checks any later snapshot and the actual health JSON against the client
+fixture's independently known viewer. Health is public and does not
+return account data. This checks the available credential and dispatch
+boundaries, not a private account route or an HTTP transport adapter.
+The account and session grants are fixtures at the DB boundary, and a
+one-shot reader forwards their committed events to the simulator sink.
+Password and two-factor sign-in with crashes (BRA-58) and real subscriber
+delivery (BRA-40) still need separate workloads.
 
 ## Write a workload
 
@@ -64,8 +84,8 @@ viewer. The checker rejects another owner's canary, including in anonymous
 responses. It detects registered byte values, not every possible leak:
 register encodings the response uses and add scenario-specific checks for
 missing versus invisible resource equivalence and other indirect disclosure.
-The smoke workload has no route responses; the checker itself has positive
-and negative regression tests.
+The adapter smoke workload has no route responses; the checker itself has
+positive and negative regression tests.
 
 Use `Scenario::safety` for additional step checks and `Scenario::quiescent`
 for scenario-specific completion checks. A `Violation` names a check and its

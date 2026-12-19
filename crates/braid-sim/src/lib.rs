@@ -3,6 +3,7 @@
 pub mod example;
 mod observations;
 mod seed;
+pub mod shell;
 
 pub use observations::MessageFault;
 pub use seed::Seed;

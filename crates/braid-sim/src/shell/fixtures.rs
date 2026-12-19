@@ -1,0 +1,207 @@
+use super::Account;
+use crate::{Process, Violation};
+use braid_api::credentials::{
+    CredentialKind, CredentialSubject, MintedCredential, authenticate_web_session, mint,
+};
+use braid_db::{
+    AccountStatus, Db, DbError, InstanceRole, LoginKey, Mutation, NewUser, NewWebSession,
+    PageLimit, PageRequest, PasswordAttempt, PasswordHash, PasswordProof, Request, SetupTokenHash,
+    SignInOutcome, User, WebSession, WebSessionHash,
+};
+use braid_rt::Clock;
+use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
+use std::net::Ipv4Addr;
+
+impl Account {
+    pub(super) fn id(self) -> UserId {
+        UserId::from_timestamp(Timestamp::from_unix_micros(0), [self.number(); 10]).unwrap()
+    }
+
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::Admin => Self::Member,
+            Self::Member => Self::Admin,
+        }
+    }
+
+    pub(super) fn matches(self, user: &User) -> bool {
+        let role = match self {
+            Self::Admin => InstanceRole::Admin,
+            Self::Member => InstanceRole::Member,
+        };
+        user.id == self.id()
+            && user.role == role
+            && user.status == AccountStatus::Enabled
+            && user.username.as_str() == self.login()
+            && user.email.as_ref().map(LoginKey::as_str) == Some(self.email())
+    }
+
+    fn number(self) -> u8 {
+        match self {
+            Self::Admin => 1,
+            Self::Member => 2,
+        }
+    }
+
+    fn login(self) -> &'static str {
+        match self {
+            Self::Admin => "dst-indigoadmin",
+            Self::Member => "dst-saffronmember",
+        }
+    }
+
+    fn email(self) -> &'static str {
+        match self {
+            Self::Admin => "admin-private@indigo.example",
+            Self::Member => "member-private@saffron.example",
+        }
+    }
+
+    fn user(self) -> NewUser {
+        NewUser {
+            id: self.id(),
+            username: LoginKey::new(self.login()).unwrap(),
+            email: LoginKey::new(self.email()),
+            password: PasswordHash::from_phc("simulator fixture, not a password".into()),
+        }
+    }
+}
+
+pub(super) struct Cookie {
+    pub(super) id: WebSessionId,
+    pub(super) secret: MintedCredential,
+}
+
+impl Cookie {
+    fn mint(process: &Process, account: Account) -> Result<Self, Violation> {
+        let now = process.runtime.now();
+        let id = WebSessionId::from_timestamp(now, [account.number(); 10]).unwrap();
+        let expires_at = WebSession::for_grant(id, now)
+            .map_err(fixture_error)?
+            .expires_at;
+        let secret = mint(
+            CredentialKind::WebSession,
+            CredentialSubject::Account(account.id()),
+            Some(expires_at),
+            &process.runtime,
+        )
+        .map_err(|err| Violation::new("shell-fixture", err.to_string()))?;
+        Ok(Self { id, secret })
+    }
+
+    fn grant(&self) -> NewWebSession {
+        NewWebSession {
+            id: self.id,
+            hash: WebSessionHash::from_bytes(*self.secret.stored().digest().as_bytes()),
+        }
+    }
+}
+
+pub(super) struct Credentials {
+    admin: Cookie,
+    member: Cookie,
+}
+
+impl Credentials {
+    pub(super) fn cookie(&self, account: Account) -> &Cookie {
+        match account {
+            Account::Admin => &self.admin,
+            Account::Member => &self.member,
+        }
+    }
+}
+
+pub(super) async fn provision(process: &Process) -> Result<Credentials, Violation> {
+    use Account::{Admin, Member};
+
+    let db = &process.db;
+    let now = process.runtime.now();
+    let setup = [1; 32];
+    db.rotate_setup_token(request(1), SetupTokenHash::from_bytes(setup))
+        .await
+        .map_err(fixture_error)?;
+    let admin = Cookie::mint(process, Admin)?;
+    db.create_first_admin(
+        request(2),
+        SetupTokenHash::from_bytes(setup),
+        Admin.user(),
+        admin.grant(),
+    )
+    .await
+    .map_err(fixture_error)?;
+    let member_user = db
+        .create_user(
+            Mutation {
+                actor: Actor::User { user: Admin.id() },
+                request: request(3),
+            },
+            Member.user(),
+        )
+        .await
+        .map_err(fixture_error)?
+        .value;
+
+    // Seed a session with prepared proof at the trusted Db port. This is
+    // fixture setup, not a password verifier or a client authentication path.
+    let member = Cookie::mint(process, Member)?;
+    let proof = PasswordProof {
+        user: member_user.id,
+        auth_version: member_user.auth_version,
+        attempt: PasswordAttempt::new(member_user.username, Ipv4Addr::LOCALHOST.into()),
+        expires_at: Timestamp::from_unix_micros(
+            now.as_unix_micros().checked_add(1_000_000).unwrap(),
+        ),
+    };
+    let result = db
+        .create_web_session(request(4), proof, member.grant())
+        .await
+        .map_err(fixture_error)?;
+    if !matches!(result.value, SignInOutcome::Granted(session) if session.id == member.id) {
+        return Err(Violation::new(
+            "shell-fixture",
+            "member session grant failed",
+        ));
+    }
+
+    let credentials = Credentials { admin, member };
+    for account in [Admin, Member] {
+        let cookie = credentials.cookie(account);
+        let user = authenticate_web_session(db, cookie.id, cookie.secret.bearer())
+            .await
+            .map_err(fixture_error)?
+            .filter(|user| account.matches(user))
+            .ok_or_else(|| {
+                Violation::new("shell-fixture-authentication", format!("{account:?}"))
+            })?;
+        process.private_canary(account.id(), "account id", user.id.to_string().as_bytes());
+        process.private_canary(
+            account.id(),
+            "account login",
+            user.username.as_str().as_bytes(),
+        );
+        if let Some(email) = user.email {
+            process.private_canary(account.id(), "account email", email.as_str().as_bytes());
+        }
+    }
+
+    // Account for the seed transactions through the trusted simulator sink.
+    // This is a one-shot fixture reader, not a subscriber implementation.
+    let page = PageRequest {
+        after: None,
+        limit: PageLimit::new(PageLimit::MAX).unwrap(),
+    };
+    for event in db.read_outbox(page).await.map_err(fixture_error)?.items {
+        process.send_event(event);
+    }
+    Ok(credentials)
+}
+
+fn request(sample: u8) -> Request {
+    Request {
+        id: RequestId::from_timestamp(Timestamp::from_unix_micros(0), [sample; 10]).unwrap(),
+    }
+}
+
+fn fixture_error(error: DbError) -> Violation {
+    Violation::new("shell-fixture", error.to_string())
+}

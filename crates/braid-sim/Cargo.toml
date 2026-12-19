@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+braid-api = { path = "../braid-api" }
+braid-authz = { path = "../braid-authz" }
 braid-blob = { path = "../braid-blob" }
 braid-db = { path = "../braid-db" }
 braid-db-mem = { path = "../braid-db-mem" }
