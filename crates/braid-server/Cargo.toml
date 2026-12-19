@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 braid-api = { path = "../braid-api" }
 braid-db = { path = "../braid-db" }
+braid-db-sqlite = { path = "../braid-db-sqlite" }
 braid-rt.workspace = true
 rt-tokio = { path = "../braid-rt/rt-tokio" }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

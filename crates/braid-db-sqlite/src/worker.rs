@@ -256,7 +256,8 @@ impl WriteBatch<'_> {
     }
 }
 
-pub(crate) fn write_transaction<T>(
+#[cfg(test)]
+fn write_transaction<T>(
     conn: &mut Connection,
     operation: impl FnOnce(&Transaction<'_>) -> Result<T, DbError>,
 ) -> Result<T, DbError> {
