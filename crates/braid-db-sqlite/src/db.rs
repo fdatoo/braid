@@ -29,6 +29,12 @@ impl Db for SqliteDb {
         self.read(|tx| accounts::setup_token_metadata(tx)).await
     }
 
+    async fn check_setup_token(&self, presented: &SetupTokenHash) -> Result<(), DbError> {
+        let presented = SetupTokenHash::from_bytes(*presented.as_bytes());
+        self.read(move |tx| accounts::check_setup_token(tx, &presented))
+            .await
+    }
+
     async fn create_first_admin(
         &self,
         request: Request,

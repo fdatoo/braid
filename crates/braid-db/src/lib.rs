@@ -74,6 +74,16 @@ pub trait Db: Send + Sync {
         &self,
     ) -> impl Future<Output = Result<Option<SetupTokenMetadata>, DbError>> + Send;
 
+    /// Checks the setup token digest in constant time on one read snapshot,
+    /// before the service prepares the password hash. Returns `NotFound`
+    /// if the instance is claimed, or `AuthenticationRejected` if there is
+    /// no current match. The check neither consumes nor exposes the token.
+    /// The claim writer must independently recheck both conditions.
+    fn check_setup_token(
+        &self,
+        presented: &SetupTokenHash,
+    ) -> impl Future<Output = Result<(), DbError>> + Send;
+
     /// Claims an instance with no accounts. Checks the current setup digest in
     /// constant time, consumes it, creates the enabled admin, grants the web
     /// session and records the audit and outbox rows in one transaction.

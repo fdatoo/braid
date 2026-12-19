@@ -109,13 +109,23 @@ pub async fn credential_lifecycle_with_checkpoint<D: Db>(
     let clock = TestClock::new(rt);
     let db = open(clock.clone()).await;
     assert_eq!(db.setup_token_metadata().await.unwrap(), None);
+    assert!(matches!(
+        db.check_setup_token(&setup_token(1)).await,
+        Err(DbError::AuthenticationRejected)
+    ));
     db.rotate_setup_token(request(1), setup_issued(1))
         .await
         .unwrap();
+    db.check_setup_token(&setup_token(1)).await.unwrap();
     clock.set(NOW + 1);
     db.rotate_setup_token(request(2), setup_issued(2))
         .await
         .unwrap();
+    assert!(matches!(
+        db.check_setup_token(&setup_token(1)).await,
+        Err(DbError::AuthenticationRejected)
+    ));
+    db.check_setup_token(&setup_token(2)).await.unwrap();
     assert_eq!(
         db.setup_token_metadata().await.unwrap(),
         Some(SetupTokenMetadata {
@@ -134,6 +144,10 @@ pub async fn credential_lifecycle_with_checkpoint<D: Db>(
         .unwrap();
     assert_eq!(grant.value.display_hint, [1; 4]);
     assert_eq!(db.setup_token_metadata().await.unwrap(), None);
+    assert!(matches!(
+        db.check_setup_token(&setup_token(2)).await,
+        Err(DbError::NotFound)
+    ));
     assert_eq!(
         db.list_web_sessions(user_id(1), page(None, 1))
             .await

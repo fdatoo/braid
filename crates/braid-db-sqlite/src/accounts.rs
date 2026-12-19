@@ -64,6 +64,29 @@ pub(crate) fn setup_token_metadata(
     .map_err(storage)
 }
 
+fn setup_token_matches(tx: &Transaction<'_>, presented: &SetupTokenHash) -> Result<bool, DbError> {
+    let stored = tx
+        .query_row(
+            "SELECT setup_digest FROM settings_instance WHERE id = 1",
+            [],
+            |row| row.get::<_, Option<[u8; 32]>>(0),
+        )
+        .map_err(storage)?;
+    Ok(stored.is_some_and(|digest| presented.ct_eq(&SetupTokenHash::from_bytes(digest))))
+}
+
+pub(crate) fn check_setup_token(
+    tx: &Transaction<'_>,
+    presented: &SetupTokenHash,
+) -> Result<(), DbError> {
+    if is_claimed(tx)? {
+        return Err(DbError::NotFound);
+    }
+    setup_token_matches(tx, presented)?
+        .then_some(())
+        .ok_or(DbError::AuthenticationRejected)
+}
+
 pub(crate) fn create_first_admin(
     tx: &Transaction<'_>,
     now: Timestamp,
@@ -72,17 +95,7 @@ pub(crate) fn create_first_admin(
     new_user: NewUser,
     session: NewWebSession,
 ) -> Result<Committed<WebSession>, DbError> {
-    if is_claimed(tx)? {
-        return Err(DbError::AuthenticationRejected);
-    }
-    let stored = tx
-        .query_row(
-            "SELECT setup_digest FROM settings_instance WHERE id = 1",
-            [],
-            |row| row.get::<_, Option<[u8; 32]>>(0),
-        )
-        .map_err(storage)?;
-    if !stored.is_some_and(|digest| token.ct_eq(&SetupTokenHash::from_bytes(digest))) {
+    if is_claimed(tx)? || !setup_token_matches(tx, &token)? {
         return Err(DbError::AuthenticationRejected);
     }
     let user = insert_user(tx, new_user, InstanceRole::Admin)?;

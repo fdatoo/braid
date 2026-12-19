@@ -146,6 +146,13 @@ fn storage_error(message: &'static str) -> DbError {
     DbError::Storage(Box::new(io::Error::other(message)))
 }
 
+fn setup_token_matches(state: &State, presented: &SetupTokenHash) -> bool {
+    state
+        .setup_token
+        .as_ref()
+        .is_some_and(|row| row.hash.ct_eq(presented))
+}
+
 impl Db for MemDb {
     async fn is_claimed(&self) -> Result<bool, DbError> {
         self.read(|state| Ok(!state.accounts.is_empty()))
@@ -181,6 +188,17 @@ impl Db for MemDb {
         self.read(|state| Ok(state.setup_token.as_ref().map(|row| row.metadata)))
     }
 
+    async fn check_setup_token(&self, presented: &SetupTokenHash) -> Result<(), DbError> {
+        self.read(|state| {
+            if !state.accounts.is_empty() {
+                return Err(DbError::NotFound);
+            }
+            setup_token_matches(state, presented)
+                .then_some(())
+                .ok_or(DbError::AuthenticationRejected)
+        })
+    }
+
     async fn create_first_admin(
         &self,
         request: Request,
@@ -194,12 +212,7 @@ impl Db for MemDb {
                 request,
             },
             |state, now| {
-                if !state.accounts.is_empty()
-                    || !state
-                        .setup_token
-                        .as_ref()
-                        .is_some_and(|row| row.hash.ct_eq(&token))
-                {
+                if !state.accounts.is_empty() || !setup_token_matches(state, &token) {
                     return Err(DbError::AuthenticationRejected);
                 }
                 state.setup_token = None;
