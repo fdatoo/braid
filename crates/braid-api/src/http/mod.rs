@@ -12,6 +12,8 @@
 //! header names and values gets a typed `431 headers_too_large`, before
 //! authentication or body processing. Repeated values retained by the parser
 //! count individually.
+//! Rate-limited requests get a typed `429 rate_limited` and a `Retry-After`
+//! delay in seconds from the HTTP limiter.
 //! Missing and hidden resources share the same 404 response; a rejected
 //! credential produces a distinct 401.
 //!
@@ -26,6 +28,7 @@
 
 mod input;
 mod io;
+mod limits;
 mod output;
 mod routes;
 mod server;
@@ -37,4 +40,5 @@ pub use crate::request_meta::{
     DEFAULT_PAGE_SIZE, IdempotencyKey, MAX_CURSOR_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_PAGE_SIZE,
     Page, PageRequest, Version,
 };
+pub use limits::{BucketPolicy, RateLimits};
 pub use server::{AnonymousOnly, DEFAULT_PORT, Server, Verified, Verifier, VerifyRequest};

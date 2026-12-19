@@ -31,8 +31,11 @@ For each seed it also checks live credential revocation (WA-5) and concurrent
 in-memory database operations on the seeded scheduler, including races to
 redeem TOTP steps, recovery codes and invites (AD-5). The outbox subscriber
 test restarts after commit and again after sending an effect without a
-checkpoint. These checks do not exercise the full sign-in flow. To replay
-only the simulator workload, run `cargo xtask sim --seed <seed>`.
+checkpoint. The HTTP workload
+checks request caps and deadlines, rate-limit refill and admission before
+resource or password work (AD-4, OP-1). These checks do not exercise the
+full sign-in flow. To replay only the simulator workload,
+run `cargo xtask sim --seed <seed>`.
 
 `just pbt` also tests every ordered pair of credential purposes (WA-6).
 Only a bearer minted for the receiving operation's purpose can verify.

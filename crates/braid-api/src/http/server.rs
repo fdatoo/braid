@@ -1,4 +1,9 @@
-use super::{input, io::HyperIo, output, routes};
+use super::{
+    input,
+    io::HyperIo,
+    limits::{Limiter, RateLimits, RetryAfter},
+    output, routes,
+};
 use crate::{
     CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, RequestMetadata, Route, RouteSpec,
     Services,
@@ -56,8 +61,9 @@ pub struct Verified {
 }
 
 /// Verifies credentials and CSRF through the application services. Rejected
-/// credentials must return `Unauthenticated`, never an anonymous actor. The
-/// transport imposes the route deadline on this work too.
+/// credentials must return `Unauthenticated`, never an anonymous actor. Do
+/// not verify passwords here: that is sign-in handler work under separate
+/// rate limits. The transport imposes the route deadline on this work too.
 pub trait Verifier: Send + Sync {
     /// Establish request identity and CSRF proof before dispatch.
     fn verify(
@@ -96,17 +102,30 @@ pub struct Server<R: Runtime, D, V> {
     listener: R::TcpListener,
     db: D,
     verifier: V,
+    rate_limits: RateLimits,
 }
 
 impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
-    /// Bind on the given address with the production route inventory. Port
-    /// zero selects an ephemeral port in both runtime implementations.
+    /// Bind with the production route inventory and default HTTP limits.
+    /// Port zero selects an ephemeral port in both runtime implementations.
     pub async fn bind(rt: R, address: SocketAddr, db: D, verifier: V) -> io::Result<Self> {
+        Self::bind_with_rate_limits(rt, address, db, verifier, RateLimits::default()).await
+    }
+
+    /// Bind with operator-configured HTTP limits.
+    pub async fn bind_with_rate_limits(
+        rt: R,
+        address: SocketAddr,
+        db: D,
+        verifier: V,
+        rate_limits: RateLimits,
+    ) -> io::Result<Self> {
         Ok(Self {
             listener: rt.listen_tcp(address).await?,
             rt,
             db,
             verifier,
+            rate_limits,
         })
     }
 
@@ -123,11 +142,13 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             mut listener,
             db,
             verifier,
+            rate_limits,
         } = self;
         let app = App {
             rt: &rt,
             services: Services { db: &db },
             verifier: &verifier,
+            limiter: Limiter::new(rate_limits),
         };
         let mut active = FuturesUnordered::new();
         loop {
@@ -161,6 +182,24 @@ pub(super) struct App<'a, R, D: Db, V> {
     pub(super) rt: &'a R,
     pub(super) services: Services<'a, D>,
     pub(super) verifier: &'a V,
+    pub(super) limiter: Limiter,
+}
+
+enum DispatchError {
+    Api(ErrorCode),
+    Limited(RetryAfter),
+}
+
+impl From<ErrorCode> for DispatchError {
+    fn from(code: ErrorCode) -> Self {
+        Self::Api(code)
+    }
+}
+
+impl From<RetryAfter> for DispatchError {
+    fn from(delay: RetryAfter) -> Self {
+        Self::Limited(delay)
+    }
 }
 
 impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
@@ -254,12 +293,16 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                     self.dispatch(route, &head, body, id, peer),
                 )
                 .await
-                .unwrap_or(Err(ErrorCode::DeadlineExceeded)),
-            Err(error) => Err(error),
+                .unwrap_or(Err(ErrorCode::DeadlineExceeded.into())),
+            Err(error) => Err(error.into()),
         };
         let (response, error) = match result {
             Ok(json) => (output::success(id, json), None),
-            Err(code) => (output::error(id, code), Some(code)),
+            Err(DispatchError::Api(code)) => (output::error(id, code), Some(code)),
+            Err(DispatchError::Limited(delay)) => (
+                output::rate_limited(id, delay),
+                Some(ErrorCode::RateLimited),
+            ),
         };
         let path = matched.ok().map(|route| route.spec().path);
         tracing::info!(request_id = %id, route = ?path, status = response.status().as_u16(), ?error, "HTTP request");
@@ -273,8 +316,10 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         body: B,
         id: RequestId,
         peer: SocketAddr,
-    ) -> Result<Vec<u8>, ErrorCode> {
+    ) -> Result<Vec<u8>, DispatchError> {
         let spec = route.spec();
+        let ip = peer.ip();
+        self.limiter.before_verify(spec.rate, ip, self.rt)?;
         let verified = self
             .verifier
             .verify(VerifyRequest {
@@ -284,10 +329,17 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 uri: &head.uri,
                 headers: &head.headers,
             })
-            .await?;
+            .await;
+        let actor = match &verified {
+            Ok(verified) => &verified.actor,
+            Err(ErrorCode::Unauthenticated) => &Actor::Anonymous,
+            Err(code) => return Err((*code).into()),
+        };
+        self.limiter.after_verify(spec.rate, ip, actor, self.rt)?;
+        let verified = verified?;
         crate::registry::require_credentials(spec, &verified.actor)?;
         if spec.csrf == CsrfPolicy::Required && verified.csrf != CsrfProof::Verified {
-            return Err(ErrorCode::Forbidden);
+            return Err(ErrorCode::Forbidden.into());
         }
         let if_match = if spec.requires_if_match {
             Some(input::if_match(&head.headers)?)
@@ -295,7 +347,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             // Never silently run an unconditional write when the caller
             // supplied a precondition this route does not implement.
             if !spec.method.is_safe() && head.headers.contains_key(header::IF_MATCH) {
-                return Err(ErrorCode::InvalidRequest);
+                return Err(ErrorCode::InvalidRequest.into());
             }
             None
         };
@@ -317,7 +369,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         if spec.request_type.is_some() {
             input::is_json(&head.headers)?;
             if head.headers.contains_key(header::CONTENT_ENCODING) {
-                return Err(ErrorCode::InvalidRequest);
+                return Err(ErrorCode::InvalidRequest.into());
             }
         }
         // Keep the transport-to-registry adaptation here so matching,
@@ -335,7 +387,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                     csrf: verified.csrf,
                     metadata: RequestMetadata {
                         id,
-                        peer_ip: peer.ip(),
+                        peer_ip: ip,
                         idempotency_key,
                         if_match,
                         page: page.as_ref(),
@@ -343,6 +395,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 },
             )
             .await
+            .map_err(Into::into)
     }
 }
 

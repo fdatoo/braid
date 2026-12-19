@@ -307,6 +307,33 @@ pub(super) struct CommentView {
 
 pub(super) const COMMENT_PATH: &str = "/api/v1/repos/{repo}/comments/{comment}";
 pub(super) const PAGE_PATH: &str = "/api/v1/fixture/pages";
+pub(crate) const SIGN_IN_PATH: &str = "/api/v1/fixture/sign-in";
+pub(crate) const SETUP_PATH: &str = "/api/v1/fixture/setup";
+
+thread_local! {
+    pub(crate) static RESOURCE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PASSWORD_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) async fn counted_instance(
+    services: &Services<'_, impl Db>,
+    ctx: &LoadContext<'_>,
+    body: &NoBody,
+) -> Result<Option<Loaded<'static, ()>>, ErrorCode> {
+    RESOURCE_LOADS.with(|n| n.set(n.get() + 1));
+    load_instance(services, ctx, body).await
+}
+
+pub(super) async fn counted_password_handler(
+    services: &Services<'_, impl Db>,
+    request: &AuthorizedRequest<'_>,
+    instance: (),
+    body: NoBody,
+) -> Result<Health, ErrorCode> {
+    // Stand in for submission to the expensive password worker.
+    PASSWORD_WORK.with(|n| n.set(n.get() + 1));
+    health(services, request, instance, body).await
+}
 const PARAMS: &[(&str, &str)] = &[("repo", "one"), ("comment", "7")];
 const BODY: &[u8] = br#"{"text":"edited"}"#;
 
@@ -589,6 +616,16 @@ fn openapi_documents_the_shared_error_envelope_and_correlation_id() {
     assert_eq!(error["headers"], responses["200"]["headers"]);
     let id = resolve(&doc, &header["schema"]);
     assert_eq!(*id, *resolve(&doc, &schema["properties"]["request_id"]));
+    let limited = resolve(&doc, &responses["429"]);
+    assert_eq!(limited["content"], error["content"]);
+    assert_eq!(
+        limited["headers"]["X-Request-Id"],
+        error["headers"]["X-Request-Id"]
+    );
+    assert_eq!(
+        limited["headers"]["Retry-After"]["schema"],
+        json!({"type": "integer", "minimum": 1})
+    );
     assert_eq!(resolve(&doc, id)["format"], "uuid");
 }
 

@@ -54,6 +54,18 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
+        /** @description The request exceeded a rate limit. */
+        RateLimited: {
+            headers: {
+                /** @description Delay in seconds before retrying, supplied by the HTTP rate limiter. */
+                "Retry-After"?: number;
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
     };
     parameters: never;
     requestBodies: never;
@@ -84,6 +96,7 @@ export interface operations {
                     "application/json": components["schemas"]["Health"];
                 };
             };
+            429: components["responses"]["RateLimited"];
             default: components["responses"]["ApiError"];
         };
     };

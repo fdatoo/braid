@@ -1,4 +1,8 @@
-use std::fmt;
+use braid_api::http::{BucketPolicy, RateLimits};
+use std::{
+    fmt,
+    num::{NonZeroU16, NonZeroU32},
+};
 use toml::{Table, Value};
 
 /// Instance configuration understood by this server.
@@ -14,6 +18,8 @@ pub struct Config {
     pub anonymous_access: bool,
     /// Whether the deployment has opted in to trusting reverse proxy headers.
     pub trust_proxy_headers: bool,
+    /// HTTP token bucket policies and per-pool key limit.
+    pub http_rate_limits: RateLimits,
 }
 
 impl Default for Config {
@@ -24,6 +30,7 @@ impl Default for Config {
             signup_open: false,
             anonymous_access: false,
             trust_proxy_headers: false,
+            http_rate_limits: RateLimits::default(),
         }
     }
 }
@@ -51,12 +58,76 @@ impl Config {
                 "trust_proxy_headers" => {
                     config.trust_proxy_headers = boolean("trust_proxy_headers", &value)?;
                 }
+                "http_rate_limits" => parse_rate_limits(&value, &mut config.http_rate_limits)?,
                 // TOML also permits quoted, arbitrary-length key names.
                 _ => return Err(ConfigError::UnknownKey(key.chars().take(64).collect())),
             }
         }
         Ok(config)
     }
+}
+
+fn parse_rate_limits(value: &Value, limits: &mut RateLimits) -> Result<(), ConfigError> {
+    let table = value.as_table().ok_or(ConfigError::InvalidKey {
+        key: "http_rate_limits",
+        expected: "a table",
+    })?;
+    for (key, value) in table {
+        let (name, bucket) = match key.as_str() {
+            "anonymous" => ("http_rate_limits.anonymous", &mut limits.anonymous),
+            "health" => ("http_rate_limits.health", &mut limits.health),
+            "read" => ("http_rate_limits.read", &mut limits.read),
+            "standard" => ("http_rate_limits.standard", &mut limits.standard),
+            "setup" => ("http_rate_limits.setup", &mut limits.setup),
+            "sign_in" => ("http_rate_limits.sign_in", &mut limits.sign_in),
+            "max_keys_per_pool" => {
+                limits.max_keys_per_pool = value
+                    .as_integer()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .and_then(NonZeroU16::new)
+                    .ok_or(ConfigError::InvalidKey {
+                        key: "http_rate_limits.max_keys_per_pool",
+                        expected: "an integer from 1 to 65535",
+                    })?;
+                continue;
+            }
+            _ => return Err(unknown_subkey("http_rate_limits", key)),
+        };
+        parse_bucket(name, value, bucket)?;
+    }
+    Ok(())
+}
+
+fn parse_bucket(
+    name: &'static str,
+    value: &Value,
+    bucket: &mut BucketPolicy,
+) -> Result<(), ConfigError> {
+    let table = value.as_table().ok_or(ConfigError::InvalidKey {
+        key: name,
+        expected: "a table with `burst` and/or `per_minute`",
+    })?;
+    for (key, value) in table {
+        let target = match key.as_str() {
+            "burst" => &mut bucket.burst,
+            "per_minute" => &mut bucket.per_minute,
+            _ => return Err(unknown_subkey(name, key)),
+        };
+        *target = value
+            .as_integer()
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(NonZeroU32::new)
+            .ok_or(ConfigError::InvalidKey {
+                key: name,
+                expected: "`burst` and `per_minute` integers from 1 to 4294967295",
+            })?;
+    }
+    Ok(())
+}
+
+fn unknown_subkey(table: &str, key: &str) -> ConfigError {
+    let key: String = key.chars().take(64).collect();
+    ConfigError::UnknownKey(format!("{table}.{key}"))
 }
 
 fn port(key: &'static str, value: &Value) -> Result<u16, ConfigError> {
@@ -158,5 +229,71 @@ mod tests {
         ));
         assert!(!error.to_string().contains("sensitive"));
         assert!(!format!("{error:?}").contains("sensitive"));
+    }
+
+    #[test]
+    fn http_rate_limit_overrides_preserve_unspecified_defaults() {
+        let config = Config::parse(
+            b"
+            [http_rate_limits]
+            max_keys_per_pool = 512
+            [http_rate_limits.setup]
+            burst = 2
+            [http_rate_limits.read]
+            per_minute = 2400
+        ",
+        )
+        .unwrap();
+        let defaults = RateLimits::default();
+        let expected = RateLimits {
+            max_keys_per_pool: NonZeroU16::new(512).unwrap(),
+            setup: BucketPolicy {
+                burst: NonZeroU32::new(2).unwrap(),
+                ..defaults.setup
+            },
+            read: BucketPolicy {
+                per_minute: NonZeroU32::new(2400).unwrap(),
+                ..defaults.read
+            },
+            ..defaults
+        };
+        assert_eq!(config.http_rate_limits, expected);
+        assert_eq!(
+            Config::parse(b"").unwrap().http_rate_limits,
+            RateLimits::default()
+        );
+    }
+
+    #[test]
+    fn invalid_rate_limits_fail_without_echoing_values() {
+        for (entry, key) in [
+            ("http_rate_limits = 'hidden'", "http_rate_limits"),
+            (
+                "http_rate_limits.max_keys_per_pool = 65536",
+                "http_rate_limits.max_keys_per_pool",
+            ),
+            ("http_rate_limits.setup.burst = 0", "http_rate_limits.setup"),
+            (
+                "http_rate_limits.sign_in.per_minute = -1",
+                "http_rate_limits.sign_in",
+            ),
+            (
+                "http_rate_limits.read.per_minute = 4294967296",
+                "http_rate_limits.read",
+            ),
+            (
+                "http_rate_limits.health.burst = 'hidden'",
+                "http_rate_limits.health",
+            ),
+            (
+                "http_rate_limits.anonymous.refil = 'hidden'",
+                "http_rate_limits.anonymous.refil",
+            ),
+            ("http_rate_limits.anon = 'hidden'", "http_rate_limits.anon"),
+        ] {
+            let error = Config::parse(entry.as_bytes()).unwrap_err();
+            assert!(error.to_string().contains(key));
+            assert!(!format!("{error:?} {error}").contains("hidden"));
+        }
     }
 }

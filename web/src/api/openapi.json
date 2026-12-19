@@ -24,6 +24,28 @@
             "$ref": "#/components/headers/RequestId"
           }
         }
+      },
+      "RateLimited": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        },
+        "description": "The request exceeded a rate limit.",
+        "headers": {
+          "Retry-After": {
+            "description": "Delay in seconds before retrying, supplied by the HTTP rate limiter.",
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        }
       }
     },
     "schemas": {
@@ -167,6 +189,9 @@
                 "$ref": "#/components/headers/RequestId"
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/ApiError"

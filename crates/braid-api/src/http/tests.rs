@@ -1,5 +1,7 @@
 use super::{
-    input, routes,
+    input,
+    limits::{Limiter, RateLimits},
+    routes,
     server::{App, match_request},
 };
 use crate::{
@@ -25,6 +27,7 @@ use std::{
     future::Future,
     hint::black_box,
     net::SocketAddr,
+    num::NonZeroU32,
     pin::pin,
     sync::{Arc, Mutex},
 };
@@ -89,6 +92,7 @@ async fn respond(
         rt,
         services: Services { db },
         verifier: auth,
+        limiter: Limiter::new(RateLimits::default()),
     };
     let id: RequestId = FIXTURE_ID.parse().unwrap();
     let peer: SocketAddr = "127.0.0.1:26000".parse().unwrap();
@@ -99,6 +103,140 @@ async fn respond(
         parts.headers,
         payload.collect().await.unwrap().to_bytes(),
     )
+}
+
+#[test]
+fn op_1_admission_precedes_body_loads_and_password_work() {
+    use super::BucketPolicy;
+    use crate::registry::tests::{PASSWORD_WORK, RESOURCE_LOADS, SETUP_PATH, SIGN_IN_PATH};
+    use braid_rt::Duration;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct CountVerifier(AtomicUsize);
+
+    impl Verifier for CountVerifier {
+        async fn verify(&self, request: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            let user = match request
+                .headers
+                .get(header::AUTHORIZATION)
+                .map(|h| h.as_bytes())
+            {
+                Some(b"fixture-user") => Some(OWNER.parse().unwrap()),
+                Some(b"fixture-other") => Some(FIXTURE_ID.parse().unwrap()),
+                Some(_) => return Err(ErrorCode::Unauthenticated),
+                None => None,
+            };
+            TestAuth(user).verify(request).await
+        }
+    }
+
+    simulate(|rt| async move {
+        let db = MemDb::new(rt.clone());
+        let verifier = CountVerifier::default();
+        let low = BucketPolicy::new(NonZeroU32::MIN, NonZeroU32::new(30).unwrap());
+        let app = App {
+            rt: &rt,
+            services: Services { db: &db },
+            verifier: &verifier,
+            limiter: Limiter::new(RateLimits {
+                anonymous: low,
+                read: low,
+                sign_in: low,
+                setup: low,
+                ..RateLimits::default()
+            }),
+        };
+        let counts = || {
+            (
+                verifier.0.load(Ordering::Relaxed),
+                RESOURCE_LOADS.get(),
+                PASSWORD_WORK.get(),
+            )
+        };
+        let send = |method, path, peer: &str, credential, body: &'static [u8]| {
+            let peer: SocketAddr = peer.parse().unwrap();
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("x-forwarded-for", "198.51.100.2");
+            if let Some(credential) = credential {
+                request = request.header(header::AUTHORIZATION, credential);
+            }
+            let request = request.body(Full::new(Bytes::from_static(body))).unwrap();
+            let route = match_request(&request);
+            app.respond(FIXTURE_ID.parse().unwrap(), peer, route, request)
+        };
+        let post = |path, peer, body| send(http::Method::POST, path, peer, None::<&str>, body);
+        let page = |peer, credential| {
+            send(
+                http::Method::GET,
+                "/api/v1/fixture/pages",
+                peer,
+                credential,
+                b"",
+            )
+        };
+        let one = "192.0.2.1:1234";
+        let one_mapped = "[::ffff:192.0.2.1]:5678";
+        let two = "192.0.2.2:1234";
+
+        assert_eq!(post(SIGN_IN_PATH, one, b"").await.status(), StatusCode::OK);
+        assert_eq!(counts(), (1, 1, 1));
+        let rejected = post(SIGN_IN_PATH, one_mapped, b"over the zero byte cap").await;
+        assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rejected.headers()[header::RETRY_AFTER], "2");
+        assert_eq!(counts(), (1, 1, 1));
+        assert_eq!(post(SETUP_PATH, one, b"").await.status(), StatusCode::OK);
+        assert_eq!(post(SIGN_IN_PATH, two, b"").await.status(), StatusCode::OK);
+        assert_eq!(counts(), (3, 3, 3));
+        let rejected = post(SETUP_PATH, one, b"").await;
+        assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(counts(), (3, 3, 3));
+
+        // A rejected credential spends anonymous budget, not a fresh bucket
+        // named by an unverified header. The next request cannot load anything.
+        assert_eq!(
+            page(one, Some("bogus")).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            page(one, None).await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(counts(), (5, 3, 3));
+        assert_eq!(page(two, None).await.status(), StatusCode::OK);
+        assert_eq!(
+            page(one, Some("fixture-user")).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            page(two, Some("fixture-user")).await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            page(one, Some("fixture-other")).await.status(),
+            StatusCode::OK
+        );
+        let standard = send(
+            http::Method::PATCH,
+            EDIT_PATH,
+            two,
+            Some("fixture-user"),
+            b"",
+        );
+        assert_eq!(standard.await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(counts(), (10, 6, 3));
+
+        rt.sleep(Duration::from_micros(1_500_000)).await;
+        let rejected = post(SIGN_IN_PATH, one, b"").await;
+        assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rejected.headers()[header::RETRY_AFTER], "1");
+        rt.sleep(Duration::from_micros(500_000)).await;
+        assert_eq!(post(SIGN_IN_PATH, one, b"").await.status(), StatusCode::OK);
+        assert_eq!(counts(), (11, 7, 4));
+    });
 }
 
 #[test]

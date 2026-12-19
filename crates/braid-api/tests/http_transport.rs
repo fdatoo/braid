@@ -2,7 +2,7 @@
 
 use braid_api::{
     CsrfProof,
-    http::{Server, Verified, Verifier, VerifyRequest},
+    http::{BucketPolicy, RateLimits, Server, Verified, Verifier, VerifyRequest},
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Duration, Runtime};
@@ -18,6 +18,7 @@ use std::{
     fmt,
     future::pending,
     net::SocketAddr,
+    num::NonZeroU32,
     pin::pin,
     sync::{Arc, Mutex},
 };
@@ -69,7 +70,7 @@ impl Subscriber for RequestLog {
 }
 
 impl RequestLog {
-    fn assert_431(&self, id: RequestId) {
+    fn assert_rejection(&self, id: RequestId, status: u16, code: ErrorCode) {
         let events = self.0.lock().unwrap();
         let id = id.to_string();
         let correlated: Vec<_> = events
@@ -79,8 +80,8 @@ impl RequestLog {
         assert_eq!(correlated.len(), 1, "{events:?}");
         let fields = &correlated[0].0;
         assert_eq!(fields["message"], "HTTP request");
-        assert_eq!(fields["status"], "431");
-        assert_eq!(fields["error"], "Some(HeadersTooLarge)");
+        assert_eq!(fields["status"], status.to_string());
+        assert_eq!(fields["error"], format!("Some({code:?})"));
     }
 
     fn len(&self) -> usize {
@@ -255,18 +256,18 @@ async fn exercise(rt: impl Runtime, test_timeouts: bool, log: RequestLog) {
             ),
         )
         .await;
-        log.assert_431(assert_error(
-            &too_many_headers,
+        log.assert_rejection(
+            assert_error(&too_many_headers, 431, ErrorCode::HeadersTooLarge),
             431,
             ErrorCode::HeadersTooLarge,
-        ));
+        );
         let oversized_headers =
             exchange(&rt, addr, &format!("{HEALTH}X-Wide: {fill}x\r\n\r\n")).await;
-        log.assert_431(assert_error(
-            &oversized_headers,
+        log.assert_rejection(
+            assert_error(&oversized_headers, 431, ErrorCode::HeadersTooLarge),
             431,
             ErrorCode::HeadersTooLarge,
-        ));
+        );
         assert_eq!(
             observed.lock().unwrap().len(),
             verified,
@@ -386,5 +387,113 @@ fn ad_4_simulated_http_caps_and_deadlines() {
             }
         }
         panic!("HTTP workload did not complete:\n{}", sim.trace());
+    });
+}
+
+async fn exercise_rate_limit(rt: impl Runtime, virtual_time: bool, log: RequestLog) {
+    let server = Server::bind_with_rate_limits(
+        rt.clone(),
+        "127.0.0.1:0".parse().unwrap(),
+        MemDb::new(rt.clone()),
+        TestVerifier(Arc::default()),
+        RateLimits {
+            health: BucketPolicy::new(
+                NonZeroU32::MIN,
+                NonZeroU32::new(if virtual_time { 60 } else { 1 }).unwrap(),
+            ),
+            ..RateLimits::default()
+        },
+    )
+    .await
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let client = async {
+        let first = exchange(&rt, addr, &format!("{HEALTH}\r\n")).await;
+        assert!(first.starts_with("HTTP/1.1 200 "), "{first:?}");
+        let limited = exchange(
+            &rt,
+            addr,
+            &format!(
+                "{HEALTH}Forwarded: for=198.51.100.2\r\n\
+                      X-Forwarded-For: 198.51.100.3\r\n\r\n"
+            ),
+        )
+        .await;
+        let id = assert_error(&limited, 429, ErrorCode::RateLimited);
+        assert_ne!(id, response_id(&first));
+        log.assert_rejection(id, 429, ErrorCode::RateLimited);
+        let retry_after: u64 = limited
+            .split_once("\r\n\r\n")
+            .unwrap()
+            .0
+            .lines()
+            .find_map(|line| line.strip_prefix("retry-after: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        if virtual_time {
+            assert_eq!(retry_after, 1);
+            rt.sleep(Duration::from_micros(999_999)).await;
+            let early = exchange(&rt, addr, &format!("{HEALTH}\r\n")).await;
+            assert_error(&early, 429, ErrorCode::RateLimited);
+            rt.sleep(Duration::from_micros(1)).await;
+            // Two connections contend for the single refilled token.
+            let wire = format!("{HEALTH}\r\n");
+            let (one, two) = join(exchange(&rt, addr, &wire), exchange(&rt, addr, &wire)).await;
+            let (accepted, denied) = if one.starts_with("HTTP/1.1 200 ") {
+                (one, two)
+            } else {
+                (two, one)
+            };
+            assert!(accepted.starts_with("HTTP/1.1 200 "), "{accepted:?}");
+            assert_error(&denied, 429, ErrorCode::RateLimited);
+        } else {
+            assert!((1..=60).contains(&retry_after), "{limited:?}");
+        }
+    };
+    match select(pin!(server.serve()), pin!(client)).await {
+        Either::Left((result, _)) => panic!("HTTP listener exited: {result:?}"),
+        Either::Right(((), _)) => {}
+    };
+}
+
+#[test]
+fn op_1_live_http_rate_limit() {
+    let executor = Executor::new().unwrap();
+    let rt = executor.handle();
+    let log = RequestLog::default();
+    tracing::subscriber::with_default(log.clone(), || {
+        executor.block_on(async {
+            rt.timeout(
+                Duration::from_secs(10),
+                exercise_rate_limit(rt.clone(), false, log),
+            )
+            .await
+            .unwrap();
+        });
+    });
+}
+
+#[test]
+fn op_1_simulated_http_rate_limit() {
+    let seed = std::env::var("BRAID_SEED").map_or(29, |seed| seed.parse().unwrap());
+    let mut sim = Simulation::new(seed);
+    let rt = sim.runtime();
+    let log = RequestLog::default();
+    rt.spawn_detached(exercise_rate_limit(rt.clone(), true, log.clone()));
+    // A workload without a subscriber can register a callsite with no
+    // interest while a parallel workload is still recording events.
+    tracing::subscriber::with_default(log, || {
+        for _ in 0..500 {
+            match sim.step() {
+                Step::Complete => return,
+                Step::Stalled => panic!("{}", sim.trace()),
+                _ => {}
+            }
+        }
+        panic!(
+            "HTTP rate limit workload did not complete:\n{}",
+            sim.trace()
+        );
     });
 }

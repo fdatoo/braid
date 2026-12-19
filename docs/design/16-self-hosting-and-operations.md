@@ -17,6 +17,30 @@ var/
 
 Secure defaults ship in every distribution, and the container image is tested with its defaults, not only the binary (WH-10): sign-up closed, anonymous access off, proxy headers untrusted, outbound requests to private addresses refused, hosted agents’ network off.
 
+### HTTP rate limits
+
+The `[http_rate_limits]` section in `braid.toml` is optional. Each bucket starts full, spends one token per request and refills continuously. The defaults are:
+
+| Table under `http_rate_limits` | `burst` | `per_minute` |
+| --- | ---: | ---: |
+| `anonymous` (ordinary unauthenticated traffic) | 12 | 60 |
+| `health` (probes) | 60 | 600 |
+| `read` (authenticated reads) | 120 | 1200 |
+| `standard` (other authenticated operations) | 30 | 120 |
+| `setup` | 4 | 8 |
+| `sign_in` | 6 | 12 |
+
+For example, this changes only the burst for authenticated reads:
+
+```toml
+[http_rate_limits.read]
+burst = 180
+```
+
+`burst` and `per_minute` must be positive 32-bit integers. `http_rate_limits.max_keys_per_pool` defaults to 4096 and accepts integers from 1 to 65535. Each class has its own key pool, with separate pools wherever the same class can track both addresses and authenticated actors. Once a pool is full, new keys receive 429 until a bucket refills completely and can be reused without resetting an active limit. Existing keys continue to use their own buckets.
+
+Anonymous traffic is keyed by the TCP peer IP, not by the source port, `Forwarded` or `X-Forwarded-For`. Traffic from a reverse proxy shares its address bucket. Setup and sign-in always spend that address budget for their class; the password verifier has separate limits. Buckets are local to the listener and clear on restart. There is no distributed quota.
+
 ## First-run setup
 
 `/setup` is reachable only while no account exists. While no account exists, each startup rotates the setup token, invalidates the previous token hash, and prints a fresh token to the server’s log, so a stranger who reaches a fresh instance first cannot claim it. Only a hash is stored, never a retrievable token. The first admin claim consumes the token and creates the admin account and a signed-in session in one transaction, then closes the setup routes (D48). The four steps on the canvas map to:

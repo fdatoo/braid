@@ -80,6 +80,17 @@ pub(crate) fn document(routes: &[Route]) -> Value {
                 "ApiError": {
                     "description": "An API error. A missing or invisible resource uses the same not_found code.",
                     "headers": request_id_header(),
+                    "content": json_content(error.clone()),
+                },
+                "RateLimited": {
+                    "description": "The request exceeded a rate limit.",
+                    "headers": {
+                        "X-Request-Id": { "$ref": "#/components/headers/RequestId" },
+                        "Retry-After": {
+                            "description": "Delay in seconds before retrying, supplied by the HTTP rate limiter.",
+                            "schema": { "type": "integer", "minimum": 1 },
+                        },
+                    },
                     "content": json_content(error),
                 },
             },
@@ -107,6 +118,7 @@ fn operation(
                 "content": json_content((spec.response_schema)(outputs)),
             },
             "default": { "$ref": "#/components/responses/ApiError" },
+            "429": { "$ref": "#/components/responses/RateLimited" },
         },
     });
     match spec.csrf {

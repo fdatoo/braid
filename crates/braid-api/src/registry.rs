@@ -39,8 +39,14 @@ impl Method {
 /// The transport also applies stricter limits to unauthenticated requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RateLimit {
-    /// Ordinary API requests.
+    /// Ordinary API operations that do not use another class.
     Standard,
+    /// Reads with a larger authenticated request budget.
+    Read,
+    /// Instance setup requests, gated by address before verification.
+    Setup,
+    /// Sign-in requests, gated by address before verification.
+    SignIn,
     /// Cheap infrastructure probes.
     Health,
 }
@@ -310,14 +316,44 @@ route_macro::routes! {
         Get tests::PAGE_PATH;
         action: Action::HealthRead,
         auth: Authentication::Public,
-        load: instance = load_instance,
+        load: instance = tests::counted_instance,
         body: empty,
         response: crate::request_meta::Page<tests::CommentView>,
-        rate: RateLimit::Standard,
+        rate: RateLimit::Read,
         deadline: Duration::from_secs(1),
         body_cap: 0,
         pagination: cursor,
         handle: tests::page,
+        replay: health_fixture,
+    }
+    #[cfg(test)]
+    TestSignIn {
+        Post tests::SIGN_IN_PATH;
+        action: Action::HealthRead,
+        auth: Authentication::Public,
+        load: instance = tests::counted_instance,
+        body: empty,
+        response: Health,
+        rate: RateLimit::SignIn,
+        deadline: Duration::from_secs(1),
+        body_cap: 0,
+        csrf_exempt: "Admission fixture with no browser credentials",
+        handle: tests::counted_password_handler,
+        replay: health_fixture,
+    }
+    #[cfg(test)]
+    TestSetup {
+        Post tests::SETUP_PATH;
+        action: Action::HealthRead,
+        auth: Authentication::Public,
+        load: instance = tests::counted_instance,
+        body: empty,
+        response: Health,
+        rate: RateLimit::Setup,
+        deadline: Duration::from_secs(1),
+        body_cap: 0,
+        csrf_exempt: "Admission fixture with no browser credentials",
+        handle: tests::counted_password_handler,
         replay: health_fixture,
     }
     #[cfg(test)]

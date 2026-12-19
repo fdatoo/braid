@@ -84,9 +84,9 @@ impl<'a> IdempotencyScope<'a> {
     }
 }
 
-/// Stable, credential-specific identity used for retry scoping. Changing grants
-/// does not change the identity; every retry still requires live authorization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Stable, credential-specific identity used for retry scoping and admission.
+/// Changing grants does not change the identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RetryActor {
     /// A signed-in user.
     User(UserId),
@@ -105,7 +105,7 @@ pub enum RetryActor {
 }
 
 impl RetryActor {
-    fn authenticated(actor: &Actor) -> Option<Self> {
+    pub(crate) fn authenticated(actor: &Actor) -> Option<Self> {
         Some(match *actor {
             Actor::Anonymous => return None,
             Actor::User { user } => Self::User(user),

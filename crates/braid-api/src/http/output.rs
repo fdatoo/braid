@@ -1,3 +1,4 @@
+use super::limits::RetryAfter;
 use braid_types::{ApiError, ErrorCode, RequestId};
 use bytes::Bytes;
 use http::{HeaderValue, Response, StatusCode, header};
@@ -7,6 +8,18 @@ pub(super) type WireResponse = Response<Full<Bytes>>;
 
 pub(super) fn success(id: RequestId, body: Vec<u8>) -> WireResponse {
     response(id, StatusCode::OK, body)
+}
+
+pub(super) fn rate_limited(id: RequestId, RetryAfter(seconds): RetryAfter) -> WireResponse {
+    let mut response = error(id, ErrorCode::RateLimited);
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        seconds
+            .to_string()
+            .parse()
+            .expect("decimal delay is a header value"),
+    );
+    response
 }
 
 pub(super) fn error(id: RequestId, code: ErrorCode) -> WireResponse {

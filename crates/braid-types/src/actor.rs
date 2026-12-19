@@ -90,7 +90,7 @@ impl Actor {
 }
 
 /// Braid components with their own system identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BraidComponent {
     /// The merge queue.
     Queue,
