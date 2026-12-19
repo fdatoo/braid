@@ -2,6 +2,13 @@ use super::*;
 use braid_types::Timestamp;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
+mod crash;
+
+fn run_test_writes(conn: &mut Connection, queue: &mut mpsc::Receiver<WriteJob>, clock: &dyn Clock) {
+    run_writes(conn, queue, clock, &WalCheckpoint::default());
+}
+
 #[derive(Default)]
 struct BatchClock(AtomicU64);
 
@@ -83,7 +90,7 @@ fn begin_immediate_rejects_a_write_before_running_it_if_the_file_is_locked() {
         panic!("operation ran without acquiring the write lock");
     });
     drop(send);
-    run_writes(&mut conn, &mut queue, &BatchClock::default());
+    run_test_writes(&mut conn, &mut queue, &BatchClock::default());
     assert!(matches!(
         result(rejected),
         Err(DbError::Storage(error))
@@ -95,7 +102,7 @@ fn begin_immediate_rejects_a_write_before_running_it_if_the_file_is_locked() {
     let (send, mut queue) = mpsc::channel(WRITE_QUEUE_CAPACITY);
     let next = enqueue(&send, |tx| execute(tx, "INSERT INTO writes VALUES (1)"));
     drop(send);
-    run_writes(&mut conn, &mut queue, &BatchClock::default());
+    run_test_writes(&mut conn, &mut queue, &BatchClock::default());
     result(next).unwrap();
     assert_eq!(rows(&reopen(&path)), [1]);
 }
@@ -121,7 +128,7 @@ fn sc_1_failed_operation_rolls_back_alone_and_shutdown_drains_the_batch() {
     let canceled = enqueue(&send, |tx| execute(tx, "INSERT INTO writes VALUES (4)"));
     drop(canceled);
     drop(send);
-    run_writes(&mut conn, &mut queue, &BatchClock::default());
+    run_test_writes(&mut conn, &mut queue, &BatchClock::default());
 
     let (first, failed) = result(last).unwrap();
     result(first).unwrap();
@@ -156,7 +163,7 @@ fn failed_outer_commit_overrides_sibling_success_and_conflict() {
         execute(tx, "INSERT INTO writes VALUES (3)")
     });
     drop(send);
-    run_writes(&mut conn, &mut queue, clock.as_ref());
+    run_test_writes(&mut conn, &mut queue, clock.as_ref());
 
     for reply in [first, reject, second] {
         assert!(matches!(result(reply), Err(DbError::CommitUnknown(_))));
@@ -189,7 +196,7 @@ fn sqlite_automatic_rollback_aborts_batch_without_running_next_job_outside_a_tra
         execute(tx, "INSERT INTO writes VALUES (3)")
     });
     drop(send);
-    run_writes(&mut conn, &mut queue, &BatchClock::default());
+    run_test_writes(&mut conn, &mut queue, &BatchClock::default());
 
     for reply in [first, reject, abort] {
         assert!(matches!(result(reply), Err(DbError::Storage(_))));
@@ -220,7 +227,7 @@ fn sc_1_commits_after_at_most_64_operations_even_with_a_nonempty_queue() {
     let reader = reopen(&path);
     let last = enqueue(&send, move |_| Ok(rows(&reader)));
     drop(send);
-    run_writes(&mut conn, &mut queue, &BatchClock::default());
+    run_test_writes(&mut conn, &mut queue, &BatchClock::default());
     for reply in replies {
         assert_eq!(result(reply).unwrap(), 1);
     }
@@ -254,7 +261,7 @@ fn sc_1_elapsed_budget_commits_the_batch_even_with_a_nonempty_queue() {
     let reader = reopen(&path);
     let last = enqueue(&send, move |_| Ok(rows(&reader)));
     drop(send);
-    run_writes(&mut conn, &mut queue, clock.as_ref());
+    run_test_writes(&mut conn, &mut queue, clock.as_ref());
 
     result(first).unwrap();
     result(second).unwrap();
