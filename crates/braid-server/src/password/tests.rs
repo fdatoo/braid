@@ -1,8 +1,9 @@
 use super::*;
+use braid_api::credentials::{CredentialKind, CredentialSubject, mint};
 use braid_api::identity::{Password, Protocol, hash_password};
 use braid_db::{
-    AuditAction, LoginKey, NewUser, NewWebSession, PageLimit, PageRequest, PasswordAttempt,
-    PasswordStatus, Request, SetupTokenHash, WebSessionHash,
+    AuditAction, IssuedCredential, LoginKey, NewUser, NewWebSession, PageLimit, PageRequest,
+    PasswordAttempt, PasswordStatus, Request, SetupTokenHash, WebSession, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration};
@@ -67,17 +68,42 @@ fn live_service_checks_real_and_dummy_records() {
     let db = Arc::new(MemDb::new(rt.clone()));
     let password = Password::new("correct password".into()).unwrap();
     let hash = hash_password(&password, &rt).unwrap();
-    let user = UserId::from_timestamp(rt.now(), [1; 10]).unwrap();
-    let setup = [1; 32];
+    let now = rt.now();
+    let user = UserId::from_timestamp(now, [1; 10]).unwrap();
+    let setup = mint(
+        CredentialKind::SetupToken,
+        CredentialSubject::Instance,
+        None,
+        &rt,
+    )
+    .unwrap();
+    let setup_hash = || SetupTokenHash::from_bytes(*setup.stored().digest().as_bytes());
+    let session_id = WebSessionId::from_timestamp(now, [1; 10]).unwrap();
+    let expires_at = WebSession::for_grant(session_id, now, [0; 4])
+        .unwrap()
+        .expires_at;
+    let cookie = mint(
+        CredentialKind::WebSession,
+        CredentialSubject::Account(user),
+        Some(expires_at),
+        &rt,
+    )
+    .unwrap();
     let service = PasswordService::new(Arc::clone(&db), rt.clone()).unwrap();
     executor
         .block_on(rt.timeout(DEADLINE, async {
-            db.rotate_setup_token(request().request, SetupTokenHash::from_bytes(setup))
-                .await
-                .unwrap();
+            db.rotate_setup_token(
+                request().request,
+                IssuedCredential {
+                    hash: setup_hash(),
+                    display_hint: setup.stored().metadata().display_hint,
+                },
+            )
+            .await
+            .unwrap();
             db.create_first_admin(
                 request().request,
-                SetupTokenHash::from_bytes(setup),
+                setup_hash(),
                 NewUser {
                     id: user,
                     username: LoginKey::new("admin").unwrap(),
@@ -85,8 +111,9 @@ fn live_service_checks_real_and_dummy_records() {
                     password: hash,
                 },
                 NewWebSession {
-                    id: WebSessionId::from_timestamp(rt.now(), [1; 10]).unwrap(),
-                    hash: WebSessionHash::from_bytes([2; 32]),
+                    id: session_id,
+                    hash: WebSessionHash::from_bytes(*cookie.stored().digest().as_bytes()),
+                    display_hint: cookie.stored().metadata().display_hint,
                 },
             )
             .await

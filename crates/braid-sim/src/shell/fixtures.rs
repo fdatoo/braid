@@ -4,9 +4,9 @@ use braid_api::credentials::{
     CredentialKind, CredentialSubject, MintedCredential, authenticate_web_session, mint,
 };
 use braid_db::{
-    AccountStatus, Db, DbError, InstanceRole, LoginKey, Mutation, NewUser, NewWebSession,
-    PageLimit, PageRequest, PasswordAttempt, PasswordHash, PasswordProof, Request, SetupTokenHash,
-    SignInOutcome, User, WebSession, WebSessionHash,
+    AccountStatus, Db, DbError, InstanceRole, IssuedCredential, LoginKey, Mutation, NewUser,
+    NewWebSession, PageLimit, PageRequest, PasswordAttempt, PasswordHash, PasswordProof, Request,
+    SetupTokenHash, SignInOutcome, User, WebSession, WebSessionHash,
 };
 use braid_rt::Clock;
 use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
@@ -76,7 +76,7 @@ impl Cookie {
     fn mint(process: &Process, account: Account) -> Result<Self, Violation> {
         let now = process.runtime.now();
         let id = WebSessionId::from_timestamp(now, [account.number(); 10]).unwrap();
-        let expires_at = WebSession::for_grant(id, now)
+        let expires_at = WebSession::for_grant(id, now, [0; 4])
             .map_err(fixture_error)?
             .expires_at;
         let secret = mint(
@@ -90,9 +90,11 @@ impl Cookie {
     }
 
     fn grant(&self) -> NewWebSession {
+        let stored = self.secret.stored();
         NewWebSession {
             id: self.id,
-            hash: WebSessionHash::from_bytes(*self.secret.stored().digest().as_bytes()),
+            hash: WebSessionHash::from_bytes(*stored.digest().as_bytes()),
+            display_hint: stored.metadata().display_hint,
         }
     }
 }
@@ -116,19 +118,28 @@ pub(super) async fn provision(process: &Process) -> Result<Credentials, Violatio
 
     let db = &process.db;
     let now = process.runtime.now();
-    let setup = [1; 32];
-    db.rotate_setup_token(request(1), SetupTokenHash::from_bytes(setup))
-        .await
-        .map_err(fixture_error)?;
-    let admin = Cookie::mint(process, Admin)?;
-    db.create_first_admin(
-        request(2),
-        SetupTokenHash::from_bytes(setup),
-        Admin.user(),
-        admin.grant(),
+    let setup = mint(
+        CredentialKind::SetupToken,
+        CredentialSubject::Instance,
+        None,
+        &process.runtime,
+    )
+    .map_err(|err| Violation::new("shell-fixture", err.to_string()))?;
+    let stored = setup.stored();
+    let setup_hash = || SetupTokenHash::from_bytes(*stored.digest().as_bytes());
+    db.rotate_setup_token(
+        request(1),
+        IssuedCredential {
+            hash: setup_hash(),
+            display_hint: stored.metadata().display_hint,
+        },
     )
     .await
     .map_err(fixture_error)?;
+    let admin = Cookie::mint(process, Admin)?;
+    db.create_first_admin(request(2), setup_hash(), Admin.user(), admin.grant())
+        .await
+        .map_err(fixture_error)?;
     let member_user = db
         .create_user(
             Mutation {
