@@ -87,3 +87,12 @@ fn ad_5_concurrent_invite() {
         open,
     ));
 }
+
+#[test]
+fn pending_password_sign_in() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::pending_password_sign_in(
+        &executor.handle(),
+        open,
+    ));
+}

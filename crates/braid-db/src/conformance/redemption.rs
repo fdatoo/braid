@@ -88,15 +88,6 @@ pub async fn ad_5_concurrent_invite<D: Db + 'static>(
     assert_changes(db.as_ref(), issued.seq, grants).await;
 }
 
-async fn claim(db: &impl Db) {
-    db.rotate_setup_token(request(1), setup_token(1))
-        .await
-        .unwrap();
-    db.create_first_admin(request(2), setup_token(1), new_user(1), session(1))
-        .await
-        .unwrap();
-}
-
 #[derive(Clone, Copy)]
 enum Factor {
     Totp,
@@ -267,45 +258,4 @@ async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) 
         PasswordStatus::Ready { remaining: 5 }
     );
     assert_changes(db.as_ref(), anchor.seq, rows).await;
-}
-
-fn audit_row(
-    seq: OutboxSeq,
-    id: u64,
-    actor: Actor,
-    action: AuditAction,
-    result: AuditResult,
-) -> AuditEntry {
-    AuditEntry {
-        seq,
-        request: request(id),
-        recorded_at: time(NOW),
-        actor,
-        action,
-        result,
-    }
-}
-
-fn denied_row(seq: OutboxSeq, id: u64, method: SignInMethod) -> AuditEntry {
-    audit_row(
-        seq,
-        id,
-        Actor::Anonymous,
-        AuditAction::SignInDenied(method),
-        AuditResult::Denied,
-    )
-}
-
-async fn assert_changes(db: &impl Db, anchor: OutboxSeq, mut expected: Vec<AuditEntry>) {
-    expected.sort_by_key(|entry| entry.seq);
-    assert_eq!(audit_since(db, Some(anchor)).await, expected);
-    let events: Vec<_> = expected
-        .into_iter()
-        .map(|entry| OutboxEvent {
-            seq: entry.seq,
-            actor: entry.actor,
-            kind: OutboxKind::Change(entry.action),
-        })
-        .collect();
-    assert_eq!(outbox_since(db, Some(anchor)).await, events);
 }

@@ -6,10 +6,12 @@
 //! real in-memory adapter as the separate reference for the generated workload.
 
 mod concurrency;
+mod pending_password;
 mod redemption;
 mod sequential;
 
 pub use concurrency::concurrent_m0_operations;
+pub use pending_password::pending_password_sign_in;
 pub use redemption::{
     ad_5_concurrent_invite, ad_5_concurrent_recovery_code, ad_5_concurrent_totp_step,
 };
@@ -207,6 +209,56 @@ fn settings(value: u64) -> InstanceSettings {
         ssh_port: NonZeroU16::new(2222).unwrap(),
         content_origin: (value % 2 == 1).then(|| "https://content.example.test".into()),
     }
+}
+
+async fn claim(db: &impl Db) {
+    db.rotate_setup_token(request(1), setup_token(1))
+        .await
+        .unwrap();
+    db.create_first_admin(request(2), setup_token(1), new_user(1), session(1))
+        .await
+        .unwrap();
+}
+
+fn audit_row(
+    seq: OutboxSeq,
+    id: u64,
+    actor: Actor,
+    action: AuditAction,
+    result: AuditResult,
+) -> AuditEntry {
+    AuditEntry {
+        seq,
+        request: request(id),
+        recorded_at: time(NOW),
+        actor,
+        action,
+        result,
+    }
+}
+
+fn denied_row(seq: OutboxSeq, id: u64, method: SignInMethod) -> AuditEntry {
+    audit_row(
+        seq,
+        id,
+        Actor::Anonymous,
+        AuditAction::SignInDenied(method),
+        AuditResult::Denied,
+    )
+}
+
+async fn assert_changes(db: &impl Db, anchor: OutboxSeq, mut expected: Vec<AuditEntry>) {
+    expected.sort_by_key(|entry| entry.seq);
+    assert_eq!(audit_since(db, Some(anchor)).await, expected);
+    let events: Vec<_> = expected
+        .into_iter()
+        .map(|entry| OutboxEvent {
+            seq: entry.seq,
+            actor: entry.actor,
+            kind: OutboxKind::Change(entry.action),
+        })
+        .collect();
+    assert_eq!(outbox_since(db, Some(anchor)).await, events);
 }
 
 async fn outbox_since(db: &impl Db, mut after: Option<OutboxSeq>) -> Vec<OutboxEvent> {
