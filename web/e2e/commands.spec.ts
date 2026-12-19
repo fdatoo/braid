@@ -1,30 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { fileURLToPath } from "node:url";
-import { createServer, searchForWorkspaceRoot, type ViteDevServer } from "vite";
-
-let server: ViteDevServer;
-let fixtureUrl: string;
-
-test.beforeAll(async () => {
-  // Exercise the real components in a browser before BRA-33 mounts them in
-  // the shell. The fixture is deliberately not a production route.
-  server = await createServer({
-    server: {
-      host: "127.0.0.1",
-      port: 0,
-      fs: { allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL("../../design/canvas", import.meta.url))] },
-    },
-  });
-  await server.listen();
-  fixtureUrl = new URL("/e2e/fixtures/commands.html", server.resolvedUrls!.local[0]).href;
-});
-
-test.afterAll(async () => {
-  await server?.close();
-});
 
 test.beforeEach(async ({ page }) => {
-  await page.goto(fixtureUrl);
+  await page.goto("/e2e/fixtures/commands.html");
 });
 
 test("commands run from the keyboard and the list keeps its selection and typeahead semantics", async ({ page }) => {
