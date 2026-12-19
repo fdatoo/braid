@@ -1,2 +1,2 @@
 [licenses]
-allow = ["AGPL-3.0-or-later", "Apache-2.0", "BSD-3-Clause", "MIT"]
+allow = ["AGPL-3.0-or-later", "Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
