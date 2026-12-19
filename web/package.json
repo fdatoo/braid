@@ -11,7 +11,7 @@
     "lint": "vitest run tools/lint/lint.test.ts && node tools/lint/cli.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "pnpm build && playwright test && BRAID_E2E_PREVIEW=1 playwright test e2e/app.spec.ts"
+    "test:e2e": "pnpm build && playwright test && BRAID_E2E_PREVIEW=1 playwright test"
   },
   "dependencies": {
     "@solidjs/router": "2.0.1",
