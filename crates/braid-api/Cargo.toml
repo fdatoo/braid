@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+argon2.workspace = true
 braid-authz = { path = "../braid-authz" }
 braid-db = { path = "../braid-db" }
 braid-rt.workspace = true
@@ -16,10 +17,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 braid-db-mem = { path = "../braid-db-mem" }
+proptest.workspace = true
 rt-sim = { path = "../braid-rt/rt-sim" }
+rt-tokio = { path = "../braid-rt/rt-tokio" }
 
 [lints]
 workspace = true

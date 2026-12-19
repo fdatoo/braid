@@ -1,0 +1,390 @@
+use super::*;
+use crate::credentials::CredentialKind;
+use braid_db::{
+    AccountStatus, AuditAction, AuditResult, Db, DbError, LoginKey, Mutation, NewUser,
+    NewWebSession, PageLimit, PageRequest, PasswordAttempt, PasswordHash, PasswordProof,
+    PasswordStatus, PendingPasswordHash, Request, SetupTokenHash, SignInMethod, WebSessionHash,
+};
+use braid_db_mem::MemDb;
+use braid_rt::{Clock, Duration, Runtime};
+use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
+use rt_sim::{SimRuntime, Simulation, Step};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr},
+};
+
+const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8));
+const SEEDS: [u64; 3] = [0, 1, 42];
+
+struct ScriptVerifier {
+    rt: SimRuntime,
+    matches: bool,
+}
+
+impl PasswordVerifier for ScriptVerifier {
+    async fn verify(&self, _job: PasswordVerification) -> io::Result<bool> {
+        self.rt.sleep(Duration::from_millis(2)).await;
+        Ok(self.matches)
+    }
+}
+
+fn user(n: u8) -> UserId {
+    UserId::from_timestamp(Timestamp::from_unix_micros(0), [n; 10]).unwrap()
+}
+
+fn request() -> Request {
+    Request {
+        id: RequestId::from_timestamp(Timestamp::from_unix_micros(0), [1; 10]).unwrap(),
+    }
+}
+
+fn mutation() -> Mutation {
+    Mutation {
+        request: request(),
+        actor: Actor::User { user: user(1) },
+    }
+}
+
+fn page<C>() -> PageRequest<C> {
+    PageRequest {
+        after: None,
+        limit: PageLimit::new(32).unwrap(),
+    }
+}
+
+fn attempt(login: &str) -> PasswordAttempt {
+    PasswordAttempt::new(LoginKey::new(login).unwrap(), SOURCE)
+}
+
+async fn provision(db: &MemDb) {
+    fn account(n: u8, login: &str) -> NewUser {
+        NewUser {
+            id: user(n),
+            username: LoginKey::new(login).unwrap(),
+            email: None,
+            password: PasswordHash::from_phc("scripted verifier fixture".into()),
+        }
+    }
+    db.rotate_setup_token(request(), SetupTokenHash::from_bytes([1; 32]))
+        .await
+        .unwrap();
+    db.create_first_admin(
+        request(),
+        SetupTokenHash::from_bytes([1; 32]),
+        account(1, "admin"),
+        NewWebSession {
+            id: WebSessionId::from_timestamp(Timestamp::from_unix_micros(0), [1; 10]).unwrap(),
+            hash: WebSessionHash::from_bytes([1; 32]),
+        },
+    )
+    .await
+    .unwrap();
+    db.create_user(mutation(), account(2, "person"))
+        .await
+        .unwrap();
+}
+
+async fn submit(
+    service: &PasswordSignIn,
+    db: &MemDb,
+    rt: &SimRuntime,
+    protocol: Protocol,
+    login: &str,
+    matches: bool,
+) -> Result<PasswordOutcome, PasswordSignInError> {
+    let body =
+        serde_json::to_vec(&serde_json::json!({"login": login, "password": "secret"})).unwrap();
+    service
+        .start(
+            db,
+            rt,
+            &ScriptVerifier {
+                rt: rt.clone(),
+                matches,
+            },
+            PasswordRequest {
+                request: request(),
+                source: SOURCE,
+                protocol,
+            },
+            PasswordSignInBody::parse_json(&body).unwrap(),
+        )
+        .await
+}
+
+fn settle(sim: &mut Simulation) {
+    for _ in 0..128 {
+        match sim.step() {
+            Step::Complete => return,
+            Step::Stalled => panic!("password workload stalled"),
+            Step::Polled | Step::AdvancedTime => {}
+        }
+    }
+    panic!("password workload did not settle");
+}
+
+fn simulate<F: Future<Output = ()> + Send + 'static>(
+    seed: u64,
+    workload: impl FnOnce(SimRuntime, MemDb) -> F,
+) {
+    let mut sim = Simulation::new(seed);
+    let runtime = sim.runtime();
+    let db = MemDb::new(runtime.clone());
+    runtime.spawn_detached(workload(runtime.clone(), db));
+    settle(&mut sim);
+}
+
+#[test]
+fn dst_d47_unknown_and_known_password_failures_are_observationally_identical() {
+    for seed in SEEDS {
+        for login in ["  Person ", " Unknown "] {
+            simulate(seed, async |rt, db| {
+                provision(&db).await;
+                let service = PasswordSignIn::default();
+                for expected in (1..=4).rev() {
+                    assert!(matches!(
+                        submit(&service, &db, &rt, Protocol::WebPassword, login, false).await.unwrap(),
+                        PasswordOutcome::InvalidCredentials { remaining } if remaining == expected
+                    ));
+                }
+                let deadline = Timestamp::from_unix_micros(900_010_000);
+                for _ in 0..2 {
+                    assert!(matches!(
+                        submit(&service, &db, &rt, Protocol::WebPassword, login, false).await.unwrap(),
+                        PasswordOutcome::Paused { until } if until == deadline
+                    ));
+                }
+                assert_eq!(rt.monotonic_micros(), 10_000);
+                assert_eq!(
+                    db.password_status(&attempt(login)).await.unwrap(),
+                    PasswordStatus::Paused { until: deadline }
+                );
+                let audit = db.list_audit(page()).await.unwrap();
+                assert_eq!(
+                    audit
+                        .items
+                        .iter()
+                        .filter(|entry| entry.action == AuditAction::PasswordFailure
+                            && entry.actor == Actor::Anonymous)
+                        .count(),
+                    5
+                );
+                assert!(
+                    db.list_web_sessions(user(2), page())
+                        .await
+                        .unwrap()
+                        .items
+                        .is_empty()
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn dst_ad_6_disabled_account_is_denied_before_or_during_password_verification() {
+    for seed in SEEDS {
+        for during_verification in [false, true] {
+            simulate(seed, async move |rt, db| {
+                provision(&db).await;
+                if during_verification {
+                    let (clock, writer) = (rt.clone(), db.clone());
+                    rt.spawn_detached(async move {
+                        clock.sleep(Duration::from_millis(1)).await;
+                        writer.disable_user(mutation(), user(2)).await.unwrap();
+                    });
+                } else {
+                    db.disable_user(mutation(), user(2)).await.unwrap();
+                }
+                let service = PasswordSignIn::default();
+                let decision = submit(&service, &db, &rt, Protocol::WebPassword, "person", true)
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    decision,
+                    PasswordOutcome::InvalidCredentials { .. }
+                ));
+                assert_eq!(
+                    db.lookup_login(attempt("person").login())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .user
+                        .status,
+                    AccountStatus::Disabled,
+                );
+                assert!(
+                    db.list_web_sessions(user(2), page())
+                        .await
+                        .unwrap()
+                        .items
+                        .is_empty()
+                );
+                let final_audit = db.list_audit(page()).await.unwrap().items.pop().unwrap();
+                let expected = if during_verification {
+                    AuditAction::SignInDenied(SignInMethod::Password)
+                } else {
+                    AuditAction::PasswordFailure
+                };
+                assert_eq!(final_audit.action, expected);
+                assert_eq!(final_audit.result, AuditResult::Denied);
+            });
+        }
+    }
+}
+
+#[test]
+fn wa_4_password_shell_never_checks_credentials_for_noninteractive_protocols() {
+    simulate(42, async |rt, db| {
+        let service = PasswordSignIn::default();
+        for protocol in [
+            Protocol::Git,
+            Protocol::Lfs,
+            Protocol::Api,
+            Protocol::Registry,
+        ] {
+            let decision = submit(&service, &db, &rt, protocol, "person", true)
+                .await
+                .unwrap();
+            assert!(matches!(decision, PasswordOutcome::UnsupportedProtocol));
+        }
+        assert_eq!(rt.monotonic_micros(), 0);
+        assert!(db.list_audit(page()).await.unwrap().items.is_empty());
+    });
+}
+
+#[test]
+fn dst_pending_password_bearer_is_exposed_only_after_commit_and_keeps_failures() {
+    simulate(42, async |rt, db| {
+        provision(&db).await;
+        let service = PasswordSignIn::default();
+        let attempt = attempt("person");
+        db.record_password_failure(request(), attempt.clone())
+            .await
+            .unwrap();
+        db.fail_next_transaction().unwrap();
+        let decision = submit(&service, &db, &rt, Protocol::WebPassword, "person", true).await;
+        assert!(matches!(
+            decision,
+            Err(PasswordSignInError::Database(DbError::Storage(_)))
+        ));
+        assert_eq!(db.list_audit(page()).await.unwrap().items.len(), 4);
+        assert_eq!(db.read_outbox(page()).await.unwrap().items.len(), 4);
+
+        let decision = submit(&service, &db, &rt, Protocol::WebPassword, "person", true)
+            .await
+            .unwrap();
+        let PasswordOutcome::Pending {
+            continuation,
+            expires_at,
+        } = decision
+        else {
+            panic!("failed to commit password continuation");
+        };
+        assert_eq!(expires_at, Timestamp::from_unix_micros(300_004_000));
+        let bearer = continuation.bearer();
+        let digest = CredentialKind::PendingPassword.digest(bearer).unwrap();
+        assert!(CredentialKind::WebSession.digest(bearer).is_none());
+        let auth_version = db
+            .lookup_login(attempt.login())
+            .await
+            .unwrap()
+            .unwrap()
+            .user
+            .auth_version;
+        let duplicate = db
+            .begin_password_sign_in(
+                request(),
+                PasswordProof {
+                    user: user(2),
+                    auth_version,
+                    attempt: attempt.clone(),
+                    expires_at,
+                },
+                PendingPasswordHash::from_bytes(*digest.as_bytes()),
+            )
+            .await;
+        assert!(matches!(duplicate, Err(DbError::Conflict)));
+        assert_eq!(
+            db.password_status(&attempt).await.unwrap(),
+            PasswordStatus::Ready { remaining: 4 }
+        );
+        let audit = db.list_audit(page()).await.unwrap().items;
+        assert_eq!(audit.len(), 5);
+        assert_eq!(audit[4].action, AuditAction::PasswordAccepted(user(2)));
+        assert_eq!(audit[4].actor, Actor::Anonymous);
+        assert_eq!(
+            db.read_outbox(page()).await.unwrap().items.len(),
+            audit.len()
+        );
+        assert!(
+            db.list_web_sessions(user(2), page())
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn dst_password_sign_in_crashes_before_commit_or_before_reply() {
+    for seed in SEEDS {
+        for after_commit in [false, true] {
+            let mut sim = Simulation::new(seed);
+            let rt = sim.runtime();
+            let db = MemDb::new(rt.clone());
+            let writer = db.clone();
+            let (send, mut reply) = braid_rt::oneshot::channel();
+            rt.clone().spawn_detached(async move {
+                provision(&writer).await;
+                let service = PasswordSignIn::default();
+                let outcome = submit(
+                    &service,
+                    &writer,
+                    &rt,
+                    Protocol::WebPassword,
+                    "person",
+                    true,
+                )
+                .await
+                .unwrap();
+                // Model transport delay after the handler returns.
+                rt.sleep(Duration::from_secs(1)).await;
+                let _ = send.send(outcome);
+            });
+            assert_eq!(sim.step(), Step::Polled);
+            if after_commit {
+                assert_eq!(sim.step(), Step::AdvancedTime);
+                assert_eq!(sim.step(), Step::Polled);
+            }
+            assert!(matches!(reply.try_recv(), Ok(None)));
+            sim.crash_and_restart(|clock| async move {
+                let recovered = db.crash_and_restart(clock).unwrap();
+                let audit = recovered.list_audit(page()).await.unwrap().items;
+                assert_eq!(audit.len(), 3 + usize::from(after_commit));
+                assert_eq!(
+                    recovered.read_outbox(page()).await.unwrap().items.len(),
+                    audit.len()
+                );
+                assert_eq!(
+                    audit
+                        .iter()
+                        .any(|entry| entry.action == AuditAction::PasswordAccepted(user(2))),
+                    after_commit,
+                );
+                assert!(
+                    recovered
+                        .list_web_sessions(user(2), page())
+                        .await
+                        .unwrap()
+                        .items
+                        .is_empty()
+                );
+            });
+            settle(&mut sim);
+            assert!(reply.try_recv().is_err());
+        }
+    }
+}

@@ -2,6 +2,7 @@
 //! authenticate the request and apply the route's limits before dispatch.
 
 pub mod credentials;
+pub mod identity;
 pub mod openapi;
 mod registry;
 mod route_macro;
