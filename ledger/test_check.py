@@ -145,6 +145,49 @@ quote! { #[test] fn wa_15_quoted() {} }
 ''')
             self.assertEqual(check.scan_root(root), {})
 
+    def test_rust_cfg_must_be_proven_enabled_in_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root / "crates/demo/src"
+            write(lib / "lib.rs", '''
+#[test]
+#[cfg(target_os = "none")]
+fn wa_3_absent_target() {}
+#[cfg(all(test, unix))]
+mod conditional {
+    #[test]
+    fn wa_4_inline_module() {}
+    mod extra;
+}
+#[cfg(not(feature = "optional"))]
+mod optional;
+#[cfg_attr(feature = "optional", cfg(any()))]
+mod conditional_attribute;
+#[cfg(test)]
+mod enabled;
+#[cfg(any(test, target_os = "none"))]
+#[cfg_attr(not(test), ignore)]
+#[test]
+fn wa_8_proven_enabled() {}
+''')
+            for path, name in [
+                ("conditional/extra.rs", "wa_5_inline_child"),
+                ("optional.rs", "wa_6_unknown_negation"),
+                ("conditional_attribute.rs", "wa_7_may_be_disabled"),
+                ("enabled.rs", "wa_9_enabled_module"),
+                ("optional/child.rs", "wa_10_disabled_ancestor"),
+                ("file_cfg.rs", "wa_11_disabled_file"),
+                ("arbitrary.rs", "wa_12_custom_path"),
+            ]:
+                write(lib / path, f"#[test]\nfn {name}() {{}}\n")
+            with (lib / "optional.rs").open("a") as handle:
+                handle.write("mod child;\n")
+            (lib / "file_cfg.rs").write_text('#![cfg(target_os = "none")]\n'
+                                             '#[test]\nfn wa_11_disabled_file() {}\n')
+            with (lib / "lib.rs").open("a") as handle:
+                handle.write('#[cfg(target_os = "none")]\n#[path = "arbitrary.rs"]\nmod renamed;\n')
+            self.assertEqual(set(check.scan_root(root)), {"WA-8", "WA-9"})
+
     def test_typescript_enabled_test_items(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -197,8 +240,32 @@ test.describe("Playwright suite skipped by callback", () => {
     test.fixme(true, "not ready");
     test("[OP-6] skipped with suite", () => {});
 });
+test.describe(makeTitle(), function () {
+    test.skip(true, "not ready");
+    test("[OP-5] skipped with suite", () => {});
+});
 ''')
             self.assertEqual(check.scan_root(root), {})
+
+    def test_typescript_requires_an_inline_callback_argument(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "web/demo.spec.ts", '''
+test("[WA-3] undefined", undefined);
+test("[WA-4] string", "() => {}");
+test("[WA-5] details only", { tag: "@smoke" });
+it("[WA-6] null", null);
+test.each([1])("[WA-7] call result", makeCallback());
+test("[WA-8] callback in wrong argument", undefined, () => {});
+test("[WA-9] options and placeholder", {}, false);
+test("[WA-10] not a callback", unresolvedName);
+test("[WA-11] immediately invoked", (() => {})());
+test("[WA-12] arrow", async x => x);
+test("[WA-13] function expression", function real() {});
+test("[WA-14] Playwright details", { tag: "@smoke" }, async ({ page }) => {});
+test.each([1])("[WA-15] table", (n: number) => check(n));
+''')
+            self.assertEqual(set(check.scan_root(root)), {"WA-12", "WA-13", "WA-14", "WA-15"})
 
     def test_tla_and_load_comment_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,6 +273,63 @@ test.describe("Playwright suite skipped by callback", () => {
         self.assertIn("MQ-1", evidence)
         self.assertEqual(len(evidence["SC-3"]), 1)
         self.assertEqual(evidence["SC-3"][0][0], "load")
+
+    def test_load_markers_must_be_dedicated_actual_comment_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "web/example.ts", r'''
+const template = `
+    // LOAD: [SC-1] fake
+    /* LOAD: [SC-2] fake */
+    ${`// LOAD: [SC-3] nested fake`}
+`;
+// Example: "// LOAD: [SC-4] quoted"
+/*
+ * LOAD: [SC-5] actual block comment
+ */
+const regex = /[/][/] LOAD: [SC-6]/;
+// LOAD: [SC-7] actual line comment
+''')
+            write(root / "web/example.tsx", '''
+// LOAD: [AD-1] actual file header
+const example = <div>
+    // LOAD: [AD-2] JSX text
+</div>;
+''')
+            write(root / "crates/demo/src/lib.rs", r'''
+const EXAMPLE: &str = r#"
+// LOAD: [RP-1] raw string
+/* LOAD: [RP-2] raw string */
+"#;
+let_not_code! { /* LOAD: [RP-3] actual block comment */ }
+/* A nested comment /* nested */
+    LOAD: [RP-4] actual multiline comment
+*/
+''')
+            write(root / "scripts/load.py", '''
+"""Example
+# LOAD: [UP-1] docstring
+"""
+# LOAD: [UP-2] actual Python comment
+''')
+            write(root / "scripts/example.sh", '''
+cat <<'EXAMPLE'
+# LOAD: [UP-3] here document
+EXAMPLE
+''')
+            write(root / "spec/Queue.tla", r'''
+(* A real block comment
+ * LOAD: [MQ-1] budget
+ *)
+\* LOAD: [MQ-2] budget
+example == "(* [MQ-3] quoted example *)"
+''')
+            evidence = check.scan_root(root)
+            self.assertNotIn("MQ-3", evidence)
+            loads = {row: [hit[2] for hit in hits if hit[0] == "load"] for row, hits in evidence.items()}
+            self.assertEqual({row: lines for row, lines in loads.items() if lines},
+                             {"AD-1": [2], "SC-5": [9], "SC-7": [12], "RP-4": [8],
+                              "UP-2": [5], "MQ-1": [3], "MQ-2": [5]})
 
     def test_hidden_and_build_output_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -215,16 +339,60 @@ test.describe("Playwright suite skipped by callback", () => {
             evidence = check.scan_root(root)
         self.assertNotIn("WA-6", evidence)
 
-    def test_ad9_build_check_requires_checker(self):
+    def test_ad9_inert_mentions_do_not_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(tmp)
             write(root / "tests" / "lint-fixtures" / "src" / "ad_9_tls.rs", "pub fn ad_9_tls() {}\n")
             self.assertNotIn("AD-9", check.scan_root(root))
             write(
-                root / "scripts" / "check-lints.py",
-                '"""AD-9 TLS pass."""\nFIXTURE = "tests/lint-fixtures/src/ad_9_tls.rs"\n',
+                root / "scripts/other.py",
+                '"""[AD-9] TLS pass."""\nFIXTURE = "tests/lint-fixtures/src/ad_9_tls.rs"\n',
             )
-            self.assertIn("AD-9", check.scan_root(root))
+            checker = root / "scripts/check-lints.py"
+            write(root / "scripts/tls-lints/clippy.toml", "")
+            prefix = '''"""AD-9 TLS pass: tests/lint-fixtures/src/ad_9_tls.rs."""
+from pathlib import Path
+FIXTURES = Path("tests/lint-fixtures")
+TLS_CONFIG = Path("scripts/tls-lints")
+def check_fixture(*args):
+    pass
+'''
+            for body in [
+                '    example = """\\n    # [AD-9]\\n'
+                '    check_fixture(TLS_CONFIG, FIXTURES / "src/ad_9_tls.rs")\\n    """\n',
+                '    # [AD-9]\n    print("tests/lint-fixtures/src/ad_9_tls.rs")\n',
+                '    if False:\n        # [AD-9]\n'
+                '        check_fixture(TLS_CONFIG, FIXTURES / "src/ad_9_tls.rs")\n',
+                '    return\n    # [AD-9]\n'
+                '    check_fixture(TLS_CONFIG, FIXTURES / "src/ad_9_tls.rs")\n',
+            ]:
+                with self.subTest(body=body):
+                    write(checker, prefix + 'def main():\n' + body + '\nif __name__ == "__main__":\n    main()\n')
+                    self.assertNotIn("AD-9", check.scan_root(root))
+
+    def test_ad9_requires_the_real_tagged_check_and_entry_point(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checker = root / "scripts/check-lints.py"
+            source = (LEDGER_DIR.parent / "scripts/check-lints.py").read_text()
+            fixture = root / "tests/lint-fixtures/src/ad_9_tls.rs"
+            write(root / "scripts/tls-lints/clippy.toml", "")
+            write(checker, source)
+            self.assertNotIn("AD-9", check.scan_root(root))
+            write(fixture, "pub fn ad_9_tls() {}\n")
+            hit, = check.scan_root(root)["AD-9"]
+            self.assertEqual(hit[:2], ("build-check", "scripts/check-lints.py"))
+            self.assertEqual(source.splitlines()[hit[2] - 1].strip(), "check_fixture(")
+            for label, changed in {
+                "unused main": source.replace("    main()", "    pass"),
+                "different fixture": source.replace('"src/ad_9_tls.rs"', '"src/ambient.rs"'),
+                "missing marker": source.replace('    # [AD-9]', '    # Example'),
+                "dead statement": source.replace('    # [AD-9]', '    return\n    # [AD-9]'),
+            }.items():
+                with self.subTest(label=label):
+                    self.assertNotEqual(changed, source)
+                    write(checker, changed)
+                    self.assertNotIn("AD-9", check.scan_root(root))
 
 
 class GateTests(unittest.TestCase):

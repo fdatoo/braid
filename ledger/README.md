@@ -61,34 +61,40 @@ are never scanned. Filenames alone never count as tests.
 - Rust: a function marked `#[test]` or `#[tokio::test]` and named
   `wa_5_...`, with the lowercase prefix and number. Tests inside
   `proptest!` count; helpers, ignored tests and quoted examples do not.
+  A `cfg` gate must be provably true from `test` and the `all`, `any` and
+  `not` predicates. Target or feature predicates are unknown, not assumed
+  enabled. This also applies to `cfg_attr` that can disable or ignore a
+  test and to enclosing inline and conventional file modules.
 - TypeScript, including Playwright: a `test` or `it` declaration with a
-  literal title starting with `[WA-11]`. This includes
-  `test.each([...])("[WA-11] rejects %s (%s)", ...)`. Suite titles,
+  literal title starting with `[WA-11]` and an inline arrow or function
+  callback. This includes `test.each([...])("[WA-11] rejects %s (%s)", ...)`.
+  A callback reference or factory call is not evidence. Suite titles,
   commented or quoted examples, and tests declared with `.skip`, `.todo`
-  or `.fixme` or inside a skipped suite do not count. Keep both the tag
-  and the callback on the test declaration.
+  or `.fixme` or inside a skipped suite do not count.
 - TLA+: a dedicated comment line in `spec/`, for example
   `(* [MQ-1] main only fast-forwards *)`.
-- LOAD: a dedicated comment line containing `LOAD` and the ID, for
-  example `// LOAD: [SC-3] empty-push p99 budget`.
+- LOAD: a standalone line in an actual comment beginning with
+  `LOAD: [SC-3]`, for example `// LOAD: [SC-3] empty-push p99 budget`.
+  Use Rust, TypeScript, Python or TLA+ comments, including block comments
+  where the language supports them. In TSX only file-header comments
+  count, so JSX text cannot supply a tag. For a shell-driven check, tag
+  its runner in one of the supported languages, not the shell script.
 
 The scanner checks source declarations. It does not execute tests or
-resolve Cargo features, arbitrary macro expansions, runner filters or
-dynamic test registrations. The test suites still establish what ran
-and passed.
+resolve Cargo targets, custom module loaders, arbitrary macro expansions,
+runner filters or dynamic test registrations. The test suites still
+establish what ran and passed.
 
 ## AD-9 and build checks
 
-AD-9 is closed by a build check, not by a test file. The scanner
-recognizes it when `scripts/check-lints.py` references both `AD-9` and
-the fixture it loads, `tests/lint-fixtures/src/ad_9_tls.rs`, and that
-fixture exists. A dedicated `[AD-9]` comment line in `scripts/` also
-counts. The fixture file alone does not count, and
-`tests/lint-fixtures/` is excluded from the Rust scan because fixtures
-are inputs to lints, not tests. To record a genuinely executed AD-9
-check that the scanner does not recognize, add a tagged Rust test
-(`#[test] fn ad_9_...`) or a `[AD-9]` comment line in the script that runs
-the check, and keep the script loading the fixture.
+The scanner recognizes AD-9 from the `[AD-9]` comment immediately above
+the TLS `check_fixture` call in `scripts/check-lints.py`. The call must
+be a direct statement in `main`, wired to the script entry point, and the
+TLS lint config and fixture must exist. Strings, standalone tags, unused
+functions and the fixture itself are not evidence. `just rust` runs this
+check through `scripts/check-lints.sh`; the ledger checks its source
+wiring without executing the checkout. `tests/lint-fixtures/` is excluded
+from Rust test discovery because those files are inputs to lints.
 
 Rows whose Test column mentions a CI check (for example UP-3, the
 upgrade matrix, and RS-7, the SSH audit) carry a `CI` kind and a note

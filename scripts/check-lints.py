@@ -212,6 +212,7 @@ def main():
         ROOT, FIXTURES / "src/ambient.rs", "--features", "ambient",
         lints=("-D", METHODS, "-D", TYPES), level="error",
     )
+    # [AD-9] Verify the insecure TLS methods produce diagnostics.
     check_fixture(
         TLS_CONFIG, FIXTURES / "src/ad_9_tls.rs", "--features", "tls",
         lints=tls_lints, level="warning",

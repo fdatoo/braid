@@ -15,7 +15,7 @@ Evidence rules:
 - TypeScript (Vitest and Playwright): an enabled test/it call whose title
   starts with [WA-11], including test.each([...])("[WA-11] ...", ...).
 - TLA+: a dedicated comment line, for example (* [MQ-1] ... *), in spec/.
-- LOAD: a dedicated comment line containing LOAD and [SC-3], for
+- LOAD: a dedicated comment line starting with LOAD: [SC-3], for
   example // LOAD: [SC-3] empty-push p99 budget.
 - AD-9: a tagged test, or the TLS build check in scripts/check-lints.py
   that loads tests/lint-fixtures/src/ad_9_tls.rs. The fixture file alone
@@ -27,12 +27,15 @@ are skipped, so other worktrees are never scanned.
 """
 
 import argparse
+import ast
+import io
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 import generate
-from source_scan import scan_rust, scan_typescript
+from source_scan import scan_rust, scan_typescript, tla_comments
 
 SCAN_DIRS = ("crates", "web", "spec", "scripts", "tests")
 SKIP_DIRS = {
@@ -41,65 +44,115 @@ SKIP_DIRS = {
     "test-results", "blob-report", ".cache",
 }
 ID_RE = re.compile(r"\[([A-Z]{2}-\d+)\]")
-LOAD_RE = re.compile(r"\bLOAD\b")
-SOURCE_SCANNERS = {
-    ".rs": ("rust", scan_rust),
-    ".ts": ("typescript", scan_typescript),
-    ".tsx": ("typescript", scan_typescript),
-}
+LOAD_RE = re.compile(r"LOAD:\s*" + ID_RE.pattern)
+AD9_TAG = re.compile(r"\[AD-9\](?:\s|:|$)")
 
 
-def _is_comment_line(line):
-    stripped = line.strip()
-    return stripped.startswith(("//", "#", "(*", "*", "<!--"))
+def _comment_lines(text, spans):
+    line_no, previous = 1, 0
+    for start, end in spans:
+        line_no += text.count("\n", previous, start)
+        previous = start
+        first = text.rfind("\n", 0, start) + 1
+        delimiter = text[start:start + 2]
+        closer = {"/*": "*/", "(*": "*)"}.get(delimiter)
+        body = text[start + 2:end]
+        if closer:
+            body = body.removesuffix(closer)
+        for i, line in enumerate(body.split("\n")):
+            if i == 0 and text[first:start].strip():
+                continue
+            line = line.strip()
+            if closer:
+                line = line.removeprefix("*").lstrip()
+            yield line_no + i, line
 
 
-def _scan_tla(text, rel, evidence):
-    for line_no, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if not (stripped.startswith("(*") or stripped.startswith("//") or stripped.startswith("#")):
-            continue
-        for match in ID_RE.finditer(line):
-            evidence.setdefault(match.group(1), []).append(("tla+", rel, line_no, line.strip()))
+def _python_comment_lines(text):
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return
+    for tok in tokens:
+        if tok.type == tokenize.COMMENT and not tok.line[:tok.start[1]].strip():
+            yield tok.start[0], tok.string[1:].strip()
 
 
-def _scan_load_comments(text, rel, evidence):
-    for line_no, line in enumerate(text.splitlines(), 1):
-        if not _is_comment_line(line) or not LOAD_RE.search(line):
-            continue
-        for match in ID_RE.finditer(line):
-            evidence.setdefault(match.group(1), []).append(("load", rel, line_no, line.strip()))
+def _scan_comment_tags(lines, suffix, rel, evidence):
+    for line_no, line in lines:
+        if match := LOAD_RE.match(line):
+            evidence.setdefault(match[1], []).append(("load", rel, line_no, line))
+        elif suffix == ".tla" and (match := ID_RE.match(line)):
+            evidence.setdefault(match[1], []).append(("tla+", rel, line_no, line))
 
 
 def _scan_ad9_build_check(root, evidence):
-    """Recognize the genuinely executed AD-9 TLS build check.
-
-    scripts/check-lints.py must reference both AD-9 and the fixture it
-    loads, and the fixture must exist. A dedicated [AD-9] comment line in
-    scripts/ also counts. The fixture file alone never counts.
-    """
-    fixture = root / "tests" / "lint-fixtures" / "src" / "ad_9_tls.rs"
-    scripts_dir = root / "scripts"
-    if not scripts_dir.is_dir():
+    """Match the dedicated TLS fixture call, without executing checkout code."""
+    rel = "scripts/check-lints.py"
+    if not all((root / path).is_file() for path in (
+        rel, "tests/lint-fixtures/src/ad_9_tls.rs", "scripts/tls-lints/clippy.toml",
+    )):
         return
-    for path in sorted(scripts_dir.rglob("*")):
-        if not path.is_file() or path.suffix not in {".py", ".sh"}:
+    text = (root / rel).read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    marked = {line + 1 for line, body in _python_comment_lines(text) if AD9_TAG.match(body)}
+    main = None
+    fixture_check_defined = False
+    for stmt in tree.body:
+        match stmt:
+            case ast.FunctionDef(name="check_fixture"):
+                fixture_check_defined = True
+            case ast.FunctionDef(name="main", body=body, decorator_list=[]):
+                main = body
+            case ast.If(
+                test=ast.Compare(left=ast.Name(id="__name__"), ops=[ast.Eq()],
+                                 comparators=[ast.Constant(value="__main__")]),
+                body=[ast.Expr(value=ast.Call(func=ast.Name(id="main"), args=[], keywords=[]))],
+            ) if main is not None and fixture_check_defined:
+                break
+    else:
+        return
+    for stmt in main:
+        if not isinstance(stmt, (ast.Expr, ast.Assign)):
+            # This check must be a straight-line statement in main.
+            break
+        if stmt.lineno not in marked:
             continue
-        if any(part in SKIP_DIRS or part.startswith(".") for part in path.relative_to(root).parts):
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        rel = str(path.relative_to(root))
-        if "[AD-9]" in text:
-            evidence.setdefault("AD-9", []).append(("build-check", rel, 1, "[AD-9]"))
-        elif "AD-9" in text and "ad_9_tls.rs" in text and fixture.is_file():
-            evidence.setdefault("AD-9", []).append(
-                ("build-check", rel, 1, "AD-9 TLS pass loads tests/lint-fixtures/src/ad_9_tls.rs")
-            )
+        match stmt:
+            case ast.Expr(value=ast.Call(func=ast.Name(id="check_fixture"), args=[
+                ast.Name(id="TLS_CONFIG"),
+                ast.BinOp(left=ast.Name(id="FIXTURES"), op=ast.Div(),
+                          right=ast.Constant(value="src/ad_9_tls.rs")),
+                ast.Constant(value="--features"), ast.Constant(value="tls"),
+            ], keywords=keywords)) if any(
+                keyword.arg == "level" and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value == "warning" for keyword in keywords
+            ):
+                evidence.setdefault("AD-9", []).append(
+                    ("build-check", rel, stmt.lineno, "TLS negative fixture check")
+                )
+                return
+
+
+def _disabled_rust_files(modules):
+    """Propagate disabled module declarations through conventional file modules."""
+    pending = [child for edges, _ in modules.values() for child, active in edges if not active]
+    disabled = set()
+    while pending:
+        path = pending.pop()
+        if path in modules and path not in disabled:
+            disabled.add(path)
+            pending.extend(child for child, _ in modules[path][0])
+    return {modules[path][1] for path in disabled}
 
 
 def scan_root(root):
     root = Path(root)
     evidence = {}
+    modules = {}
     for top in SCAN_DIRS:
         base = root / top
         if not base.is_dir():
@@ -113,18 +166,34 @@ def scan_root(root):
             if rel_parts[:2] == ("tests", "lint-fixtures"):
                 continue
             suffix = path.suffix
-            if suffix not in SOURCE_SCANNERS and suffix not in {".tla", ".py", ".sh"}:
+            if suffix not in {".rs", ".ts", ".tsx", ".tla", ".py"}:
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore")
             rel = str(path.relative_to(root))
-            if suffix in SOURCE_SCANNERS:
-                kind, scan = SOURCE_SCANNERS[suffix]
-                for row_id, offset, detail in scan(text):
-                    line_no = text.count("\n", 0, offset) + 1
-                    evidence.setdefault(row_id, []).append((kind, rel, line_no, detail))
-            elif suffix == ".tla":
-                _scan_tla(text, rel, evidence)
-            _scan_load_comments(text, rel, evidence)
+            if suffix == ".py":
+                _scan_comment_tags(_python_comment_lines(text), suffix, rel, evidence)
+                continue
+            if suffix == ".tla":
+                _scan_comment_tags(_comment_lines(text, tla_comments(text)), suffix, rel, evidence)
+                continue
+            comments = []
+            if suffix == ".rs":
+                edges = []
+                modules[path.resolve()] = (edges, rel)
+                kind, hits = "rust", scan_rust(text, path, comments, edges)
+            else:
+                kind, hits = "typescript", scan_typescript(text, comments, jsx=suffix == ".tsx")
+            for row_id, offset, detail in hits:
+                line_no = text.count("\n", 0, offset) + 1
+                evidence.setdefault(row_id, []).append((kind, rel, line_no, detail))
+            _scan_comment_tags(_comment_lines(text, comments), suffix, rel, evidence)
+    disabled = _disabled_rust_files(modules)
+    for row_id, hits in list(evidence.items()):
+        kept = [hit for hit in hits if hit[0] != "rust" or hit[1] not in disabled]
+        if kept:
+            evidence[row_id] = kept
+        else:
+            del evidence[row_id]
     _scan_ad9_build_check(root, evidence)
     return evidence
 
