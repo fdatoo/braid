@@ -6,11 +6,23 @@
 //! application/json` and an object body. The transport does not decompress
 //! requests.
 //!
-//! Every parsed API request has a server-generated `X-Request-ID`. Errors
-//! have the same identifier in the typed [`braid_types::ApiError`] body. HTTP
-//! framing errors before routing are handled at the protocol boundary and
-//! have no request ID. Missing and hidden resources share the same 404
-//! response; a rejected credential produces a distinct 401.
+//! Requests admitted by the HTTP parser get a server-generated `X-Request-ID`.
+//! API errors carry that identifier in the [`braid_types::ApiError`] body.
+//! A parsed head with more than 64 header fields or 12 KiB of decoded
+//! header names and values gets a typed `431 headers_too_large`, before
+//! authentication or body processing. Repeated values retained by the parser
+//! count individually.
+//! Missing and hidden resources share the same 404 response; a rejected
+//! credential produces a distinct 401.
+//!
+//! Malformed heads, EOF or timeout before a full head, and Hyper's hard
+//! ceilings (100 header slots and a 16 KiB raw head buffer) are pre-request
+//! transport failures. Hyper may send a bare protocol response or close the
+//! connection; neither has an API envelope or request ID. Raw padding and
+//! framing count against the hard byte ceiling even if the decoded fields
+//! would fit the API budget. A disconnect after admission can also prevent
+//! delivery of a typed response. Transport logs contain fixed reason labels,
+//! not raw request data or parser diagnostics.
 
 mod input;
 mod io;

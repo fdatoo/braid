@@ -25,6 +25,9 @@ pub enum ErrorCode {
     /// The request body exceeds its limit.
     #[serde(rename = "payload_too_large")]
     PayloadTooLarge,
+    /// The parsed request headers exceed the API's size or count limit.
+    #[serde(rename = "headers_too_large")]
+    HeadersTooLarge,
     /// The caller exceeded a rate limit.
     #[serde(rename = "rate_limited")]
     RateLimited,

@@ -575,6 +575,7 @@ fn openapi_documents_the_shared_error_envelope_and_correlation_id() {
             "not_found",
             "conflict",
             "payload_too_large",
+            "headers_too_large",
             "rate_limited",
             "deadline_exceeded",
             "unavailable",

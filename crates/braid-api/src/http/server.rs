@@ -27,6 +27,7 @@ pub const DEFAULT_PORT: u16 = 7420;
 const MAX_CONNECTIONS: usize = 256;
 const MAX_HTTP_BUFFER: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
+const MAX_HEADER_BYTES: usize = 12 * 1024;
 const HEADER_DEADLINE: Duration = Duration::from_secs(5);
 const RESPONSE_GRACE: Duration = Duration::from_secs(5);
 
@@ -167,15 +168,16 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         let (ready, parsed) = oneshot::channel();
         let ready = Cell::new(Some(ready));
         let service = service_fn(move |request: http::Request<Incoming>| {
-            let matched = routes::find(ROUTES, request.method(), request.uri());
-            let budget = matched
-                .as_ref()
-                .map_or(Duration::ZERO, |route| route.spec().deadline);
-            if let Some(ready) = ready.take() {
-                let _ = ready.send(budget);
-            }
+            let ready = ready.take();
             async move {
                 let id = request_id(self.rt)?;
+                let matched = match_request(&request);
+                let budget = matched
+                    .as_ref()
+                    .map_or(Duration::ZERO, |route| route.spec().deadline);
+                if let Some(ready) = ready {
+                    let _ = ready.send((id, budget));
+                }
                 Ok::<_, io::Error>(self.respond(id, peer, matched, request).await)
             }
         });
@@ -183,7 +185,9 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             http1::Builder::new()
                 .keep_alive(false)
                 .auto_date_header(false)
-                .max_headers(MAX_HEADERS)
+                // Leave Hyper's default hard header count above our API
+                // budget so well-formed requests can get a typed 431.
+                .max_header_size(MAX_HTTP_BUFFER)
                 .max_buf_size(MAX_HTTP_BUFFER)
                 .header_read_timeout(None)
                 .serve_connection(HyperIo(stream), service)
@@ -192,27 +196,45 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             .rt
             .timeout(HEADER_DEADLINE, async {
                 match select(conn.as_mut(), parsed).await {
-                    Either::Left((result, _)) => Either::Left(result),
-                    Either::Right((budget, _)) => Either::Right(budget),
+                    Either::Left((result, mut parsed)) => {
+                        let id = parsed.try_recv().ok().flatten().map(|(id, _)| id);
+                        Either::Left((id, result))
+                    }
+                    Either::Right((admitted, _)) => Either::Right(admitted),
                 }
             })
             .await;
-        let result = match head {
-            Ok(Either::Left(result)) => Ok(result),
-            Ok(Either::Right(Ok(budget))) => {
+        let (id, result) = match head {
+            Ok(Either::Left((id, result))) => (id, Ok(result)),
+            Ok(Either::Right(Ok((id, budget)))) => (
+                Some(id),
                 self.rt
                     .timeout(budget.saturating_add(RESPONSE_GRACE), conn)
-                    .await
+                    .await,
+            ),
+            Ok(Either::Right(Err(_))) => {
+                log_transport_failure(None, "connection_closed");
+                return;
             }
-            Ok(Either::Right(Err(_))) | Err(_) => {
-                tracing::debug!("HTTP connection ended before a complete request head");
+            Err(_) => {
+                log_transport_failure(None, "head_deadline");
                 return;
             }
         };
         match result {
+            Ok(Ok(())) if id.is_none() => log_transport_failure(None, "connection_closed"),
             Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::debug!(parse_error = err.is_parse(), "HTTP connection failed"),
-            Err(_) => tracing::debug!("HTTP response write deadline exceeded"),
+            Ok(Err(err)) => {
+                let reason = if err.is_parse_too_large() {
+                    "parser_limit"
+                } else if err.is_parse() {
+                    "invalid_framing"
+                } else {
+                    "connection_closed"
+                };
+                log_transport_failure(id, reason);
+            }
+            Err(_) => log_transport_failure(id, "response_deadline"),
         }
     }
 
@@ -321,6 +343,30 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 },
             )
             .await
+    }
+}
+
+pub(super) fn match_request<B>(request: &http::Request<B>) -> Result<&'static Route, ErrorCode> {
+    let headers = request.headers();
+    // HeaderMap retains repeated field values. Measure parsed fields rather
+    // than attempting to account for raw whitespace or parse framing twice.
+    if headers.len() > MAX_HEADERS
+        || headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len())
+            .sum::<usize>()
+            > MAX_HEADER_BYTES
+    {
+        return Err(ErrorCode::HeadersTooLarge);
+    }
+    routes::find(ROUTES, request.method(), request.uri())
+}
+
+fn log_transport_failure(id: Option<RequestId>, reason: &'static str) {
+    if let Some(id) = id {
+        tracing::debug!(request_id = %id, reason, "HTTP transport failure after request head");
+    } else {
+        tracing::debug!(reason, "HTTP transport failure before request");
     }
 }
 

@@ -14,13 +14,97 @@ use futures_util::{
 use rt_sim::{Simulation, Step};
 use rt_tokio::Executor;
 use std::{
+    collections::BTreeMap,
+    fmt,
     future::pending,
     net::SocketAddr,
     pin::pin,
     sync::{Arc, Mutex},
 };
+use tracing::{
+    Event, Metadata, Subscriber,
+    field::{Field, Visit},
+    span::{Attributes, Id, Record},
+};
 
 const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: braid\r\n";
+const PRIVATE_INPUT: &str = "request-header-value-must-not-be-logged";
+
+#[derive(Clone, Default)]
+struct RequestLog(Arc<Mutex<Vec<Fields>>>);
+
+#[derive(Debug, Default)]
+struct Fields(BTreeMap<&'static str, String>);
+
+impl Visit for Fields {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.0.insert(field.name(), format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name(), value.to_owned());
+    }
+}
+
+impl Subscriber for RequestLog {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.target().starts_with("braid_api::http::")
+    }
+
+    fn event(&self, event: &Event<'_>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields);
+    }
+
+    // The fixture records events only, with no span ancestry.
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+impl RequestLog {
+    fn assert_431(&self, id: RequestId) {
+        let events = self.0.lock().unwrap();
+        let id = id.to_string();
+        let correlated: Vec<_> = events
+            .iter()
+            .filter(|event| event.0.get("request_id") == Some(&id))
+            .collect();
+        assert_eq!(correlated.len(), 1, "{events:?}");
+        let fields = &correlated[0].0;
+        assert_eq!(fields["message"], "HTTP request");
+        assert_eq!(fields["status"], "431");
+        assert_eq!(fields["error"], "Some(HeadersTooLarge)");
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    fn assert_pre_request_failure(&self, since: usize, reason: &str) {
+        let events = self.0.lock().unwrap();
+        assert_eq!(events.len(), since + 1, "{events:?}");
+        let fields = &events[since].0;
+        assert_eq!(fields["message"], "HTTP transport failure before request");
+        assert_eq!(fields["reason"], reason);
+        assert!(!fields.contains_key("request_id"), "{fields:?}");
+    }
+
+    fn assert_no_raw_diagnostics(&self) {
+        let events = self.0.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|event| event.0.values().all(|value| !value.contains(PRIVATE_INPUT)))
+        );
+    }
+}
 
 struct TestVerifier(Arc<Mutex<Vec<RequestId>>>);
 
@@ -60,16 +144,27 @@ fn response_id(wire: &str) -> RequestId {
         .unwrap()
 }
 
-fn assert_error(wire: &str, status: u16, code: ErrorCode) {
+fn assert_error(wire: &str, status: u16, code: ErrorCode) -> RequestId {
     assert!(wire.starts_with(&format!("HTTP/1.1 {status} ")), "{wire:?}");
     let body = wire.split_once("\r\n\r\n").unwrap().1;
     let error: ApiError = serde_json::from_str(body).unwrap();
     assert_eq!(error.code, code);
     assert_eq!(error.request_id, response_id(wire));
     assert!(!error.message.is_empty());
+    error.request_id
 }
 
-async fn exercise(rt: impl Runtime, test_timeouts: bool) {
+fn assert_protocol_error(response: &str, status: u16) {
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.starts_with(&format!("HTTP/1.1 {status} ")),
+        "{response:?}"
+    );
+    assert!(!head.contains("x-request-id:"), "{response:?}");
+    assert!(body.is_empty(), "{response:?}");
+}
+
+async fn exercise(rt: impl Runtime, test_timeouts: bool, log: RequestLog) {
     let observed = Arc::new(Mutex::new(Vec::new()));
     let server = Server::bind(
         rt.clone(),
@@ -135,18 +230,92 @@ async fn exercise(rt: impl Runtime, test_timeouts: bool) {
         )
         .await;
         assert_error(&long_target, 400, ErrorCode::InvalidRequest);
+        // Repeated fields count individually. The accepted head has 64
+        // fields, including Host; the typed failure has exactly 65.
+        let max_count = exchange(
+            &rt,
+            addr,
+            &format!("{HEALTH}{}\r\n", "X-Filler: ok\r\n".repeat(63)),
+        )
+        .await;
+        assert!(max_count.starts_with("HTTP/1.1 200 "), "{max_count:?}");
+        // The decoded byte budget includes names and values. Host + braid
+        // occupy 9 bytes and X-Wide adds 6, excluding its value.
+        let fill = "x".repeat(12 * 1024 - 15);
+        let max_size = exchange(&rt, addr, &format!("{HEALTH}X-Wide: {fill}\r\n\r\n")).await;
+        assert!(max_size.starts_with("HTTP/1.1 200 "), "{max_size:?}");
+
+        let verified = observed.lock().unwrap().len();
         let too_many_headers = exchange(
             &rt,
             addr,
-            &format!("{HEALTH}{}\r\n", "X-Filler: ignored\r\n".repeat(64)),
+            &format!(
+                "{HEALTH}{}Authorization: {PRIVATE_INPUT}\r\n\r\n",
+                "X-Filler: ok\r\n".repeat(63)
+            ),
         )
         .await;
-        assert!(
-            too_many_headers.starts_with("HTTP/1.1 431 "),
-            "{too_many_headers:?}"
+        log.assert_431(assert_error(
+            &too_many_headers,
+            431,
+            ErrorCode::HeadersTooLarge,
+        ));
+        let oversized_headers =
+            exchange(&rt, addr, &format!("{HEALTH}X-Wide: {fill}x\r\n\r\n")).await;
+        log.assert_431(assert_error(
+            &oversized_headers,
+            431,
+            ErrorCode::HeadersTooLarge,
+        ));
+        assert_eq!(
+            observed.lock().unwrap().len(),
+            verified,
+            "rejected heads must not reach credentials"
         );
 
+        let since = log.len();
+        let hard_count = exchange(
+            &rt,
+            addr,
+            &format!("{HEALTH}{}\r\n", "X-Filler: ok\r\n".repeat(100)),
+        )
+        .await;
+        assert_protocol_error(&hard_count, 431);
+        log.assert_pre_request_failure(since, "parser_limit");
+        let since = log.len();
+        let malformed = exchange(
+            &rt,
+            addr,
+            &format!("{HEALTH}Bad-Field {PRIVATE_INPUT}\r\n\r\n"),
+        )
+        .await;
+        assert_protocol_error(&malformed, 400);
+        log.assert_pre_request_failure(since, "invalid_framing");
         if test_timeouts {
+            let since = log.len();
+            // The decoded value would fit the API budget, but the raw
+            // whitespace exceeds Hyper's protected read buffer.
+            let hard_size = exchange(
+                &rt,
+                addr,
+                &format!(
+                    "{HEALTH}X-Padded:{}{PRIVATE_INPUT}\r\n\r\n",
+                    " ".repeat(16 * 1024)
+                ),
+            )
+            .await;
+            assert_protocol_error(&hard_size, 431);
+            log.assert_pre_request_failure(since, "parser_limit");
+
+            let since = log.len();
+            let mut aborted = rt.connect_tcp(addr).await.unwrap();
+            aborted.write_all(HEALTH.as_bytes()).await.unwrap();
+            aborted.close().await.unwrap();
+            let mut wire = String::new();
+            aborted.read_to_string(&mut wire).await.unwrap();
+            assert!(wire.is_empty(), "{wire:?}");
+            log.assert_pre_request_failure(since, "connection_closed");
+
             let before = rt.monotonic_micros();
             let stalled = format!("{HEALTH}Authorization: test-stall\r\n\r\n");
             let (deadline, ()) = join(exchange(&rt, addr, &stalled), async {
@@ -169,14 +338,17 @@ async fn exercise(rt: impl Runtime, test_timeouts: bool) {
             assert_eq!(rt.monotonic_micros() - before, 1_000_000);
 
             let before = rt.monotonic_micros();
+            let since = log.len();
             let incomplete = exchange(&rt, addr, HEALTH).await;
             assert!(incomplete.is_empty(), "{incomplete:?}");
             assert_eq!(rt.monotonic_micros() - before, 5_000_000);
+            log.assert_pre_request_failure(since, "head_deadline");
 
             // A connection that timed out must not terminate the accept loop.
             let recovered = exchange(&rt, addr, &format!("{HEALTH}\r\n")).await;
             assert!(recovered.starts_with("HTTP/1.1 200 OK\r\n"));
         }
+        log.assert_no_raw_diagnostics();
     };
     match select(pin!(server.serve()), pin!(client)).await {
         Either::Left((err, _)) => panic!("HTTP listener exited: {err:?}"),
@@ -188,10 +360,13 @@ async fn exercise(rt: impl Runtime, test_timeouts: bool) {
 fn live_tcp_api_contract() {
     let executor = Executor::new().unwrap();
     let rt = executor.handle();
-    executor.block_on(async {
-        rt.timeout(Duration::from_secs(10), exercise(rt.clone(), false))
-            .await
-            .unwrap();
+    let log = RequestLog::default();
+    tracing::subscriber::with_default(log.clone(), || {
+        executor.block_on(async {
+            rt.timeout(Duration::from_secs(10), exercise(rt.clone(), false, log))
+                .await
+                .unwrap();
+        });
     });
 }
 
@@ -200,13 +375,16 @@ fn ad_4_simulated_http_caps_and_deadlines() {
     let seed = std::env::var("BRAID_SEED").map_or(29, |seed| seed.parse().unwrap());
     let mut sim = Simulation::new(seed);
     let rt = sim.runtime();
-    rt.spawn_detached(exercise(rt.clone(), true));
-    for _ in 0..500 {
-        match sim.step() {
-            Step::Complete => return,
-            Step::Stalled => panic!("{}", sim.trace()),
-            _ => {}
+    let log = RequestLog::default();
+    rt.spawn_detached(exercise(rt.clone(), true, log.clone()));
+    tracing::subscriber::with_default(log, || {
+        for _ in 0..500 {
+            match sim.step() {
+                Step::Complete => return,
+                Step::Stalled => panic!("{}", sim.trace()),
+                _ => {}
+            }
         }
-    }
-    panic!("HTTP workload did not complete:\n{}", sim.trace());
+        panic!("HTTP workload did not complete:\n{}", sim.trace());
+    });
 }

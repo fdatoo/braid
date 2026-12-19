@@ -84,6 +84,11 @@
             "type": "string"
           },
           {
+            "const": "headers_too_large",
+            "description": "The parsed request headers exceed the API's size or count limit.",
+            "type": "string"
+          },
+          {
             "const": "rate_limited",
             "description": "The caller exceeded a rate limit.",
             "type": "string"

@@ -1,4 +1,7 @@
-use super::{input, routes, server::App};
+use super::{
+    input, routes,
+    server::{App, match_request},
+};
 use crate::{
     CsrfProof, ROUTES, Services,
     http::{Verified, Verifier, VerifyRequest},
@@ -23,6 +26,7 @@ use std::{
     hint::black_box,
     net::SocketAddr,
     pin::pin,
+    sync::{Arc, Mutex},
 };
 
 const EDIT_TEMPLATE: &str = "/api/v1/repos/{repo}/comments/{comment}";
@@ -88,7 +92,7 @@ async fn respond(
     };
     let id: RequestId = FIXTURE_ID.parse().unwrap();
     let peer: SocketAddr = "127.0.0.1:26000".parse().unwrap();
-    let matched = routes::find(ROUTES, request.method(), request.uri());
+    let matched = match_request(&request);
     let (parts, payload) = app.respond(id, peer, matched, request).await.into_parts();
     (
         parts.status,
@@ -186,6 +190,77 @@ fn ad_10_private_and_missing_responses_are_identical() {
             assert_eq!(error.request_id.to_string(), FIXTURE_ID);
         }
     });
+}
+
+#[test]
+fn ad_10_wire_concealment_differs_only_in_generated_correlation() {
+    const MISSING: &str = "/api/v1/repos/missing/comments/7";
+    let [private, missing] = concealed_wires(EDIT_PATH, MISSING);
+    let [missing_fixed, _] = concealed_wires(MISSING, EDIT_PATH);
+    for wire in [&private, &missing, &missing_fixed] {
+        assert!(wire.starts_with("HTTP/1.1 404 "), "{wire:?}");
+    }
+    // Replaying the same seed gives both first requests the same runtime ID
+    // and time without adding a production request-ID injection mechanism.
+    assert_eq!(private, missing_fixed);
+    let id = |wire: &str| {
+        let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+        let error: ApiError = serde_json::from_str(body).unwrap();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert!(
+            headers
+                .lines()
+                .any(|line| line == format!("x-request-id: {}", error.request_id))
+        );
+        error.request_id.to_string()
+    };
+    let first_id = id(&private);
+    let second_id = id(&missing);
+    assert_ne!(first_id, second_id);
+    assert_eq!(missing.matches(&second_id).count(), 2);
+    assert_eq!(private, missing.replace(&second_id, &first_id));
+}
+
+fn concealed_wires(first: &'static str, second: &'static str) -> [String; 2] {
+    let output = Arc::new(Mutex::new(None));
+    let captured = output.clone();
+    simulate(move |rt| async move {
+        let server = super::Server::bind(
+            rt.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            MemDb::new(rt.clone()),
+            TestAuth(Some(
+                "0194504a-0000-7000-8000-000000000009".parse().unwrap(),
+            )),
+        )
+        .await
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = async {
+            let mut wires = [String::new(), String::new()];
+            let body = r#"{"text":"edit"}"#;
+            for (path, wire) in [first, second].into_iter().zip(&mut wires) {
+                let mut stream = rt.connect_tcp(addr).await.unwrap();
+                let request = format!(
+                    "PATCH {path} HTTP/1.1\r\nHost: braid\r\nContent-Type: application/json\r\n\
+                     If-Match: \"7\"\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                stream.read_to_string(wire).await.unwrap();
+            }
+            wires
+        };
+        match select(pin!(server.serve()), pin!(client)).await {
+            Either::Left((result, _)) => panic!("listener stopped: {result:?}"),
+            Either::Right((wires, _)) => *captured.lock().unwrap() = Some(wires),
+        };
+    });
+    Arc::into_inner(output)
+        .unwrap()
+        .into_inner()
+        .unwrap()
+        .unwrap()
 }
 
 #[test]

@@ -11,6 +11,14 @@ Braid has one public HTTP API, and the web app, the CLI and agents all use it. T
 - **Limits.** Every route has a body size cap and a deadline. Lists are cursor-paged with a maximum page size. Rate limits are per actor and per address, with a stricter class for unauthenticated requests (AD-4, OP-1).
 - **Web security.** A strict Content Security Policy with no inline script, no third-party origins, and `frame-ancestors 'none'`. The app sets no HTML from strings anywhere (WA-11).
 
+The HTTP adapter returns a typed `431 headers_too_large` with a request ID
+when a parsed request exceeds the API's header count or decoded size budget.
+The HTTP parser's hard safety limits remain separate. If a head cannot be
+parsed, exceeds a hard limit, or never arrives in full, the connection may
+close or receive a bare HTTP error. These are pre-request transport failures,
+not API errors. They are logged by reason without raw request or parser
+diagnostics, and have no request ID.
+
 ## Rendered content is data
 
 The server never sends HTML for user content (D19).

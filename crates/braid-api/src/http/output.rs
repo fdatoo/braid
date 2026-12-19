@@ -26,6 +26,10 @@ pub(super) fn error(id: RequestId, code: ErrorCode) -> WireResponse {
             StatusCode::PAYLOAD_TOO_LARGE,
             "The request body is too large.",
         ),
+        ErrorCode::HeadersTooLarge => (
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            "The request headers are too large.",
+        ),
         ErrorCode::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "Too many requests."),
         ErrorCode::DeadlineExceeded => (StatusCode::REQUEST_TIMEOUT, "The request took too long."),
         ErrorCode::Unavailable => (

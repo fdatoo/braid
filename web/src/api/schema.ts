@@ -34,7 +34,7 @@ export interface components {
             request_id: components["schemas"]["RequestId"];
         };
         /** @description Machine-readable API error codes. The JSON spellings are stable. */
-        ErrorCode: "invalid_request" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "payload_too_large" | "rate_limited" | "deadline_exceeded" | "unavailable" | "internal";
+        ErrorCode: "invalid_request" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "payload_too_large" | "headers_too_large" | "rate_limited" | "deadline_exceeded" | "unavailable" | "internal";
         Health: {
             ok: boolean;
         };
