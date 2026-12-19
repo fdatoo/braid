@@ -1,9 +1,12 @@
 use super::*;
+use crate::migrations;
 use braid_db::{Committed, Db, Mutation, OutboxSeq, PageLimit, PageRequest, Request};
 use braid_db_mem::MemDb;
+use braid_rt::Runtime;
 use braid_types::{Actor, RequestId};
+use futures_util::AsyncReadExt;
 use rt_tokio::Executor;
-use std::io::{Read, Write};
+use std::io::Write;
 use tempfile::{NamedTempFile, TempDir};
 
 mod vfs;
@@ -85,18 +88,30 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        let file = NamedTempFile::new().unwrap();
-        let mut conn = Connection::open(file.path()).unwrap();
-        conn.pragma_update(None, "page_size", vfs::PAGE_SIZE as i32)
+    fn new(executor: &Executor) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = executor.handle();
+        executor.block_on(async {
+            // Migration 1 closes and checkpoints the fresh database before
+            // the fixture captures the main file as its durable starting image.
+            migrations::prepare(
+                &rt,
+                dir.path(),
+                BatchClock::default().now(),
+                &migrations::REGISTRY[..1],
+                |_| Ok(()),
+            )
+            .await
             .unwrap();
-        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-        crate::initialize(&mut conn, &BatchClock::default()).unwrap();
-        // Checkpoint the fixture schema before enabling any fault sites.
-        conn.close().unwrap();
-        let mut main = Vec::new();
-        file.reopen().unwrap().read_to_end(&mut main).unwrap();
-        Self { main }
+            let mut main = Vec::new();
+            rt.open_file(&dir.path().join("db/meta.db"))
+                .await
+                .unwrap()
+                .read_to_end(&mut main)
+                .await
+                .unwrap();
+            Self { main }
+        })
     }
 
     fn run(
@@ -299,8 +314,8 @@ fn sqlite_crash_recovery() {
         Err(std::env::VarError::NotPresent) => vec![0, 1, 42],
         Err(error) => panic!("invalid BRAID_SEED: {error}"),
     };
-    let fixture = Fixture::new();
     let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
     for seed in seeds {
         let mut state = seed;
         let ops = workload(&mut state);
@@ -335,10 +350,10 @@ fn sqlite_crash_recovery() {
 
 #[test]
 fn sqlite_failed_fsync_stops_the_writer_even_if_sqlite_can_still_write() {
-    let fixture = Fixture::new();
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
     let mut state = 0;
     let ops = workload(&mut state);
-    let executor = Executor::new().unwrap();
     let (baseline, _) = fixture.run(&ops, 1, None);
     for (call, fault) in [
         (Call::Sync { dirty_page: true }, Fault::LoseUnsynced),
