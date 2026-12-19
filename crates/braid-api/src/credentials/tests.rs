@@ -198,17 +198,9 @@ fn finish(sim: &mut Simulation) {
     panic!("simulation step limit exceeded:\n{}", sim.trace());
 }
 
-fn seeds() -> Vec<u64> {
-    match std::env::var("BRAID_SEED") {
-        Ok(seed) => vec![seed.parse().expect("BRAID_SEED must be a u64")],
-        Err(std::env::VarError::NotPresent) => vec![0, 1, 42],
-        Err(error) => panic!("invalid BRAID_SEED: {error}"),
-    }
-}
-
 #[test]
 fn wa_5_every_kind_rechecks_live_authority_on_next_request() {
-    for seed in seeds() {
+    for seed in crate::simulation_seeds() {
         let mut sim = Simulation::new(seed);
         let rt = sim.runtime();
         let client = rt.clone();
@@ -266,7 +258,7 @@ enum AuthorityLoss {
 }
 
 fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
-    for seed in seeds() {
+    for seed in crate::simulation_seeds() {
         let mut sim = Simulation::new(seed);
         let rt = sim.runtime();
         let client = rt.clone();

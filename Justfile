@@ -25,19 +25,23 @@ replay $seed:
 dst-seed:
     cargo test --locked -p rt-sim --test simulation
     cargo test --locked -p braid-api --lib wa_5_
+    cargo test --locked -p braid-api --lib identity::workload::dst_
     cargo test --locked -p braid-db-mem --test conformance simulated_m0_interleavings
     cargo xtask sim --seed "$BRAID_SEED"
 
 pbt:
     cargo test --locked -p braid-authz --test matrix
     cargo test --locked -p braid-api --lib wa_6_
+    cargo test --locked -p braid-api --lib identity::tests::
+    cargo test --locked -p braid-api --lib identity::limits::
     cargo test --locked -p braid-db-mem --test conformance
     cargo test --locked -p braid-db-sqlite --test conformance
 
 diff: (_pending-suite "DIFF" "SQLite versus memory. Git differential tests start in M1.")
     cargo test --locked -p braid-db-sqlite --test conformance pbt_m0_operations
 
-adv: (_pending-suite "ADV" "No adversarial fixture suite is wired (BRA-29).")
+adv: (_pending-suite "ADV" "Password input only. HTTP edge fixtures are pending (BRA-29).")
+    cargo test --locked -p braid-api --lib wa_7_
 
 load-constrained: (_pending-suite "LOAD-constrained" "No constrained load suite is wired (BRA-52, BRA-59).")
 
