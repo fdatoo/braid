@@ -10,5 +10,8 @@ braid-db = { path = "../braid-db" }
 braid-rt.workspace = true
 braid-types.workspace = true
 
+[dev-dependencies]
+rt-sim = { path = "../braid-rt/rt-sim" }
+
 [lints]
 workspace = true

@@ -4,6 +4,7 @@ use braid_db::*;
 use braid_db_mem::MemDb;
 use braid_rt::Clock;
 use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
+use rt_sim::{Simulation, Step};
 use std::{
     pin::pin,
     sync::{
@@ -203,13 +204,51 @@ fn check_denial(db: &MemDb, method: SignInMethod, position: i64, recorded_at: Ti
 }
 
 #[test]
+fn simulated_restart_uses_the_new_clock_and_isolates_old_database_handles() {
+    let mut sim = Simulation::new(42);
+    sim.jump_wall(time(100).as_unix_micros());
+    let old_clock = sim.runtime();
+    let db = MemDb::new(old_clock.clone());
+    run(db.rotate_setup_token(request(), token(2))).unwrap();
+    let expires_at = claim(&db).value.expires_at;
+    assert!(authenticated(&db, 1).is_some());
+    sim.jump_wall(expires_at.as_unix_micros() - old_clock.now().as_unix_micros());
+
+    let stale = db.clone();
+    sim.crash_and_restart(move |new_clock| {
+        let recovered = db.crash_and_restart(new_clock.clone()).unwrap();
+        async move {
+            assert_eq!(old_clock.now(), time(0));
+            assert_eq!(new_clock.now(), expires_at);
+            assert_eq!(audit(&recovered)[1].recorded_at, time(100));
+            assert!(authenticated(&recovered, 1).is_none());
+
+            // A stale handle kept by the harness can only change its abandoned state.
+            let _ = stale
+                .set_feature_flag(mutation(), "stale", None, true)
+                .await;
+            assert!(recovered.feature_flag("stale").await.unwrap().is_none());
+            let committed = recovered
+                .set_feature_flag(mutation(), "live", None, true)
+                .await
+                .unwrap();
+            assert_eq!(committed.seq, seq(3));
+            assert_eq!(audit(&recovered)[2].recorded_at, expires_at);
+            assert!(stale.feature_flag("live").await.unwrap().is_none());
+        }
+    });
+    assert_eq!(sim.step(), Step::Polled);
+    assert_eq!(sim.step(), Step::Complete);
+}
+
+#[test]
 fn d48_crash_rotation_claim_and_session_share_commit_boundaries() {
     let (db, clock) = database();
     assert_eq!(
         run(db.rotate_setup_token(request(), token(1))).unwrap().seq,
         seq(1)
     );
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock.clone()).unwrap();
     assert_eq!(
         run(db.rotate_setup_token(request(), token(2))).unwrap().seq,
         seq(2)
@@ -223,7 +262,7 @@ fn d48_crash_rotation_claim_and_session_share_commit_boundaries() {
         run(db.create_first_admin(request(), token(2), new_user(1, "admin", None), session(1))),
         Err(DbError::Storage(_))
     ));
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock.clone()).unwrap();
     assert!(!run(db.is_claimed()).unwrap());
     assert!(run(db.lookup_login(&login("admin"))).unwrap().is_none());
     assert!(authenticated(&db, 1).is_none());
@@ -235,7 +274,7 @@ fn d48_crash_rotation_claim_and_session_share_commit_boundaries() {
     assert_eq!(committed.seq, seq(3));
     assert_eq!(committed.value.created_at, time(121));
     assert_eq!(committed.value.expires_at, time(2_592_121));
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock).unwrap();
     assert!(run(db.is_claimed()).unwrap());
     let user = authenticated(&db, 1).unwrap();
     assert_eq!(user.role, InstanceRole::Admin);
@@ -326,7 +365,7 @@ fn ad_5_totp_and_recovery_are_spent_only_by_a_committed_grant() {
 
 #[test]
 fn ad_5_invite_can_be_retried_after_abort_but_only_one_concurrent_claim_commits() {
-    let (db, _) = claimed();
+    let (db, clock) = claimed();
     let selector = InviteSelector([7; 16]);
     let token = || InviteTokenHash::from_bytes([7; 32]);
     run(db.issue_invite(mutation(), selector, token(), time(110))).unwrap();
@@ -358,7 +397,7 @@ fn ad_5_invite_can_be_retried_after_abort_but_only_one_concurrent_claim_commits(
     assert_eq!(log(&db).len(), 3);
     assert_eq!(audit(&db).len(), 3);
 
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock.clone()).unwrap();
     let start = Barrier::new(2);
     let redeem = |id, name| {
         start.wait();
@@ -376,7 +415,7 @@ fn ad_5_invite_can_be_retried_after_abort_but_only_one_concurrent_claim_commits(
     };
     assert_eq!(winner.value.role, InstanceRole::Member);
     assert_eq!(winner.seq, seq(4));
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock).unwrap();
     let audit = audit(&db);
     assert_eq!(audit.len(), 4);
     assert_eq!(audit[3].actor, Actor::Anonymous);
@@ -476,7 +515,7 @@ fn ad_5_passkey_challenge_state_and_grant_recover_together() {
     assert!(matches!(sign_in(&db, 1), Err(DbError::Conflict)));
     db.fail_next_transaction().unwrap();
     assert!(matches!(sign_in(&db, 2), Err(DbError::Storage(_))));
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock.clone()).unwrap();
     assert_eq!(snapshot(&db).state.as_bytes(), &[1]);
     assert_eq!(snapshot(&db).version, original_version);
     assert!(authenticated(&db, 2).is_none());
@@ -486,7 +525,7 @@ fn ad_5_passkey_challenge_state_and_grant_recover_together() {
     let committed = sign_in(&db, 2).unwrap();
     assert_eq!(committed.seq, seq(4));
     assert!(matches!(committed.value, SignInOutcome::Granted(_)));
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock.clone()).unwrap();
     assert_eq!(snapshot(&db).state.as_bytes(), &[2]);
     assert!(snapshot(&db).version > original_version);
     assert!(authenticated(&db, 2).is_some());
@@ -661,7 +700,7 @@ fn d47_paused_password_attempts_audit_without_extending_the_pause() {
 
 #[test]
 fn op_6_visibility_and_checkpoints_survive_restart_without_sequence_gaps() {
-    let (db, _) = database();
+    let (db, clock) = database();
     let consumer = SubscriberId::new("notifications").unwrap();
     let set = |expected, value| run(db.set_feature_flag(mutation(), "example", expected, value));
     assert_eq!(set(None, false).unwrap().seq, seq(1));
@@ -679,7 +718,7 @@ fn op_6_visibility_and_checkpoints_survive_restart_without_sequence_gaps() {
         run(db.advance_subscriber_cursor(&consumer, Some(seq(1)), seq(2))),
         Err(DbError::Storage(_))
     ));
-    let db = db.crash_and_restart().unwrap();
+    let db = db.crash_and_restart(clock).unwrap();
     assert!(run(db.feature_flag("example")).unwrap().unwrap().value);
     assert_eq!(run(db.subscriber_cursor(&consumer)).unwrap(), Some(seq(1)));
     let first = run(db.read_outbox(page(Some(seq(1)), 1))).unwrap();

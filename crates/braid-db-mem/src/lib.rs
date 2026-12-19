@@ -48,12 +48,18 @@ impl MemDb {
         Ok(())
     }
 
-    /// Reopens the same simulated durable store after a crash between
-    /// operations. The simulator must stop the old shell's tasks separately.
-    /// Pending fault injection is discarded; the store retains only commits.
-    pub fn crash_and_restart(&self) -> Result<Self, DbError> {
-        self.lock()?.fail_next = false;
-        Ok(self.clone())
+    /// Recovers the committed snapshot onto an independent store using the
+    /// restarted process's clock. Old handles cannot affect the recovered
+    /// store. Pending fault injection does not survive recovery.
+    pub fn crash_and_restart(&self, clock: impl Clock + 'static) -> Result<Self, DbError> {
+        let committed = self.lock()?.committed.clone();
+        Ok(Self {
+            store: Arc::new(Mutex::new(Store {
+                committed,
+                fail_next: false,
+            })),
+            clock: Arc::new(clock),
+        })
     }
 
     /// Simulates retention pruning through a committed outbox position.
