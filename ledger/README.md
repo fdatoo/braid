@@ -16,17 +16,20 @@ Rust xtask does not exist yet, so `check.py` is the gate CI runs.
   `rechecked_in`. WA-8 is the only waiver, recorded with decision D27
   (SAML is out of scope for 1.0). Section 18 assigns WA-8 no milestone,
   so it is recorded as M9, where the waiver applies.
-- `check.py` scans the workspace and reports every row as `tests`,
-  `waiver` or `missing`, with the first piece of evidence.
-- `test_check.py` covers the scanner, the gates and stale-map detection.
+- `check.py` checks the generated map against its sources, then scans the
+  workspace and reports each row as `tests`, `waiver` or `missing`.
+- `source_scan.py` recognizes tagged Rust and TypeScript test declarations
+  using only the Python standard library.
+- `test_check.py` covers the scanner, the gates and regeneration.
 
 ## Current milestone
 
 The current milestone is defined in exactly one place:
 `[meta] current_milestone` in `rows.toml`. `check.py` reads it from
-there and never hardcodes it. To advance the milestone, regenerate with
-`python3 ledger/generate.py --current-milestone M1` (or edit the one
-`[meta]` line and regenerate the rest).
+there. Regenerating without arguments preserves the current milestone
+from the output file. To advance it, run
+`python3 ledger/generate.py --current-milestone M1`. Pass the milestone
+explicitly when creating a map or replacing a file with no valid milestone.
 
 ## Running the check
 
@@ -39,12 +42,14 @@ python3 -B ledger/check.py
 Default mode fails when a row owned by the current or an earlier
 milestone is missing. `--report` is nonblocking for missing rows only,
 until BRA-59; a stale `rows.toml` still fails in both modes. Stale
-means the IDs, owning milestones or `rechecked_in` values in
-`rows.toml` no longer match `docs/ledger.md` and section 18.
+means the map differs from the generated values, including IDs, titles,
+slices, test kinds, owning milestones, rechecks, notes and the exact D27
+waiver for WA-8. Both source documents are required.
 
 `--root PATH` checks a different checkout without modifying it, for
 example `python3 -B ledger/check.py --root /path/to/main --report`.
-`--rows PATH` overrides the `rows.toml` location.
+The map defaults to `ledger/rows.toml` under that root. `--rows PATH`
+overrides its location.
 
 ## How a test is recognized
 
@@ -53,15 +58,24 @@ are scanned. Hidden directories and build output (`target/`,
 `node_modules/`, `dist/`, and similar) are skipped, so other worktrees
 are never scanned. Filenames alone never count as tests.
 
-- Rust: a test function named `wa_5_...`, that is, the lowercase prefix,
-  an underscore, the number, and an underscore or opening parenthesis.
-- TypeScript, including Playwright: a `test`, `it` or `describe` title
-  that starts with `[WA-11]`. This includes
-  `test.each([...])("[WA-11] rejects %s (%s)", ...)`.
+- Rust: a function marked `#[test]` or `#[tokio::test]` and named
+  `wa_5_...`, with the lowercase prefix and number. Tests inside
+  `proptest!` count; helpers, ignored tests and quoted examples do not.
+- TypeScript, including Playwright: a `test` or `it` declaration with a
+  literal title starting with `[WA-11]`. This includes
+  `test.each([...])("[WA-11] rejects %s (%s)", ...)`. Suite titles,
+  commented or quoted examples, and tests declared with `.skip`, `.todo`
+  or `.fixme` or inside a skipped suite do not count. Keep both the tag
+  and the callback on the test declaration.
 - TLA+: a dedicated comment line in `spec/`, for example
   `(* [MQ-1] main only fast-forwards *)`.
 - LOAD: a dedicated comment line containing `LOAD` and the ID, for
   example `// LOAD: [SC-3] empty-push p99 budget`.
+
+The scanner checks source declarations. It does not execute tests or
+resolve Cargo features, arbitrary macro expansions, runner filters or
+dynamic test registrations. The test suites still establish what ran
+and passed.
 
 ## AD-9 and build checks
 
@@ -73,8 +87,8 @@ counts. The fixture file alone does not count, and
 `tests/lint-fixtures/` is excluded from the Rust scan because fixtures
 are inputs to lints, not tests. To record a genuinely executed AD-9
 check that the scanner does not recognize, add a tagged Rust test
-(`fn ad_9_...`) or a `[AD-9]` comment line in the script that runs the
-check, and keep the script loading the fixture.
+(`#[test] fn ad_9_...`) or a `[AD-9]` comment line in the script that runs
+the check, and keep the script loading the fixture.
 
 Rows whose Test column mentions a CI check (for example UP-3, the
 upgrade matrix, and RS-7, the SSH audit) carry a `CI` kind and a note
