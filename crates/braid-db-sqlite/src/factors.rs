@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 pub(crate) fn enroll_totp(
     tx: &Transaction<'_>,
     now: Timestamp,
+    monotonic_micros: u64,
     mutation: Mutation,
     user: UserId,
     expected_version: u64,
@@ -20,7 +21,22 @@ pub(crate) fn enroll_totp(
     if account.status == AccountStatus::Disabled || totp_step(tx, user)?.is_some() {
         return Err(DbError::Conflict);
     }
-    if !enrollment.confirmed_step.is_valid_at(now) {
+    if !enrollment.is_timely_at(now, monotonic_micros) {
+        return Err(DbError::AuthenticationRejected);
+    }
+    let session_live: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM web_sessions
+         WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL AND expires_at > ?3)",
+            (
+                enrollment.session.as_bytes(),
+                user.as_bytes(),
+                now.as_unix_micros(),
+            ),
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    if !session_live {
         return Err(DbError::AuthenticationRejected);
     }
     let codes = enrollment.recovery_codes;

@@ -12,7 +12,9 @@ mod redemption;
 mod sequential;
 
 pub use concurrency::concurrent_m0_operations;
-pub use lifecycle::{ad_5_revoke_races_with_redemption, wa_5_credential_lifecycle};
+pub use lifecycle::{
+    ad_5_revoke_races_with_redemption, wa_5_credential_lifecycle, wa_5_enrollment_session_recheck,
+};
 pub use pending_password::{
     pending_password_expired_key_reuse, pending_password_expired_revocation,
     pending_password_sign_in, record_password_denial,
@@ -188,6 +190,8 @@ fn totp(step: u64) -> VerifiedTotpStep {
 
 fn enrollment() -> TotpEnrollment {
     TotpEnrollment {
+        session: session_id(1),
+        monotonic_deadline: u64::MAX,
         secret: EncryptedTotpSecret::from_ciphertext(vec![1, 2, 3]),
         confirmed_step: totp(10),
         recovery_codes: vec![recovery_input(1), recovery_input(2)],

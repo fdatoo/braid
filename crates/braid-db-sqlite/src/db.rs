@@ -177,8 +177,17 @@ impl Db for SqliteDb {
         expected_auth_version: u64,
         enrollment: TotpEnrollment,
     ) -> Result<Committed<()>, DbError> {
+        let clock = self.clock.clone();
         self.write(move |tx, now| {
-            factors::enroll_totp(tx, now, mutation, user, expected_auth_version, enrollment)
+            factors::enroll_totp(
+                tx,
+                now,
+                clock.monotonic_micros(),
+                mutation,
+                user,
+                expected_auth_version,
+                enrollment,
+            )
         })
         .await
     }

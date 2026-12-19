@@ -166,6 +166,8 @@ fn enroll(db: &MemDb) {
         user_id(1),
         auth_version,
         TotpEnrollment {
+            session: session_id(1),
+            monotonic_deadline: u64::MAX,
             secret: EncryptedTotpSecret::from_ciphertext(vec![3]),
             confirmed_step: step(3, 90, 120),
             recovery_codes: vec![NewRecoveryCode {

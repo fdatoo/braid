@@ -129,6 +129,15 @@ fn wa_5_credential_lifecycle() {
 }
 
 #[test]
+fn wa_5_enrollment_session_recheck() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::wa_5_enrollment_session_recheck(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
 fn ad_5_revoke_races_with_redemption() {
     let executor = Executor::new().unwrap();
     executor.block_on(conformance::ad_5_revoke_races_with_redemption(

@@ -505,11 +505,18 @@ impl Db for MemDb {
         enrollment: TotpEnrollment,
     ) -> Result<Committed<()>, DbError> {
         self.change(mutation, |state, now| {
+            let session_live = state
+                .sessions
+                .get(&enrollment.session)
+                .is_some_and(|session| session.user == user && session.live_at(now));
             let account = state.account_mut(user)?;
             if !account.matches_active_version(expected_auth_version) || account.totp.is_some() {
                 return Err(DbError::Conflict);
             }
-            account.totp = Some(Totp::new(enrollment, now)?);
+            if !session_live || !enrollment.is_timely_at(now, self.clock.monotonic_micros()) {
+                return Err(DbError::AuthenticationRejected);
+            }
+            account.totp = Some(Totp::new(enrollment)?);
             account.advance_version()?;
             Ok(((), AuditAction::TotpEnrolled(user)))
         })

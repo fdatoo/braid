@@ -13,28 +13,31 @@ use std::{
     pin::pin,
     sync::{
         Arc,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
         mpsc,
     },
     task::Poll,
 };
 
 #[derive(Clone, Default)]
-struct TestClock(Arc<AtomicI64>);
+struct TestClock {
+    wall: Arc<AtomicI64>,
+    monotonic: Arc<AtomicU64>,
+}
 
 impl Clock for TestClock {
     fn now(&self) -> Timestamp {
-        Timestamp::from_unix_micros(self.0.load(Ordering::SeqCst))
+        Timestamp::from_unix_micros(self.wall.load(Ordering::SeqCst))
     }
 
     fn monotonic_micros(&self) -> u64 {
-        0
+        self.monotonic.load(Ordering::SeqCst)
     }
 }
 
 impl TestClock {
     fn set(&self, seconds: i64) {
-        self.0
+        self.wall
             .store(time(seconds).as_unix_micros(), Ordering::SeqCst);
     }
 }
@@ -344,6 +347,8 @@ fn ad_5_mfa_rejection_and_audit_failure_do_not_spend_factors() {
         let db = Arc::new(open(&rt, dir.path(), &clock).await);
         claim(&*db).await;
         let enrollment = |codes| TotpEnrollment {
+            session: session(1).id,
+            monotonic_deadline: u64::MAX,
             secret: EncryptedTotpSecret::from_ciphertext(vec![8]),
             confirmed_step: step(10),
             recovery_codes: codes,
@@ -465,6 +470,70 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
 }
 
 #[test]
+fn ad_5_queued_enrollment_expires_despite_wall_clock_rollback() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = Arc::new(open(&rt, dir.path(), &clock).await);
+        claim(&*db).await;
+        let owner = user_id(1);
+        let (entered, writer_is_busy) = oneshot::channel();
+        let (resume, release) = mpsc::channel();
+        let busy = Arc::clone(&db);
+        let writer = rt.spawn(async move {
+            busy.meta
+                .write(move |_| {
+                    entered.send(()).unwrap();
+                    release.recv().map_err(storage)
+                })
+                .await
+        });
+        writer_is_busy.await.unwrap();
+
+        let enrollment = |deadline| TotpEnrollment {
+            session: session(1).id,
+            monotonic_deadline: deadline,
+            secret: EncryptedTotpSecret::from_ciphertext(vec![8]),
+            confirmed_step: step(10),
+            recovery_codes: vec![recovery_input(1)],
+        };
+        clock.set(101);
+        clock.monotonic.store(9, Ordering::SeqCst);
+        assert!(enrollment(10).is_timely_at(clock.now(), clock.monotonic_micros()));
+        let mut pending = pin!(db.enroll_totp(mutation(3), owner, 1, enrollment(10)));
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        clock.set(100);
+        clock.monotonic.store(10, Ordering::SeqCst);
+        assert!(enrollment(10).confirmed_step.is_valid_at(clock.now()));
+        resume.send(()).unwrap();
+        writer.join().await.unwrap().unwrap();
+
+        assert!(matches!(
+            pending.await,
+            Err(DbError::AuthenticationRejected)
+        ));
+        let login = db.lookup_login(&login("admin")).await.unwrap().unwrap();
+        assert!(login.totp.is_none());
+        assert_eq!(login.user.auth_version, 1);
+        assert!(
+            db.list_recovery_codes(owner, page(None, 10))
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert_eq!(db.list_audit(page(None, 10)).await.unwrap().items.len(), 2);
+        assert_eq!(db.read_outbox(page(None, 10)).await.unwrap().items.len(), 2);
+        db.enroll_totp(mutation(4), owner, 1, enrollment(11))
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
 fn password_denial_rolls_back_outbox_when_audit_insert_fails() {
     let (executor, rt, dir, clock) = fixture();
     executor.block_on(async {
@@ -523,6 +592,8 @@ fn wa_5_lifecycle_writes_roll_back_with_audit_and_outbox() {
             hash: invite_hash(), display_hint: [7; 4],
         }, time(120)).await.unwrap();
         db.enroll_totp(mutation(4), owner, 1, TotpEnrollment {
+            session: session(1).id,
+            monotonic_deadline: u64::MAX,
             secret: EncryptedTotpSecret::from_ciphertext(vec![8]),
             confirmed_step: step(10),
             recovery_codes: vec![recovery_input(1)],
@@ -656,6 +727,8 @@ fn beginning_password_sign_in_is_atomic_and_never_grants_or_clears_throttle() {
 
         clock.set(1000);
         db.enroll_totp(mutation(8), user_id(1), 1, TotpEnrollment {
+            session: session(1).id,
+            monotonic_deadline: u64::MAX,
             secret: EncryptedTotpSecret::from_ciphertext(vec![10]),
             confirmed_step: VerifiedTotpStep { step: 33, valid_from: time(1000), expires_at: time(1020) },
             recovery_codes: vec![recovery_input(1)],

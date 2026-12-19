@@ -317,15 +317,19 @@ impl<B: Db, R: Db> Pair<B, R> {
             }
             AccountOp::EnrollTotp => {
                 let version = self.auth_version(user).await;
+                let prepared = || TotpEnrollment {
+                    session: session_id(base + 29),
+                    ..enrollment()
+                };
                 let empty = || TotpEnrollment {
                     recovery_codes: vec![],
-                    ..enrollment()
+                    ..prepared()
                 };
                 let _ = same!(self, |db| db
                     .enroll_totp(meta(32), owner, version, empty())
                     .await);
                 same!(self, |db| db
-                    .enroll_totp(meta(33), owner, version, enrollment())
+                    .enroll_totp(meta(33), owner, version, prepared())
                     .await)
                 .unwrap();
                 let _ = same!(self, |db| db

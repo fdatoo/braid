@@ -296,17 +296,23 @@ fn ad_5_writer_rechecks_draft_deadline_even_while_the_code_is_valid() {
     use std::sync::atomic::{AtomicI64, Ordering};
 
     #[derive(Clone)]
-    struct WriterClock(Arc<AtomicI64>);
+    struct WriterClock {
+        wall: Arc<AtomicI64>,
+        runtime: SimRuntime,
+    }
     impl Clock for WriterClock {
         fn now(&self) -> Timestamp {
-            Timestamp::from_unix_micros(self.0.load(Ordering::Relaxed))
+            Timestamp::from_unix_micros(self.wall.load(Ordering::Relaxed))
         }
         fn monotonic_micros(&self) -> u64 {
-            0
+            self.runtime.monotonic_micros()
         }
     }
     simulate(42, async |rt| {
-        let clock = WriterClock(Arc::new(AtomicI64::new(at(59).as_unix_micros())));
+        let clock = WriterClock {
+            wall: Arc::new(AtomicI64::new(at(59).as_unix_micros())),
+            runtime: rt.clone(),
+        };
         let db = MemDb::new(clock.clone());
         let service = TotpService::new(&[9; 32]);
         let user = provision(&db).await;
@@ -319,7 +325,9 @@ fn ad_5_writer_rechecks_draft_deadline_even_while_the_code_is_valid() {
         let app = from_manual_key(&provisioning);
         let code = app.generate(358).to_string();
         assert!(verified_step(&app, &code, at(359)).unwrap().is_some());
-        clock.0.store(at(359).as_unix_micros(), Ordering::Relaxed);
+        clock
+            .wall
+            .store(at(359).as_unix_micros(), Ordering::Relaxed);
         assert!(
             service
                 .confirm_enrollment(&db, request(), session, draft, &code, &rt)
@@ -336,6 +344,112 @@ fn ad_5_writer_rechecks_draft_deadline_even_while_the_code_is_valid() {
                 .is_none()
         );
         assert_eq!(db.list_audit(page()).await.unwrap().items.len(), 2);
+    });
+}
+
+#[test]
+fn wa_5_revocation_during_confirmation_prevents_enrollment_and_plaintext() {
+    use std::{
+        pin::pin,
+        sync::atomic::{AtomicBool, Ordering},
+        task::{Context, Poll, Waker},
+    };
+
+    struct RevokeOnMint<'a> {
+        runtime: &'a SimRuntime,
+        db: &'a MemDb,
+        user: UserId,
+        fired: AtomicBool,
+    }
+
+    impl Clock for RevokeOnMint<'_> {
+        fn now(&self) -> Timestamp {
+            self.runtime.now()
+        }
+
+        fn monotonic_micros(&self) -> u64 {
+            self.runtime.monotonic_micros()
+        }
+    }
+
+    impl Rng for RevokeOnMint<'_> {
+        fn fill_bytes(&self, bytes: &mut [u8]) -> io::Result<()> {
+            // The first recovery entropy draw follows successful code
+            // verification and precedes submission of the enrollment write.
+            if !self.fired.swap(true, Ordering::Relaxed) {
+                let revoke = self.db.revoke_web_session(
+                    Mutation {
+                        actor: Actor::User { user: self.user },
+                        request: request(),
+                    },
+                    self.user,
+                    session_id(1),
+                );
+                assert!(matches!(
+                    pin!(revoke).poll(&mut Context::from_waker(Waker::noop())),
+                    Poll::Ready(Ok(_))
+                ));
+            }
+            self.runtime.fill_bytes(bytes)
+        }
+    }
+
+    simulate(42, async |rt| {
+        let db = MemDb::new(rt.clone());
+        let service = TotpService::new(&[9; 32]);
+        let user = provision(&db).await;
+        assert!(matches!(
+            db.create_web_session(request(), password_proof(&user), new_session(2))
+                .await
+                .unwrap()
+                .value,
+            SignInOutcome::Granted(_)
+        ));
+        let session = authorized(&user, 1);
+        let (draft, provisioning) = service
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
+            .unwrap();
+        let code = from_manual_key(&provisioning).generate(59).to_string();
+        let on_mint = RevokeOnMint {
+            runtime: &rt,
+            db: &db,
+            user: user.id,
+            fired: AtomicBool::new(false),
+        };
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &on_mint)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(on_mint.fired.load(Ordering::Relaxed));
+        let audit = db.list_audit(page()).await.unwrap().items;
+        let events = db.read_outbox(page()).await.unwrap().items;
+        assert_eq!(audit.len(), 4);
+        assert_eq!(events.len(), 4);
+        assert_eq!(
+            audit[3].action,
+            AuditAction::WebSessionRevoked(user.id, session_id(1))
+        );
+        assert_eq!(events[3].seq, audit[3].seq);
+        assert_eq!(session_account(&db, 2).await, user);
+        assert!(
+            db.lookup_login(&user.username)
+                .await
+                .unwrap()
+                .unwrap()
+                .totp
+                .is_none()
+        );
+        assert!(
+            db.list_recovery_codes(user.id, page())
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
     });
 }
 

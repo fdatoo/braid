@@ -329,12 +329,24 @@ pub struct Login {
 
 /// TOTP enrollment already confirmed by the account service.
 pub struct TotpEnrollment {
+    /// Authenticated web session that opened and confirmed the draft.
+    pub session: WebSessionId,
+    /// Exclusive draft deadline in microseconds from the same process-local
+    /// monotonic clock origin as the writer. Never store this value.
+    pub monotonic_deadline: u64,
     /// Encrypted seed.
     pub secret: EncryptedTotpSecret,
     /// Verified step used to confirm enrollment, spent on successful enrollment.
     pub confirmed_step: VerifiedTotpStep,
     /// Initial recovery codes, without their bearers.
     pub recovery_codes: Vec<NewRecoveryCode>,
+}
+
+impl TotpEnrollment {
+    /// The draft and the confirmation step must both still be live.
+    pub fn is_timely_at(&self, wall: Timestamp, monotonic_micros: u64) -> bool {
+        monotonic_micros < self.monotonic_deadline && self.confirmed_step.is_valid_at(wall)
+    }
 }
 
 /// A TOTP step verified by the service and its acceptance window under that

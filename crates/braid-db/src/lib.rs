@@ -22,10 +22,12 @@ use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessi
 ///
 /// At commit time, the adapter samples its injected `braid_rt::Clock` inside
 /// the writer, after any queue wait and before checking mutable preconditions.
-/// Use that one sample for expiry, TOTP windows, throttles, grants and audit
-/// timestamps. With group commit this is the operation's execution time, not
-/// the end of the outer fsync. Time-sensitive reads use the adapter clock while
-/// reading their snapshot, not a timestamp supplied by a handler.
+/// Use that wall sample for expiry, TOTP windows, throttles, grants and audit
+/// timestamps. Operations with a process-local deadline also sample the same
+/// clock's monotonic time inside the writer. With group commit this is the
+/// operation's execution time, not the end of the outer fsync. Time-sensitive
+/// reads use the adapter clock while reading their snapshot, not a timestamp
+/// supplied by a handler.
 ///
 /// All web session grants use [`WebSession::for_grant`] for the 30-day expiry.
 /// A normal sign-in records the newly authenticated user as actor. First
@@ -265,11 +267,15 @@ pub trait Db: Send + Sync {
 
     /// Enrolls TOTP with the confirmation step already spent, installs the
     /// recovery set, advances the auth version and adds audit and outbox rows.
-    /// Rechecks the confirmation step's acceptance window at operation time.
-    /// Returns `AuthenticationRejected` outside that window, `NotFound` for a
-    /// missing user, `Conflict` for a disabled user, existing enrollment or
-    /// stale version, and `InvalidInput` for an empty recovery set or duplicate
-    /// recovery IDs or digests. Compare recovery digests in constant time.
+    /// Rechecks both the confirmation step's wall window and the draft's
+    /// monotonic deadline after queueing. The draft deadline must use the
+    /// writer's process-local clock origin. Rechecks that the same authenticated
+    /// session belongs to the user and is still unrevoked and unexpired.
+    /// Returns `AuthenticationRejected` on a failed time or session check,
+    /// `NotFound` for a missing user, `Conflict` for a disabled user, existing
+    /// enrollment or stale version, and `InvalidInput` for an empty recovery
+    /// set or duplicate recovery IDs or digests. Compare recovery digests in
+    /// constant time.
     fn enroll_totp(
         &self,
         mutation: Mutation,

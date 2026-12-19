@@ -62,7 +62,8 @@ impl TotpService {
     /// Creates a five-minute draft, replacing any prior draft for the same
     /// session. A full store refuses new sessions rather than evicting other
     /// owners' live drafts. A disabled account gets no draft. Reveal
-    /// provisioning only to this session.
+    /// provisioning only to this session. The runtime must share its
+    /// monotonic clock origin with the database writer.
     pub fn begin_enrollment(
         &self,
         session: EnrollmentSession<'_>,
@@ -111,9 +112,9 @@ impl TotpService {
     /// Only a committed enrollment can return recovery plaintext.
     ///
     /// `None` covers missing, expired, stale and rejected confirmations. The
-    /// writer rechecks the account version and the confirmation window. The
-    /// edge authenticates the session afresh; session revocation is not part
-    /// of the existing enrollment writer contract.
+    /// writer rechecks the account version, session liveness and both time
+    /// limits. The runtime must share its monotonic clock origin with the
+    /// writer and the runtime used to open the draft.
     pub async fn confirm_enrollment(
         &self,
         db: &impl Db,
@@ -156,6 +157,8 @@ impl TotpService {
                 draft.owner,
                 draft.auth_version,
                 TotpEnrollment {
+                    session: session.id,
+                    monotonic_deadline: draft.deadline,
                     secret: draft.secret,
                     confirmed_step: step,
                     recovery_codes,

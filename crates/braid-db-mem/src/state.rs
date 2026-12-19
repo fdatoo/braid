@@ -288,10 +288,7 @@ impl RecoveryCode {
 }
 
 impl Totp {
-    pub fn new(enrollment: TotpEnrollment, now: Timestamp) -> Result<Self, DbError> {
-        if !enrollment.confirmed_step.is_valid_at(now) {
-            return Err(DbError::AuthenticationRejected);
-        }
+    pub fn new(enrollment: TotpEnrollment) -> Result<Self, DbError> {
         let codes = &enrollment.recovery_codes;
         let mut duplicate = false;
         for (index, code) in codes.iter().enumerate() {

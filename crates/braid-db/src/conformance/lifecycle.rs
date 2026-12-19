@@ -1,5 +1,89 @@
 use super::*;
 
+/// A live session for another account or a different session for the same
+/// account cannot substitute for the exact session bound to enrollment.
+pub async fn wa_5_enrollment_session_recheck<D: Db>(
+    rt: &impl Runtime,
+    open: impl AsyncFn(TestClock) -> D,
+) {
+    let clock = TestClock::new(rt);
+    let db = open(clock.clone()).await;
+    claim(&db).await;
+    let owner = user_id(1);
+    db.create_user(admin_mutation(3), new_user(2))
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.create_web_session(request(4), proof(2, 1, 1, NOW + 1), session(2))
+            .await
+            .unwrap()
+            .value,
+        SignInOutcome::Granted(_)
+    ));
+    clock.set(NOW + 1);
+    let live = db
+        .create_web_session(request(5), proof(1, 1, 1, NOW + 2), session(3))
+        .await
+        .unwrap();
+    assert!(matches!(live.value, SignInOutcome::Granted(_)));
+    assert!(matches!(
+        db.create_web_session(request(6), proof(1, 1, 1, NOW + 2), session(4))
+            .await
+            .unwrap()
+            .value,
+        SignInOutcome::Granted(_)
+    ));
+    let revoked = db
+        .revoke_web_session(admin_mutation(7), owner, session_id(4))
+        .await
+        .unwrap();
+    let submit = |id, monotonic_deadline| {
+        db.enroll_totp(
+            admin_mutation(8),
+            owner,
+            1,
+            TotpEnrollment {
+                session: session_id(id),
+                monotonic_deadline,
+                confirmed_step: VerifiedTotpStep {
+                    expires_at: time(NOW + 30 * 24 * 60 * 60 + 1),
+                    ..totp(10)
+                },
+                ..enrollment()
+            },
+        )
+    };
+    for id in [2, 4, 9] {
+        assert!(matches!(
+            submit(id, u64::MAX).await,
+            Err(DbError::AuthenticationRejected)
+        ));
+    }
+    assert!(matches!(
+        submit(3, clock.monotonic_micros()).await,
+        Err(DbError::AuthenticationRejected)
+    ));
+    // At the exact expiry of the original web session, the newer session is
+    // still live. The code and draft remain valid in the writer's two clocks.
+    clock.set(NOW + 30 * 24 * 60 * 60);
+    assert!(matches!(
+        submit(1, u64::MAX).await,
+        Err(DbError::AuthenticationRejected)
+    ));
+    assert_changes(&db, revoked.seq, vec![]).await;
+    let account = db.lookup_login(&login(1)).await.unwrap().unwrap();
+    assert!(account.totp.is_none());
+    assert_eq!(account.user.auth_version, 1);
+    assert!(
+        db.list_recovery_codes(owner, page(None, 10))
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    submit(3, u64::MAX).await.unwrap();
+}
+
 /// Checks owner boundaries, display metadata, cursors, and terminal states.
 pub async fn wa_5_credential_lifecycle<D: Db>(
     rt: &impl Runtime,
