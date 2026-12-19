@@ -303,6 +303,7 @@ dependencies = [
  "braid-rt",
  "braid-types",
  "rt-tokio",
+ "rusqlite",
  "tempfile",
  "toml",
  "zeroize",

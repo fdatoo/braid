@@ -1,7 +1,10 @@
-//! Wires the Braid executable and the `braid serve` command.
+//! Wires the Braid executable.
+
+mod upgrade;
 
 use braid_server::Command;
-use std::process::ExitCode;
+use rt_tokio::Executor;
+use std::{error::Error, path::Path, process::ExitCode};
 
 fn main() -> ExitCode {
     match Command::parse(std::env::args_os().skip(1)) {
@@ -15,10 +18,32 @@ fn main() -> ExitCode {
             eprintln!("braid: serve is not available in this build");
             ExitCode::FAILURE
         }
+        Ok(Command::UpgradePlan { data }) => match plan_upgrade(&data) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprint!("braid: {error}");
+                let mut cause = error.source();
+                while let Some(error) = cause {
+                    eprint!(": {error}");
+                    cause = error.source();
+                }
+                eprintln!();
+                ExitCode::FAILURE
+            }
+        },
         Err(error) => {
             eprintln!("braid: {error}");
-            eprintln!("usage: braid --version | braid serve --data PATH [--config PATH]");
+            eprintln!(
+                "usage: braid --version | braid serve --data PATH [--config PATH] | \
+                 braid upgrade --plan --data PATH"
+            );
             ExitCode::FAILURE
         }
     }
+}
+
+fn plan_upgrade(data: &Path) -> Result<(), Box<dyn Error>> {
+    let executor = Executor::new()?;
+    executor.block_on(upgrade::plan(&executor.handle(), data))?;
+    Ok(())
 }

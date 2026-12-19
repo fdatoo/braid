@@ -10,6 +10,11 @@ pub enum Command {
     Version,
     /// Start the forge with these explicit paths.
     Serve(ServeOptions),
+    /// List pending database migrations without applying them.
+    UpgradePlan {
+        /// The operator-supplied data root.
+        data: PathBuf,
+    },
 }
 
 impl Command {
@@ -17,10 +22,14 @@ impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, UsageError> {
         let mut args = args.into_iter();
         match args.next().as_deref().and_then(|arg| arg.to_str()) {
-            Some("--version") if args.next().is_none() => return Ok(Self::Version),
-            Some("serve") => {}
-            _ => return Err(UsageError("expected --version or serve")),
+            Some("--version") if args.next().is_none() => Ok(Self::Version),
+            Some("serve") => Self::parse_serve(args),
+            Some("upgrade") => Self::parse_upgrade(args),
+            _ => Err(UsageError("expected --version, serve, or upgrade")),
         }
+    }
+
+    fn parse_serve(mut args: impl Iterator<Item = OsString>) -> Result<Self, UsageError> {
         let (mut data, mut config) = (None, None);
         while let Some(arg) = args.next() {
             let (slot, missing, duplicate) = match arg.to_str() {
@@ -39,15 +48,41 @@ impl Command {
             if slot.is_some() {
                 return Err(UsageError(duplicate));
             }
-            let value = args
-                .next()
-                .filter(|v| !v.is_empty() && !v.as_encoded_bytes().starts_with(b"-"))
-                .ok_or(UsageError(missing))?;
-            *slot = Some(PathBuf::from(value));
+            *slot = Some(path_arg(&mut args, missing)?);
         }
         let data = data.ok_or(UsageError("serve requires --data"))?;
         Ok(Self::Serve(ServeOptions { data, config }))
     }
+
+    fn parse_upgrade(mut args: impl Iterator<Item = OsString>) -> Result<Self, UsageError> {
+        let (mut plan, mut data) = (false, None);
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--plan") if plan => return Err(UsageError("--plan was given twice")),
+                Some("--plan") => plan = true,
+                Some("--data") if data.is_some() => {
+                    return Err(UsageError("--data was given twice"));
+                }
+                Some("--data") => data = Some(path_arg(&mut args, "--data requires a path")?),
+                _ => return Err(UsageError("unknown option for upgrade")),
+            }
+        }
+        if !plan {
+            return Err(UsageError("upgrade requires --plan"));
+        }
+        let data = data.ok_or(UsageError("upgrade requires --data"))?;
+        Ok(Self::UpgradePlan { data })
+    }
+}
+
+fn path_arg(
+    args: &mut impl Iterator<Item = OsString>,
+    missing: &'static str,
+) -> Result<PathBuf, UsageError> {
+    args.next()
+        .filter(|v| !v.is_empty() && !v.as_encoded_bytes().starts_with(b"-"))
+        .map(PathBuf::from)
+        .ok_or(UsageError(missing))
 }
 
 /// Local paths supplied to `braid serve`.

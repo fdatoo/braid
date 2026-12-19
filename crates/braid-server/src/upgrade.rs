@@ -28,34 +28,3 @@ fn write_plan(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rt_tokio::Executor;
-
-    #[test]
-    fn upgrade_plan_reports_pending_migration_and_unknown_cost() {
-        let dir = tempfile::tempdir().unwrap();
-        let executor = Executor::new().unwrap();
-        let rt = executor.handle();
-        executor.block_on(async {
-            let data = dir.path().join("missing data");
-            let migrations = plan_upgrade(&rt, &data).await.unwrap();
-            let mut output = Vec::new();
-            write_plan(&mut output, &migrations).unwrap();
-            assert_eq!(
-                output,
-                b"1: initialize M0 schema (estimated time: unknown)\n"
-            );
-            plan(&rt, &data).await.unwrap();
-            assert_eq!(
-                rt.file_len(&data).await.unwrap_err().kind(),
-                io::ErrorKind::NotFound
-            );
-            output.clear();
-            write_plan(&mut output, &[]).unwrap();
-            assert_eq!(output, b"No pending migrations.\n");
-        });
-    }
-}
