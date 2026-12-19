@@ -15,6 +15,17 @@ macos: build rust
 deny:
     cargo deny --locked check
 
+[private]
+ledger-tests:
+    python3 -B -m unittest discover -s ledger
+
+ledger: ledger-tests
+    python3 -B ledger/check.py
+
+# BRA-59 switches CI to the strict recipe once all M0 rows are covered.
+ledger-report: ledger-tests
+    python3 -B ledger/check.py --report
+
 dst: (_pending-suite "DST" "Runtime, credential, database and simulator checks. Sign-in with crashes is pending (BRA-58).")
     python3 -B -m unittest discover -s scripts -p test_dst.py
     python3 scripts/dst.py just dst-seed
