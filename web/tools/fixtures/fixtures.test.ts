@@ -1,0 +1,242 @@
+// @vitest-environment node
+
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { expect, onTestFinished, test, vi } from "vitest";
+import generated from "../../src/api/openapi.json";
+import { canvas, canvasEvents, operations } from "./canvas.mjs";
+import { fixtureMiddleware } from "./server.mjs";
+
+const repos = "/api/v1/repos/jonas";
+const repo = `${repos}/braid`;
+const events = "/api/v1/events";
+const requestId = {
+  "X-Request-Id": { $ref: "#/components/headers/RequestId" },
+};
+const json = (schema: object) => ({ "application/json": { schema } });
+const response = (schema: object) => ({
+  description: "Success.",
+  content: json(schema),
+  headers: requestId,
+});
+const errorResponse = { $ref: "#/components/responses/ApiError" };
+const repoView = { $ref: "#/components/schemas/Repository" };
+
+// These routes exercise the shapes that do not exist in the generated M0 API.
+const document = {
+  ...generated,
+  components: {
+    ...generated.components,
+    schemas: {
+      ...generated.components.schemas,
+      "Input.RepositoryEdit": {
+        type: "object",
+        required: ["description"],
+        additionalProperties: false,
+        properties: { description: { type: "string", minLength: 1 } },
+      },
+      Repository: {
+        type: "object",
+        required: ["name", "description", "updated_at"],
+        properties: {
+          name: { type: "string" },
+          description: { type: "string" },
+          updated_at: { type: "string", format: "date-time" },
+        },
+      },
+    },
+  },
+  paths: {
+    ...generated.paths,
+    "/api/v1/repos/jonas/{name}": {
+      parameters: [{ in: "path", name: "name", required: true, schema: { type: "string", minLength: 1 } }],
+      get: { operationId: "ReadRepo", responses: { 200: response(repoView), default: errorResponse } },
+      patch: {
+        operationId: "EditRepo",
+        security: [{ session: [] }],
+        "x-braid-body-cap": 80,
+        parameters: [{ in: "header", name: "If-Match", required: true, schema: { type: "string", pattern: '^"\\d+"$' } }],
+        requestBody: {
+          required: true,
+          content: json({ $ref: "#/components/schemas/Input.RepositoryEdit" }),
+        },
+        responses: { 200: response(repoView), default: errorResponse },
+      },
+    },
+    [`${repos}/recent`]: {
+      get: {
+        operationId: "RecentRepos",
+        parameters: [{ in: "query", name: "limit", required: true, schema: { type: "integer", minimum: 1, maximum: 2 } }],
+        responses: { 200: response({ type: "array", items: repoView }), default: errorResponse },
+      },
+    },
+    [events]: {
+      get: {
+        operationId: "Events",
+        parameters: [{ in: "header", name: "Last-Event-ID", schema: { type: "integer", minimum: 0 } }],
+        responses: {
+          200: {
+            description: "Event stream.",
+            content: { "text/event-stream": { schema: { type: "string", pattern: "^($|id: [0-9]+\\ndata: )" } } },
+            headers: requestId,
+          },
+          default: errorResponse,
+        },
+      },
+    },
+  },
+};
+
+function handlers() {
+  const rows = new Map(canvas.repositories.map((row) => [row.name, { ...row }]));
+  return {
+    ...operations,
+    ReadRepo: ({ path }) => ({ status: 200, body: rows.get(path.name) }),
+    EditRepo: ({ path, body }) => {
+      const row = { ...rows.get(path.name), ...body };
+      return { status: 200, body: row, commit: () => rows.set(path.name, row) };
+    },
+    RecentRepos: ({ query }) => ({ status: 200, body: [...rows.values()].slice(0, query.limit) }),
+    Events: ({ header }) => ({
+      status: 200,
+      events: canvasEvents.filter(({ id }) => id > (header["last-event-id"] ?? 0)),
+    }),
+  };
+}
+
+async function listen(spec, fixtures, report = vi.fn()) {
+  const middleware = fixtureMiddleware(spec, fixtures, report);
+  const server = createServer((req, res) => middleware(req, res, () => res.end("app")));
+  onTestFinished(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const bound = server.address();
+  if (!bound || typeof bound === "string") throw new Error("Expected a TCP listener");
+  return (path: string, init?: RequestInit) => fetch(`http://127.0.0.1:${bound.port}${path}`, init);
+}
+
+function edit(body: unknown, headers = { "Content-Type": "application/json", "If-Match": '"1"' }) {
+  return { method: "PATCH", headers, body: typeof body === "string" ? body : JSON.stringify(body) };
+}
+
+test("the generated API is covered without falling through to the app", async () => {
+  const fetchFixture = await listen(generated, operations);
+  const health = await fetchFixture("/healthz");
+  expect(health.status).toBe(200);
+  expect(health.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
+  expect(await health.json()).toEqual({ ok: true });
+  expect((await fetchFixture("/api/v1/unknown")).status).toBe(404);
+  expect((await fetchFixture("/healthz", { method: "POST" })).status).toBe(405);
+  expect(await (await fetchFixture("/login")).text()).toBe("app");
+});
+
+test("a missing, stale, or unsupported fixture contract fails at startup", () => {
+  const { EditRepo, ...missing } = handlers();
+  expect(() => fixtureMiddleware(document, missing)).toThrow(/PATCH .*EditRepo/);
+  expect(() => fixtureMiddleware(generated, { ...operations, Removed() {} })).toThrow(/Removed/);
+  const changed = structuredClone(document);
+  changed.paths[events].get.responses[200].content["application/xml"] = { schema: { type: "string" } };
+  expect(() => fixtureMiddleware(changed, handlers())).toThrow(/Events.*application\/xml/);
+});
+
+test("static paths beat templates and decoded query values must satisfy the schema", async () => {
+  const fetchFixture = await listen(document, handlers());
+  const recent = await fetchFixture(`${repos}/recent?limit=1`);
+  expect(await recent.json()).toEqual([expect.objectContaining({ name: "braid" })]);
+  expect(await (await fetchFixture(`${repos}/br%61id`)).json()).toMatchObject({ name: "braid" });
+  for (const query of ["", "?limit=3", "?limit=1.5", "?limit=1&limit=2", "?limit=1&unknown=true"]) {
+    const invalid = await fetchFixture(`${repos}/recent${query}`);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({
+      code: "invalid_request",
+      request_id: invalid.headers.get("x-request-id"),
+    });
+  }
+});
+
+test("bad input never changes the memory seed; a valid write is visible only in its own process state", async () => {
+  const fetchFixture = await listen(document, handlers());
+  const initial = await (await fetchFixture(repo)).json();
+  const invalid = [
+    edit("{broken"),
+    edit({ description: false }),
+    edit({ description: "valid", typo: true }),
+    edit({ description: "valid" }, { "Content-Type": "text/plain", "If-Match": '"1"' }),
+    edit({ description: "valid" }, { "Content-Type": "application/json", "If-Match": "1" }),
+    edit(undefined),
+  ];
+  for (const request of invalid) expect((await fetchFixture(repo, request)).status).toBe(400);
+  expect((await fetchFixture(repo, edit({ description: "a".repeat(80) }))).status).toBe(413);
+  expect(await (await fetchFixture(repo)).json()).toEqual(initial);
+
+  const edited = await fetchFixture(repo, edit({ description: "A fixture change" }));
+  expect(edited.status).toBe(200); // The security declaration does not create a fake authz layer.
+  expect(await (await fetchFixture(repo)).json()).toEqual({ ...initial, description: "A fixture change" });
+  const freshFixture = await listen(document, handlers());
+  expect(await (await freshFixture(repo)).json()).toEqual(initial);
+});
+
+test("response schema, headers and success-status drift are loud and cannot commit writes", async () => {
+  const commit = vi.fn();
+  const changed = structuredClone(document);
+  const report = vi.fn();
+  changed.paths["/api/v1/repos/jonas/{name}"].patch.responses[200].headers["X-Revision"] = {
+    required: true,
+    schema: { type: "string", pattern: '^"\\d+"$' },
+  };
+  const outputs = [
+    [{ status: 201, body: canvas.repositories[0] }, /201/],
+    [{ status: 200, body: canvas.repositories[0] }, /x-revision/i],
+    [{ status: 200, body: { ...canvas.repositories[0], updated_at: "yesterday" }, headers: { "X-Revision": '"1"' } }, /date-time/],
+  ] as const;
+  for (const [reply, diagnostic] of outputs) {
+    const fetchFixture = await listen(changed, { ...handlers(), EditRepo: () => ({ ...reply, commit }) }, report);
+    const failure = await fetchFixture(repo, edit({ description: "ignored" }));
+    expect(failure.status).toBe(500);
+    expect(await failure.text()).toMatch(diagnostic);
+    expect(report.mock.lastCall?.[0]).toMatch(/EditRepo/);
+  }
+  expect(commit).not.toHaveBeenCalled();
+});
+
+test("scripted SSE sends ordered frames and resumes from Last-Event-ID", async () => {
+  const fetchFixture = await listen(document, handlers());
+  const started = performance.now();
+  const stream = await fetchFixture(events, {
+    headers: { "Last-Event-ID": "1" },
+    signal: AbortSignal.timeout(4000),
+  });
+  expect(stream.status).toBe(200);
+  expect(stream.headers.get("content-type")).toBe("text/event-stream");
+  const reader = stream.body!.getReader();
+  try {
+    const decoder = new TextDecoder();
+    let received = "";
+    while (received.split("\n\n").length < 3) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      received += decoder.decode(value, { stream: true });
+    }
+    expect(received).toBe(
+      'id: 2\ndata: {"resource_key":"jonas/braid/pulls/1284","kind":"pull.updated","sequence":2}\n\n' +
+      'id: 3\ndata: {"resource_key":"jonas/braid/queue","kind":"queue.updated","sequence":3}\n\n',
+    );
+    expect(performance.now() - started).toBeGreaterThanOrEqual(350);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test("a stream that violates the response schema fails before sending SSE headers", async () => {
+  const changed = structuredClone(document);
+  changed.paths[events].get.responses[200].content["text/event-stream"].schema.pattern = "^event: refetch";
+  const report = vi.fn();
+  const fetchFixture = await listen(changed, handlers(), report);
+  const failure = await fetchFixture(events);
+  expect(failure.status).toBe(500);
+  expect(await failure.text()).toMatch(/Invalid SSE response/);
+  expect(report.mock.lastCall?.[0]).toMatch(/Events/);
+});
