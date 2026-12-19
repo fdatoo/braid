@@ -43,7 +43,7 @@ pub async fn ad_5_concurrent_invite<D: Db + 'static>(
             .await,
         Err(DbError::AuthenticationRejected)
     ));
-    let history = race_calls(
+    let history = start_together(
         rt,
         CONTENDERS.map(|id| {
             let db = db.clone();
@@ -58,8 +58,7 @@ pub async fn ad_5_concurrent_invite<D: Db + 'static>(
     .await;
 
     let mut grants = Vec::new();
-    for call in history {
-        let (id, result) = call.value;
+    for (id, result) in history {
         let stored = db.lookup_login(&login(id)).await.unwrap();
         match result {
             Ok(commit) => {
@@ -194,7 +193,7 @@ async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) 
     assert_eq!(db.password_status(&bucket).await.unwrap(), anchor.value);
     assert_changes(db.as_ref(), anchor.seq, rows.clone()).await;
 
-    let history = race_calls(
+    let history = start_together(
         rt,
         CONTENDERS.map(|id| {
             let db = db.clone();
@@ -214,8 +213,7 @@ async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) 
     .await;
 
     let mut granted = Vec::new();
-    for call in history {
-        let (id, commit) = call.value;
+    for (id, commit) in history {
         let commit = commit.unwrap();
         let owner = db
             .lookup_web_session(session_id(id), &session_hash(id))

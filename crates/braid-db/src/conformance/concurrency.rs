@@ -1,10 +1,13 @@
 use super::*;
+use std::{future::poll_fn, sync::atomic::AtomicUsize, task::Poll};
 
 const FLAGS: [&str; 2] = ["conformance-alpha", "conformance-beta"];
+const FLAG_WAVES: u64 = 16;
 
-/// Runs seeded races over two M0 flag keys and concurrent audit/outbox
-/// readers. Each bounded history must have a serial witness that respects
-/// actual invocation and response boundaries, including across waves.
+/// Races updates to two flag keys and competing first-admin claims. Readers
+/// observe flags, accounts, sessions, audit and outbox during writes. Each
+/// history needs a serial witness that respects actual invocation and response
+/// boundaries, including across waves.
 ///
 /// Panics with the seed and the observed history if no witness exists.
 pub async fn concurrent_m0_operations<D: Db + 'static>(
@@ -16,7 +19,7 @@ pub async fn concurrent_m0_operations<D: Db + 'static>(
     let db = Arc::new(open(TestClock::new(rt)).await);
     let mut generator = Seed(seed);
     let mut state = Model::default();
-    for round in 0..16 {
+    for round in 0..FLAG_WAVES {
         let key = generator.pick(FLAGS.len());
         let mut ops = vec![
             Op::Set(key, state.version(key), generator.pick(2) == 0),
@@ -26,40 +29,123 @@ pub async fn concurrent_m0_operations<D: Db + 'static>(
             Op::Audit(state.observer_page(&mut generator)),
             Op::Outbox(state.observer_page(&mut generator)),
         ];
-        for index in (1..ops.len()).rev() {
-            ops.swap(index, generator.pick(index + 1));
-        }
-        let calls = ops.into_iter().enumerate().map(|(i, op)| {
-            let db = db.clone();
-            async move {
-                let metadata = mutation((round * 8 + i) as u64);
-                let result = op.invoke(db.as_ref(), &metadata).await;
-                Observed {
-                    op,
-                    metadata,
-                    result,
-                }
-            }
-        });
-        let history = race_calls(rt, calls).await;
-        state = witness(&state, &history, 0).unwrap_or_else(|| {
-            panic!("no serial witness for seed {seed}, wave {round}:\n{history:#?}")
-        });
-
+        generator.shuffle(&mut ops);
+        let scripts = ops.into_iter().map(|op| vec![op]).collect();
+        state = run_wave(rt, &db, scripts, &state, seed, round).await;
         // All operations have returned. No completed write may remain
         // invisible here, and no failed write may appear in either log.
         for (key, name) in FLAGS.iter().enumerate() {
             assert_eq!(db.feature_flag(name).await.unwrap(), state.flags[key]);
         }
-        assert_eq!(outbox_since(db.as_ref(), None).await, state.outbox);
-        assert_eq!(audit_since(db.as_ref(), None).await, state.audit);
+        state.assert_logs(db.as_ref()).await;
     }
+
+    let setup = mutation(9000);
+    let token = db
+        .rotate_setup_token(setup.request, setup_token(1))
+        .await
+        .unwrap();
+    assert_eq!(token.seq, state.next_seq());
+    state.record(setup.actor, setup.request, AuditAction::SetupTokenRotated);
+
+    let mut scripts = Vec::new();
+    for user in [1, 2] {
+        let mut reader = vec![
+            Op::Account(user),
+            Op::SessionOwner(user),
+            Op::Audit(page(Some(token.seq), 1)),
+            Op::Outbox(page(Some(token.seq), 1)),
+        ];
+        generator.shuffle(&mut reader);
+        scripts.push(reader);
+        scripts.push(vec![Op::Claim(user)]);
+    }
+    generator.shuffle(&mut scripts);
+    state = run_wave(rt, &db, scripts, &state, seed, FLAG_WAVES).await;
+    assert!(
+        state.claimed.is_some(),
+        "neither first-admin claim succeeded"
+    );
+    assert!(db.is_claimed().await.unwrap());
+    for user in [1, 2] {
+        assert_eq!(account(db.as_ref(), user).await, state.admin(user));
+        assert_eq!(session_owner(db.as_ref(), user).await, state.owner(user));
+    }
+    state.assert_logs(db.as_ref()).await;
+}
+
+async fn run_wave<D: Db + 'static>(
+    rt: &impl Runtime,
+    db: &Arc<D>,
+    scripts: Vec<Vec<Op>>,
+    state: &Model,
+    seed: u64,
+    round: u64,
+) -> Model {
+    assert!(scripts.iter().map(Vec::len).sum::<usize>() <= u16::BITS as usize);
+    let tick = Arc::new(AtomicUsize::new(0));
+    let tasks = scripts.into_iter().enumerate().map(|(lane, ops)| {
+        let db = db.clone();
+        let tick = tick.clone();
+        async move {
+            let mut calls = Vec::with_capacity(ops.len());
+            for (index, op) in ops.into_iter().enumerate() {
+                if index > 0 {
+                    yield_to_other_calls().await;
+                }
+                let metadata = mutation(round * 64 + (lane * 8 + index) as u64);
+                let invoked = tick.fetch_add(1, Ordering::SeqCst);
+                let result = op.invoke(db.as_ref(), &metadata).await;
+                let returned = tick.fetch_add(1, Ordering::SeqCst);
+                calls.push(Call {
+                    invoked,
+                    returned,
+                    value: Observed {
+                        op,
+                        metadata,
+                        result,
+                    },
+                });
+            }
+            calls
+        }
+    });
+    let history: Vec<_> = start_together(rt, tasks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    witness(state, &history, 0)
+        .unwrap_or_else(|| panic!("no serial witness for seed {seed}, wave {round}:\n{history:#?}"))
+}
+
+#[derive(Debug)]
+struct Call {
+    invoked: usize,
+    returned: usize,
+    value: Observed,
+}
+
+async fn yield_to_other_calls() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if std::mem::replace(&mut yielded, true) {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
 }
 
 #[derive(Debug)]
 enum Op {
     Set(usize, Option<u64>, bool),
     Get(usize),
+    Claim(u64),
+    Account(u64),
+    SessionOwner(u64),
     Audit(PageRequest<OutboxSeq>),
     Outbox(PageRequest<OutboxSeq>),
 }
@@ -69,6 +155,10 @@ enum Answer {
     Set(Committed<u64>),
     Conflict,
     Get(Option<Versioned<bool>>),
+    Claim(Committed<WebSession>),
+    AuthenticationRejected,
+    Account(Option<AdminView>),
+    SessionOwner(Option<UserId>),
     Audit(Page<AuditEntry, OutboxSeq>),
     Outbox(Page<OutboxEvent, OutboxSeq>),
 }
@@ -87,10 +177,41 @@ impl Op {
                 }
             }
             Op::Get(key) => Answer::Get(db.feature_flag(FLAGS[key]).await.unwrap()),
+            Op::Claim(user) => match db
+                .create_first_admin(
+                    metadata.request,
+                    setup_token(1),
+                    new_user(user),
+                    session(user),
+                )
+                .await
+            {
+                Ok(commit) => Answer::Claim(commit),
+                Err(DbError::AuthenticationRejected) => Answer::AuthenticationRejected,
+                Err(other) => panic!("unexpected claim result: {other:?}"),
+            },
+            Op::Account(user) => Answer::Account(account(db, user).await),
+            Op::SessionOwner(user) => Answer::SessionOwner(session_owner(db, user).await),
             Op::Audit(ref page) => Answer::Audit(db.list_audit(page.clone()).await.unwrap()),
             Op::Outbox(ref page) => Answer::Outbox(db.read_outbox(page.clone()).await.unwrap()),
         }
     }
+}
+
+type AdminView = (UserId, InstanceRole, AccountStatus);
+
+async fn account(db: &impl Db, user: u64) -> Option<AdminView> {
+    db.lookup_login(&login(user))
+        .await
+        .unwrap()
+        .map(|login| (login.user.id, login.user.role, login.user.status))
+}
+
+async fn session_owner(db: &impl Db, user: u64) -> Option<UserId> {
+    db.lookup_web_session(session_id(user), &session_hash(user))
+        .await
+        .unwrap()
+        .map(|account| account.id)
 }
 
 #[derive(Debug)]
@@ -104,11 +225,21 @@ struct Observed {
 struct Model {
     flags: [Option<Versioned<bool>>; FLAGS.len()],
     used_versions: [Vec<u64>; FLAGS.len()],
+    claimed: Option<u64>,
     audit: Vec<AuditEntry>,
     outbox: Vec<OutboxEvent>,
 }
 
 impl Model {
+    fn owner(&self, user: u64) -> Option<UserId> {
+        (self.claimed == Some(user)).then(|| user_id(user))
+    }
+
+    fn admin(&self, user: u64) -> Option<AdminView> {
+        self.owner(user)
+            .map(|id| (id, InstanceRole::Admin, AccountStatus::Enabled))
+    }
+
     fn version(&self, key: usize) -> Option<u64> {
         self.flags[key].as_ref().map(|flag| flag.version)
     }
@@ -120,14 +251,40 @@ impl Model {
         page(OutboxSeq::new(offset as i64), 1 + generator.pick(4) as u16)
     }
 
+    fn next_seq(&self) -> OutboxSeq {
+        seq(self.outbox.len() as i64 + 1)
+    }
+
+    fn record(&mut self, actor: Actor, request: Request, action: AuditAction) {
+        let seq = self.next_seq();
+        self.audit.push(AuditEntry {
+            seq,
+            request,
+            recorded_at: time(NOW),
+            actor: actor.clone(),
+            action: action.clone(),
+            result: AuditResult::Applied,
+        });
+        self.outbox.push(OutboxEvent {
+            seq,
+            actor,
+            kind: OutboxKind::Change(action),
+        });
+    }
+
+    async fn assert_logs(&self, db: &impl Db) {
+        assert_eq!(outbox_since(db, None).await, self.outbox);
+        assert_eq!(audit_since(db, None).await, self.audit);
+    }
+
     fn accept(&mut self, observed: &Observed) -> bool {
+        let request = observed.metadata.request;
         match (&observed.op, &observed.result) {
             (&Op::Set(key, expected, _), Answer::Conflict) => self.version(key) != expected,
             (&Op::Set(key, expected, value), Answer::Set(commit)) => {
-                let next = seq(self.outbox.len() as i64 + 1);
                 if self.version(key) != expected
                     || self.used_versions[key].contains(&commit.value)
-                    || commit.seq != next
+                    || commit.seq != self.next_seq()
                 {
                     return false;
                 }
@@ -136,30 +293,46 @@ impl Model {
                     value,
                 });
                 self.used_versions[key].push(commit.value);
-                let action = AuditAction::FeatureFlagSet(FLAGS[key].into());
-                let Mutation { actor, request } = &observed.metadata;
-                self.audit.push(AuditEntry {
-                    seq: next,
-                    request: *request,
-                    recorded_at: time(NOW),
-                    actor: actor.clone(),
-                    action: action.clone(),
-                    result: AuditResult::Applied,
-                });
-                self.outbox.push(OutboxEvent {
-                    seq: next,
-                    actor: actor.clone(),
-                    kind: OutboxKind::Change(action),
-                });
+                self.record(
+                    observed.metadata.actor.clone(),
+                    request,
+                    AuditAction::FeatureFlagSet(FLAGS[key].into()),
+                );
                 true
             }
             (&Op::Get(key), Answer::Get(value)) => &self.flags[key] == value,
+            (Op::Claim(_), Answer::AuthenticationRejected) => self.claimed.is_some(),
+            (&Op::Claim(user), Answer::Claim(commit)) => {
+                if self.claimed.is_some()
+                    || commit.seq != self.next_seq()
+                    || commit.value != admin_session(user)
+                {
+                    return false;
+                }
+                self.claimed = Some(user);
+                self.record(
+                    Actor::Anonymous,
+                    request,
+                    AuditAction::InstanceClaimed(user_id(user)),
+                );
+                true
+            }
+            (&Op::Account(user), Answer::Account(found)) => self.admin(user) == *found,
+            (&Op::SessionOwner(user), Answer::SessionOwner(found)) => self.owner(user) == *found,
             (Op::Audit(cursor), Answer::Audit(result)) => visible_page(&self.audit, cursor, result),
             (Op::Outbox(cursor), Answer::Outbox(result)) => {
                 visible_page(&self.outbox, cursor, result)
             }
             _ => false,
         }
+    }
+}
+
+fn admin_session(user: u64) -> WebSession {
+    WebSession {
+        id: session_id(user),
+        created_at: time(NOW),
+        expires_at: time(NOW + 30 * 24 * 60 * 60),
     }
 }
 
@@ -176,7 +349,7 @@ fn visible_page<T: PartialEq>(
     log.get(start..end) == Some(result.items.as_slice()) && result.next == next
 }
 
-fn witness(state: &Model, history: &[Call<Observed>], used: u8) -> Option<Model> {
+fn witness(state: &Model, history: &[Call], used: u16) -> Option<Model> {
     if used.count_ones() as usize == history.len() {
         return Some(state.clone());
     }
@@ -204,7 +377,7 @@ fn witness(state: &Model, history: &[Call<Observed>], used: u8) -> Option<Model>
 mod tests {
     use super::*;
 
-    fn observation(invoked: usize, returned: usize, op: Op, result: Answer) -> Call<Observed> {
+    fn observation(invoked: usize, returned: usize, op: Op, result: Answer) -> Call {
         Call {
             invoked,
             returned,
@@ -265,5 +438,37 @@ mod tests {
             }),
         );
         assert!(witness(&Model::default(), &[write, read, outbox], 0).is_none());
+    }
+
+    #[test]
+    fn claim_cannot_expose_the_account_before_its_session() {
+        let claim = observation(
+            0,
+            5,
+            Op::Claim(1),
+            Answer::Claim(Committed {
+                value: admin_session(1),
+                seq: seq(1),
+            }),
+        );
+        let account = observation(
+            1,
+            2,
+            Op::Account(1),
+            Answer::Account(Some((
+                user_id(1),
+                InstanceRole::Admin,
+                AccountStatus::Enabled,
+            ))),
+        );
+        let session = observation(3, 4, Op::SessionOwner(1), Answer::SessionOwner(None));
+        let mut history = [claim, account, session];
+        assert!(witness(&Model::default(), &history, 0).is_none());
+
+        // An account read followed by a session read can legitimately cross
+        // the same atomic commit in the other direction.
+        history[1].value.result = Answer::Account(None);
+        history[2].value.result = Answer::SessionOwner(Some(user_id(1)));
+        assert!(witness(&Model::default(), &history, 0).is_some());
     }
 }

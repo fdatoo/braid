@@ -268,10 +268,46 @@ impl<B: Db, R: Db> Pair<B, R> {
             AccountOp::ReplacePassword => {
                 let stale = self.auth_version(user).await;
                 let value = generator.pick(1_000) as u64;
+                let expires_at = NOW + 1 + generator.pick(30) as i64;
+                let pending = |tag| {
+                    let mut bytes = [0; 32];
+                    bytes[..3].copy_from_slice(&[user as u8, value as u8, tag]);
+                    PendingPasswordHash::from_bytes(bytes)
+                };
+                let initial = same!(self, |db| db.list_web_sessions(owner, page(None, 10)).await);
+                let accepted = same!(self, |db| db
+                    .begin_password_sign_in(req(70), proof(user, stale, 4, expires_at), pending(1))
+                    .await)
+                .unwrap();
+                assert_eq!(accepted.value, PasswordStart::Pending);
+                assert_eq!(
+                    same!(self, |db| db.list_web_sessions(owner, page(None, 10)).await),
+                    initial,
+                );
                 same!(self, |db| db
                     .set_password(meta(30), owner, stale, password(value))
                     .await)
                 .unwrap();
+                let rejected = same!(self, |db| db
+                    .begin_password_sign_in(req(71), proof(user, stale, 4, expires_at), pending(2))
+                    .await)
+                .unwrap();
+                assert_eq!(rejected.value, PasswordStart::Rejected);
+                let current = self.auth_version(user).await;
+                let retry = same!(self, |db| db
+                    .begin_password_sign_in(
+                        req(72),
+                        proof(user, current, 4, expires_at),
+                        pending(2)
+                    )
+                    .await)
+                .unwrap();
+                assert_eq!(retry.value, PasswordStart::Pending);
+                assert_eq!(
+                    same!(self, |db| db.list_web_sessions(owner, page(None, 10)).await),
+                    initial,
+                );
+                let _ = same!(self, |db| db.password_status(&attempt(user, 4)).await);
                 let _ = same!(self, |db| {
                     db.create_web_session(req(31), proof(user, stale, 4, NOW + 10), sid(31))
                         .await

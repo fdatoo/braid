@@ -25,7 +25,7 @@ use std::{
     num::{NonZeroU16, NonZeroUsize},
     sync::{
         Arc,
-        atomic::{AtomicI64, AtomicUsize, Ordering},
+        atomic::{AtomicI64, Ordering},
     },
 };
 
@@ -73,6 +73,12 @@ impl Seed {
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         ((z ^ (z >> 31)) % count as u64) as usize
+    }
+
+    fn shuffle<T>(&mut self, values: &mut [T]) {
+        for index in (1..values.len()).rev() {
+            values.swap(index, self.pick(index + 1));
+        }
     }
 }
 
@@ -298,36 +304,20 @@ async fn audit_since(db: &impl Db, mut after: Option<OutboxSeq>) -> Vec<AuditEnt
     }
 }
 
-#[derive(Debug)]
-struct Call<T> {
-    invoked: usize,
-    returned: usize,
-    value: T,
-}
-
-/// Spawn all calls before releasing them. Each invocation/response pair
-/// records actual order on this executor, not order in the input vector.
-async fn race_calls<F: Future<Output: Send> + Send + 'static>(
+/// Spawn all tasks before opening the start gate. Tasks can run several
+/// recorded calls in order to observe partial visibility during a write.
+async fn start_together<F: Future<Output: Send> + Send + 'static>(
     rt: &impl Runtime,
-    calls: impl IntoIterator<Item = F>,
-) -> Vec<Call<F::Output>> {
-    let tick = Arc::new(AtomicUsize::new(0));
+    tasks: impl IntoIterator<Item = F>,
+) -> Vec<F::Output> {
     let start = broadcast::channel(NonZeroUsize::MIN);
-    let handles: Vec<_> = calls
+    let handles: Vec<_> = tasks
         .into_iter()
-        .map(|call| {
+        .map(|task| {
             let mut wait = start.subscribe();
-            let tick = tick.clone();
             rt.spawn(async move {
                 wait.recv().await.unwrap();
-                let invoked = tick.fetch_add(1, Ordering::SeqCst);
-                let value = call.await;
-                let returned = tick.fetch_add(1, Ordering::SeqCst);
-                Call {
-                    invoked,
-                    returned,
-                    value,
-                }
+                task.await
             })
         })
         .collect();
