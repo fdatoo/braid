@@ -32,6 +32,7 @@ mod limits;
 mod output;
 mod routes;
 mod server;
+mod session;
 
 #[cfg(test)]
 mod tests;
@@ -42,3 +43,4 @@ pub use crate::request_meta::{
 };
 pub use limits::{BucketPolicy, RateLimits};
 pub use server::{AnonymousOnly, DEFAULT_PORT, Server, Verified, Verifier, VerifyRequest};
+pub use session::{PreparedWebSession, SessionCookies, SessionHeaders};

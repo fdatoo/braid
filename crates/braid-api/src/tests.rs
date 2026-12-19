@@ -134,13 +134,13 @@ where
     panic!("route simulation exceeded the step limit:\n{}", sim.trace())
 }
 
-fn status(result: Result<Vec<u8>, ErrorCode>) -> u16 {
+fn status(result: Result<RouteResponse, ErrorCode>) -> u16 {
     match result {
         Ok(_) => 200,
         Err(ErrorCode::Unauthenticated) => 401,
         Err(ErrorCode::Forbidden) => 403,
         Err(ErrorCode::NotFound) => 404,
-        other => panic!("unexpected outcome in authorization replay: {other:?}"),
+        Err(other) => panic!("unexpected outcome in authorization replay: {other:?}"),
     }
 }
 
@@ -205,7 +205,7 @@ fn health_dispatches_without_a_body_or_csrf() {
         let services = Services { db: &db };
         let request = request(&Actor::Anonymous, &[], b"", CsrfProof::MissingOrInvalid);
         assert_eq!(
-            route.dispatch(&services, request).await.unwrap(),
+            route.dispatch(&services, request).await.unwrap().json(),
             br#"{"ok":true}"#
         );
         let request = Request {
@@ -213,8 +213,8 @@ fn health_dispatches_without_a_body_or_csrf() {
             ..request
         };
         assert_eq!(
-            route.dispatch(&services, request).await,
-            Err(ErrorCode::PayloadTooLarge)
+            route.dispatch(&services, request).await.err(),
+            Some(ErrorCode::PayloadTooLarge)
         );
         assert!(route.spec().request_type.is_none());
         assert!(route.spec().request_schema.is_none());
@@ -245,6 +245,7 @@ pub(super) fn request<'a>(
         metadata: RequestMetadata {
             id: db_request().id,
             peer_ip: "127.0.0.1".parse().unwrap(),
+            web_session: None,
             idempotency_key: None,
             if_match: None,
             page: None,
@@ -640,7 +641,7 @@ fn wa_3_nested_routes_check_token_scope_and_visibility() {
         };
         let loaded = edit_request(&user, PARAMS, BODY, CsrfProof::Verified);
         assert_eq!(
-            route.dispatch(&services, loaded).await.unwrap(),
+            route.dispatch(&services, loaded).await.unwrap().json(),
             br#"{"comment":7,"text":"edited"}"#,
         );
         let with_defaulted_state = edit_request(
@@ -653,7 +654,8 @@ fn wa_3_nested_routes_check_token_scope_and_visibility() {
             route
                 .dispatch(&services, with_defaulted_state)
                 .await
-                .unwrap(),
+                .unwrap()
+                .json(),
             br#"{"comment":7,"text":"edited","state":{"status":"needs_review","reviewers":[]}}"#,
         );
         for params in [
@@ -663,14 +665,14 @@ fn wa_3_nested_routes_check_token_scope_and_visibility() {
         ] {
             let wrong_parent_or_child = edit_request(&user, &params, BODY, CsrfProof::Verified);
             assert_eq!(
-                route.dispatch(&services, wrong_parent_or_child).await,
-                Err(ErrorCode::NotFound),
+                route.dispatch(&services, wrong_parent_or_child).await.err(),
+                Some(ErrorCode::NotFound),
             );
         }
         let invisible = edit_request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::Verified);
         assert_eq!(
-            route.dispatch(&services, invisible).await,
-            Err(ErrorCode::Unauthenticated),
+            route.dispatch(&services, invisible).await.err(),
+            Some(ErrorCode::Unauthenticated),
         );
     });
 }
@@ -688,15 +690,15 @@ fn mutations_fail_closed_without_csrf_and_exemptions_are_visible() {
         let unverified = request(&user, PARAMS, BODY, CsrfProof::MissingOrInvalid);
         assert_eq!(edit.spec().csrf, CsrfPolicy::Required);
         assert_eq!(
-            edit.dispatch(&services, unverified).await,
-            Err(ErrorCode::Forbidden)
+            edit.dispatch(&services, unverified).await.err(),
+            Some(ErrorCode::Forbidden)
         );
         assert!(matches!(exempt.spec().csrf, CsrfPolicy::Exempt(reason) if !reason.is_empty()));
         assert!(exempt.dispatch(&services, unverified).await.is_ok());
         let anonymous = request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::MissingOrInvalid);
         assert_eq!(
-            exempt.dispatch(&services, anonymous).await,
-            Err(ErrorCode::Unauthenticated)
+            exempt.dispatch(&services, anonymous).await.err(),
+            Some(ErrorCode::Unauthenticated)
         );
     });
 }
@@ -713,15 +715,15 @@ fn typed_body_rejects_wrong_shapes_and_oversize_payloads() {
         for invalid in [b"".as_slice(), br#"{"text":["edited"]}"#, br#"{"text":1}"#] {
             let request = edit_request(&user, PARAMS, invalid, CsrfProof::Verified);
             assert_eq!(
-                route.dispatch(&services, request).await,
-                Err(ErrorCode::InvalidRequest)
+                route.dispatch(&services, request).await.err(),
+                Some(ErrorCode::InvalidRequest)
             );
         }
         let too_large = [b' '; 129];
         let request = request(&user, PARAMS, &too_large, CsrfProof::Verified);
         assert_eq!(
-            route.dispatch(&services, request).await,
-            Err(ErrorCode::PayloadTooLarge)
+            route.dispatch(&services, request).await.err(),
+            Some(ErrorCode::PayloadTooLarge)
         );
     });
 }
@@ -796,6 +798,12 @@ pub(super) fn db_fixture(actor: &Actor) -> Replay<'_> {
 
 pub(super) struct ClaimedInstance;
 
+#[derive(Serialize, JsonSchema)]
+pub(super) struct InstanceEdit {
+    seq: i64,
+    session: Option<WebSessionId>,
+}
+
 // MemDb itself completes immediately. Yield at both I/O boundaries so the
 // replay exercises a loader and a handler that return Pending on first poll.
 async fn io_boundary() {
@@ -837,7 +845,7 @@ pub(super) async fn invalidate_instance(
     request: &AuthorizedRequest<'_>,
     _instance: ClaimedInstance,
     _body: NoBody,
-) -> Result<i64, ErrorCode> {
+) -> Result<InstanceEdit, ErrorCode> {
     io_boundary().await;
     assert_eq!(request.metadata.peer_ip.to_string(), "127.0.0.1");
     let expected = request
@@ -863,7 +871,10 @@ pub(super) async fn invalidate_instance(
             DbError::Conflict => ErrorCode::Conflict,
             _ => ErrorCode::Internal,
         })?;
-    Ok(commit.seq.get())
+    Ok(InstanceEdit {
+        seq: commit.seq.get(),
+        session: request.metadata.web_session,
+    })
 }
 
 #[test]
@@ -878,8 +889,9 @@ fn wa_3_suspending_db_load_and_handler_share_the_injected_store() {
         assert_eq!(
             route
                 .dispatch(&Services { db: &empty }, fixture.request)
-                .await,
-            Err(ErrorCode::NotFound),
+                .await
+                .err(),
+            Some(ErrorCode::NotFound),
         );
 
         let db = fixture.database.open(rt).await;
@@ -892,8 +904,8 @@ fn wa_3_suspending_db_load_and_handler_share_the_injected_store() {
         let mut denied = db_fixture(&actor);
         denied.request.context.principal = Some(principal());
         assert_eq!(
-            route.dispatch(&services, denied.request).await,
-            Err(ErrorCode::Forbidden)
+            route.dispatch(&services, denied.request).await.err(),
+            Some(ErrorCode::Forbidden)
         );
         assert_eq!(db.read_outbox(page()).await.unwrap().items, before);
 
@@ -903,8 +915,8 @@ fn wa_3_suspending_db_load_and_handler_share_the_injected_store() {
         assert_eq!(after, before);
         assert_eq!(committed.actor, actor);
         assert_eq!(
-            serde_json::from_slice::<i64>(&response).unwrap(),
-            committed.seq.get()
+            serde_json::from_slice::<Value>(response.json()).unwrap(),
+            json!({"seq": committed.seq.get(), "session": null})
         );
     });
     assert!(

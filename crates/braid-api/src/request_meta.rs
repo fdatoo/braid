@@ -1,7 +1,7 @@
 use braid_db::PageLimit;
 use braid_types::{
     Actor, AgentId, BraidComponent, DeployKeyId, ErrorCode, JobId, RequestId, SessionId, TokenId,
-    UserId,
+    UserId, WebSessionId,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -198,6 +198,9 @@ pub struct RequestMetadata<'a> {
     pub id: RequestId,
     /// TCP peer address, never inferred from a caller-supplied header.
     pub peer_ip: IpAddr,
+    /// Authenticated browser session selector, never taken from a request
+    /// parameter. Use with the actor's user ID for owner-scoped operations.
+    pub web_session: Option<WebSessionId>,
     /// Caller-supplied retry key on a write.
     pub idempotency_key: Option<IdempotencyKey<'a>>,
     /// Required expected version for an edit.
@@ -243,6 +246,7 @@ mod tests {
         let metadata = RequestMetadata {
             id,
             peer_ip: Ipv4Addr::LOCALHOST.into(),
+            web_session: None,
             idempotency_key: Some(key),
             if_match: None,
             page: None,

@@ -13,7 +13,7 @@ mod route_macro;
 pub use form::FormObject;
 pub use registry::{
     Authentication, CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route,
-    RouteSpec, Services,
+    RouteResponse, RouteSpec, Services, SessionResponse,
 };
 pub use request_meta::{
     AuthorizedRequest, IdempotencyKey, IdempotencyScope, Page, PageRequest, RequestMetadata,

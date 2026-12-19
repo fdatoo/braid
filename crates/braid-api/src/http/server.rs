@@ -5,13 +5,13 @@ use super::{
     output, routes,
 };
 use crate::{
-    CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, RequestMetadata, Route, RouteSpec,
-    Services,
+    CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, RequestMetadata, Route, RouteResponse,
+    RouteSpec, Services,
 };
 use braid_authz::Principal;
 use braid_db::Db;
 use braid_rt::{Duration, Runtime, TcpListener, oneshot};
-use braid_types::{Actor, ErrorCode, RequestId, Timestamp};
+use braid_types::{Actor, ErrorCode, RequestId, Timestamp, WebSessionId};
 use futures_util::{
     StreamExt,
     future::{Either, select},
@@ -56,8 +56,22 @@ pub struct Verified {
     pub actor: Actor,
     /// The enabled principal if authentication resolved one.
     pub principal: Option<Principal>,
+    /// Nonsecret selector of the authenticated browser session, if any.
+    pub web_session: Option<WebSessionId>,
     /// Verification result, not merely the presence of a token header.
     pub csrf: CsrfProof,
+}
+
+impl Verified {
+    /// A request with no credential and no verified CSRF proof.
+    pub fn anonymous() -> Self {
+        Self {
+            actor: Actor::Anonymous,
+            principal: None,
+            web_session: None,
+            csrf: CsrfProof::MissingOrInvalid,
+        }
+    }
 }
 
 /// Verifies credentials and CSRF through the application services. Rejected
@@ -68,6 +82,7 @@ pub trait Verifier: Send + Sync {
     /// Establish request identity and CSRF proof before dispatch.
     fn verify(
         &self,
+        db: &impl Db,
         request: VerifyRequest<'_>,
     ) -> impl Future<Output = Result<Verified, ErrorCode>> + Send;
 }
@@ -77,17 +92,17 @@ pub trait Verifier: Send + Sync {
 pub struct AnonymousOnly;
 
 impl Verifier for AnonymousOnly {
-    async fn verify(&self, request: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+    async fn verify(
+        &self,
+        _db: &impl Db,
+        request: VerifyRequest<'_>,
+    ) -> Result<Verified, ErrorCode> {
         if request.headers.contains_key(header::AUTHORIZATION)
             || request.headers.contains_key(header::COOKIE)
         {
             return Err(ErrorCode::Unauthenticated);
         }
-        Ok(Verified {
-            actor: Actor::Anonymous,
-            principal: None,
-            csrf: CsrfProof::MissingOrInvalid,
-        })
+        Ok(Verified::anonymous())
     }
 }
 
@@ -297,7 +312,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             Err(error) => Err(error.into()),
         };
         let (response, error) = match result {
-            Ok(json) => (output::success(id, json), None),
+            Ok(reply) => (output::success(id, reply), None),
             Err(DispatchError::Api(code)) => (output::error(id, code), Some(code)),
             Err(DispatchError::Limited(delay)) => (
                 output::rate_limited(id, delay),
@@ -316,22 +331,27 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         body: B,
         id: RequestId,
         peer: SocketAddr,
-    ) -> Result<Vec<u8>, DispatchError> {
+    ) -> Result<RouteResponse, DispatchError> {
         let spec = route.spec();
         let ip = peer.ip();
         self.limiter.before_verify(spec.rate, ip, self.rt)?;
         let verified = self
             .verifier
-            .verify(VerifyRequest {
-                id,
-                peer,
-                route: spec,
-                uri: &head.uri,
-                headers: &head.headers,
-            })
+            .verify(
+                self.services.db,
+                VerifyRequest {
+                    id,
+                    peer,
+                    route: spec,
+                    uri: &head.uri,
+                    headers: &head.headers,
+                },
+            )
             .await;
         let actor = match &verified {
             Ok(verified) => &verified.actor,
+            // A rejected credential spends the peer's budget but never
+            // becomes an anonymous request for dispatch.
             Err(ErrorCode::Unauthenticated) => &Actor::Anonymous,
             Err(code) => return Err((*code).into()),
         };
@@ -388,6 +408,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                     metadata: RequestMetadata {
                         id,
                         peer_ip: ip,
+                        web_session: verified.web_session,
                         idempotency_key,
                         if_match,
                         page: page.as_ref(),

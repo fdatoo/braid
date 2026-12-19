@@ -70,14 +70,14 @@ macro_rules! routes {
                 &self.spec
             }
 
-            /// Dispatch the authenticated, matched request and return JSON on success.
+            /// Dispatch the authenticated, matched request and return its typed reply.
             /// The adapter owns request IDs, error rendering, streaming body caps,
             /// credential and CSRF verification, rate limiting and deadlines.
             pub async fn dispatch(
                 &self,
                 services: &$crate::registry::Services<'_, impl braid_db::Db>,
                 request: $crate::registry::Request<'_>,
-            ) -> Result<Vec<u8>, braid_types::ErrorCode> {
+            ) -> Result<$crate::registry::RouteResponse, braid_types::ErrorCode> {
                 $crate::registry::check_request(&self.spec, &request)?;
                 let ctx = &request.context;
                 match self.id {
@@ -103,10 +103,11 @@ macro_rules! routes {
                                 metadata: request.metadata,
                                 operation: self.spec.operation_id,
                             };
-                            let response: $response = ($handle)(services, &authorized, $root.value, $($child.value,)* body)
-                                .await?;
+                            let response: $crate::registry::SessionResponse<$response> =
+                                ($handle)(services, &authorized, $root.value, $($child.value,)* body)
+                                    .await?.into();
                             $crate::route_macro::routes!(@check_page request.metadata, response $(, $pagination)?);
-                            serde_json::to_vec(&response).map_err(|_| braid_types::ErrorCode::Internal)
+                            response.encode()
                         }
                     )+
                 }
@@ -133,7 +134,7 @@ macro_rules! routes {
     (@pagination cursor) => { true };
     (@check_page $metadata:expr, $response:ident) => {};
     (@check_page $metadata:expr, $response:ident, cursor) => {
-        $metadata.page.ok_or(braid_types::ErrorCode::InvalidRequest)?.check(&$response)?;
+        $metadata.page.ok_or(braid_types::ErrorCode::InvalidRequest)?.check(&$response.body)?;
     };
     (@precondition) => { false };
     (@precondition if_match) => { true };

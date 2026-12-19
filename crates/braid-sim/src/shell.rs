@@ -219,6 +219,7 @@ async fn health(process: &Process, credentials: &Credentials, probe: Health) -> 
                 metadata: RequestMetadata {
                     id,
                     peer_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+                    web_session: None,
                     idempotency_key: None,
                     if_match: None,
                     page: None,
@@ -227,11 +228,11 @@ async fn health(process: &Process, credentials: &Credentials, probe: Health) -> 
         )
         .await;
 
-    if let Ok(bytes) = &result {
-        process.observe_response(expected_viewer.map(Account::id), bytes);
+    if let Ok(response) = &result {
+        process.observe_response(expected_viewer.map(Account::id), response.json());
     }
     match result {
-        Ok(body) if !oversized && body == br#"{"ok":true}"# => Ok(()),
+        Ok(response) if !oversized && response.json() == br#"{"ok":true}"# => Ok(()),
         Err(ErrorCode::PayloadTooLarge) if oversized => Ok(()),
         _ => Err(failure("shell-health-response")),
     }

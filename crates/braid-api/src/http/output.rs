@@ -1,4 +1,5 @@
 use super::limits::RetryAfter;
+use crate::RouteResponse;
 use braid_types::{ApiError, ErrorCode, RequestId};
 use bytes::Bytes;
 use http::{HeaderValue, Response, StatusCode, header};
@@ -6,8 +7,12 @@ use http_body_util::Full;
 
 pub(super) type WireResponse = Response<Full<Bytes>>;
 
-pub(super) fn success(id: RequestId, body: Vec<u8>) -> WireResponse {
-    response(id, StatusCode::OK, body)
+pub(super) fn success(id: RequestId, reply: RouteResponse) -> WireResponse {
+    let mut response = response(id, StatusCode::OK, reply.body);
+    if let Some(cookie) = reply.session {
+        cookie.apply(response.headers_mut());
+    }
+    response
 }
 
 pub(super) fn rate_limited(id: RequestId, RetryAfter(seconds): RetryAfter) -> WireResponse {

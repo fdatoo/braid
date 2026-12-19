@@ -2,7 +2,7 @@
 #[path = "tests.rs"]
 pub(crate) mod tests;
 
-use crate::{request_meta::RequestMetadata, route_macro};
+use crate::{http::SessionHeaders, request_meta::RequestMetadata, route_macro};
 use braid_authz::{Action, Decision, Principal, Resource, Target, decide, visible_result};
 use braid_db::Db;
 use braid_types::{Actor, ErrorCode};
@@ -149,6 +149,55 @@ pub struct Request<'a> {
 pub struct Services<'a, D: Db> {
     /// Database port used by this request.
     pub db: &'a D,
+}
+
+/// A typed JSON reply that may issue or clear the browser session cookie.
+/// Handlers without session effects can return their JSON type directly.
+pub struct SessionResponse<T> {
+    body: T,
+    session: Option<SessionHeaders>,
+}
+
+impl<T> SessionResponse<T> {
+    /// Attaches the issued or cleared session to a successful response.
+    pub fn with_session(body: T, session: SessionHeaders) -> Self {
+        Self {
+            body,
+            session: Some(session),
+        }
+    }
+
+    pub(crate) fn encode(self) -> Result<RouteResponse, ErrorCode>
+    where
+        T: Serialize,
+    {
+        Ok(RouteResponse {
+            body: serde_json::to_vec(&self.body).map_err(|_| ErrorCode::Internal)?,
+            session: self.session,
+        })
+    }
+}
+
+impl<T> From<T> for SessionResponse<T> {
+    fn from(body: T) -> Self {
+        Self {
+            body,
+            session: None,
+        }
+    }
+}
+
+/// A successful registered route result before HTTP framing.
+pub struct RouteResponse {
+    pub(crate) body: Vec<u8>,
+    pub(crate) session: Option<SessionHeaders>,
+}
+
+impl RouteResponse {
+    /// Serialized response body. Session credentials travel only in headers.
+    pub fn json(&self) -> &[u8] {
+        &self.body
+    }
 }
 
 /// Registration data shared by the transport and API schema generation.
@@ -379,7 +428,7 @@ route_macro::routes! {
         auth: Authentication::Required,
         load: instance = tests::load_claimed_instance,
         body: empty,
-        response: i64,
+        response: tests::InstanceEdit,
         rate: RateLimit::Standard,
         deadline: Duration::from_secs(1),
         body_cap: 0,

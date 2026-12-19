@@ -21,7 +21,10 @@ same `NotFound` code. The wrapper calls `authz::decide` before giving the
 handler the same injected services, an `AuthorizedRequest`, domain values
 and the typed body. `AuthorizedRequest` has the actor, server-issued
 request ID, socket peer IP and validated request options, not raw HTTP
-headers. Domain writes still recheck mutable preconditions at commit.
+headers. Browser requests also carry the authenticated `metadata.web_session`
+selector. Use it with the authorized actor's user ID for owner-scoped
+session operations. Domain writes still recheck mutable preconditions at
+commit.
 
 Give every route a replay fixture with seeded dependencies, valid input and
 independently specified authorization facts. The harness walks `ROUTES` and
@@ -77,3 +80,31 @@ exposes `data`, the typed `error.code` on API failures, and `response`;
 failures such as a refused connection can reject without a response.
 
 `/healthz` checks liveness, not storage readiness.
+
+## Browser sessions
+
+Pass `http::SessionCookies::default()` as the verifier to `http::Server::bind`.
+Serve the browser origin over HTTPS and restrict access to the backend
+listener if TLS terminates at a reverse proxy. The verifier uses the same
+live `Db` as the route dispatcher. This verifier handles only browser
+sessions and rejects `Authorization` instead of ignoring it.
+
+Only an explicit plain HTTP development option should select
+`SessionCookies::localhost_http`, with the actual loopback listen address.
+Do not use this mode behind a proxy. It also checks the socket peer and
+`Host`, never a forwarded header, and uses a different cookie name.
+
+When a future sign-in handler is ready to grant a session, call `prepare`
+with the account and runtime. Pass `grant()` to the atomic DB write.
+Only on a successful session grant, call `issue` with the returned session
+and the response time. Return those headers via `SessionResponse::with_session`.
+The browser client sends the response's `X-CSRF-Token` value in the same
+header on unsafe requests. Neither the token nor the cookie belongs in
+logs, URLs or a cache. Coordinate how a reloaded client retrieves CSRF
+proof when adding the browser session bootstrap routes.
+
+After a successful sign-out, return `SessionCookies::clear()` in a
+`SessionResponse`. Invalid or expired sessions return typed 401 errors
+without clearing the cookie: an old response must not erase a newer
+session cookie. The sign-in routes still need a recovery path for a
+browser holding a stale cookie.

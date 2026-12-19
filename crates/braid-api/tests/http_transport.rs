@@ -1,12 +1,10 @@
 //! Exercise the same HTTP listener on live and simulated TCP streams.
 
-use braid_api::{
-    CsrfProof,
-    http::{BucketPolicy, RateLimits, Server, Verified, Verifier, VerifyRequest},
-};
+use braid_api::http::{BucketPolicy, RateLimits, Server, Verified, Verifier, VerifyRequest};
+use braid_db::Db;
 use braid_db_mem::MemDb;
 use braid_rt::{Duration, Runtime};
-use braid_types::{Actor, ApiError, ErrorCode, RequestId};
+use braid_types::{ApiError, ErrorCode, RequestId};
 use futures_util::{
     future::{Either, join, select},
     io::{AsyncReadExt, AsyncWriteExt},
@@ -110,18 +108,14 @@ impl RequestLog {
 struct TestVerifier(Arc<Mutex<Vec<RequestId>>>);
 
 impl Verifier for TestVerifier {
-    async fn verify(&self, request: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+    async fn verify(&self, _: &impl Db, request: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
         assert_eq!(request.peer.ip().to_string(), "127.0.0.1");
         assert_eq!(request.route.path, "/healthz");
         self.0.lock().unwrap().push(request.id);
         match request.headers.get("authorization").map(|v| v.as_bytes()) {
             Some(b"test-stall") => pending().await,
             Some(_) => Err(ErrorCode::Unauthenticated),
-            None => Ok(Verified {
-                actor: Actor::Anonymous,
-                principal: None,
-                csrf: CsrfProof::MissingOrInvalid,
-            }),
+            None => Ok(Verified::anonymous()),
         }
     }
 }

@@ -40,13 +40,14 @@ const FIXTURE_ID: &str = "0194504a-0000-7000-8000-000000000010";
 struct TestAuth(Option<UserId>);
 
 impl Verifier for TestAuth {
-    async fn verify(&self, _: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+    async fn verify(&self, _: &impl Db, _: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
         Ok(Verified {
             actor: self.0.map_or(Actor::Anonymous, |user| Actor::User { user }),
             principal: self.0.map(|user| Principal {
                 user,
                 instance_admin: user == OWNER.parse().unwrap(),
             }),
+            web_session: None,
             csrf: CsrfProof::Verified,
         })
     }
@@ -116,7 +117,11 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
     struct CountVerifier(AtomicUsize);
 
     impl Verifier for CountVerifier {
-        async fn verify(&self, request: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+        async fn verify(
+            &self,
+            db: &impl Db,
+            request: VerifyRequest<'_>,
+        ) -> Result<Verified, ErrorCode> {
             self.0.fetch_add(1, Ordering::Relaxed);
             let user = match request
                 .headers
@@ -128,7 +133,7 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
                 Some(_) => return Err(ErrorCode::Unauthenticated),
                 None => None,
             };
-            TestAuth(user).verify(request).await
+            TestAuth(user).verify(db, request).await
         }
     }
 

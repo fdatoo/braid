@@ -15,6 +15,7 @@ bytes.workspace = true
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 futures-util.workspace = true
 hex.workspace = true
+hmac = { version = "0.13", features = ["zeroize"] }
 http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
@@ -23,7 +24,7 @@ qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+sha2 = { version = "0.11", default-features = false }
 subtle.workspace = true
 totp-rs = { version = "6", default-features = false, features = ["alloc", "zeroize"] }
 tracing.workspace = true
