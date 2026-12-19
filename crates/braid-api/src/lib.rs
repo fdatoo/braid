@@ -7,6 +7,8 @@ pub mod openapi;
 mod registry;
 mod route_macro;
 
+pub mod http;
+
 pub use registry::{
     Authentication, CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route,
     RouteSpec, Services,

@@ -1,0 +1,343 @@
+use super::{input, routes, server::App};
+use crate::{
+    CsrfProof, ROUTES, Services,
+    http::{Verified, Verifier, VerifyRequest},
+};
+use braid_authz::Principal;
+use braid_db_mem::MemDb;
+use braid_rt::{Clock, Rng, Runtime};
+use braid_types::{Actor, ApiError, ErrorCode, RequestId, UserId};
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use http_body_util::{BodyExt, Full};
+use rt_sim::{SimRuntime, Simulation, Step};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    future::Future,
+    hint::black_box,
+    net::SocketAddr,
+};
+
+const EDIT_TEMPLATE: &str = "/api/v1/repos/{repo}/comments/{comment}";
+const EDIT_PATH: &str = "/api/v1/repos/one/comments/7";
+const OWNER: &str = "0194504a-0000-7000-8000-000000000001";
+const OUTSIDER: &str = "0194504a-0000-7000-8000-000000000009";
+const FIXTURE_ID: &str = "0194504a-0000-7000-8000-000000000010";
+
+struct TestAuth(Option<UserId>);
+
+impl Verifier for TestAuth {
+    async fn verify(&self, _: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+        Ok(Verified {
+            actor: self.0.map_or(Actor::Anonymous, |user| Actor::User { user }),
+            principal: self.0.map(|user| Principal {
+                user,
+                instance_admin: false,
+            }),
+            csrf: CsrfProof::Verified,
+        })
+    }
+}
+
+fn simulate<F: Future<Output = ()> + Send + 'static>(work: impl FnOnce(SimRuntime) -> F) {
+    let seed = std::env::var("BRAID_SEED").map_or(29, |v| v.parse().unwrap());
+    let mut sim = Simulation::new(seed);
+    let rt = sim.runtime();
+    rt.spawn_detached(work(rt.clone()));
+    for _ in 0..500 {
+        match sim.step() {
+            Step::Complete => return,
+            Step::Stalled => panic!("{}", sim.trace()),
+            _ => {}
+        }
+    }
+    panic!("HTTP fixture did not complete:\n{}", sim.trace());
+}
+
+async fn edit(
+    rt: &SimRuntime,
+    auth: &TestAuth,
+    path: &str,
+    body: impl Into<Bytes>,
+) -> (StatusCode, HeaderMap, Bytes) {
+    let db = MemDb::new(rt.clone());
+    let app = App {
+        rt,
+        services: Services { db: &db },
+        verifier: auth,
+    };
+    let request = Request::patch(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(body.into()))
+        .unwrap();
+    let id: RequestId = FIXTURE_ID.parse().unwrap();
+    let peer: SocketAddr = "127.0.0.1:26000".parse().unwrap();
+    let matched = routes::find(ROUTES, request.method(), request.uri());
+    let (parts, payload) = app.respond(id, peer, matched, request).await.into_parts();
+    (
+        parts.status,
+        parts.headers,
+        payload.collect().await.unwrap().to_bytes(),
+    )
+}
+
+#[test]
+fn wa_7_registered_forms_reject_non_exact_shapes() {
+    simulate(|rt| async move {
+        // Any new form exposed under /api/v1 must bring a positive fixture
+        // and negative cases. A registry with no exercised forms is not proof.
+        let mut exercised = 0;
+        for route in ROUTES
+            .iter()
+            .map(|r| r.spec())
+            .filter(|spec| spec.path.starts_with("/api/v1/") && spec.request_type.is_some())
+        {
+            assert_eq!(
+                route.path, EDIT_TEMPLATE,
+                "add a form fixture for {}",
+                route.path
+            );
+            let owner = TestAuth(Some(OWNER.parse().unwrap()));
+            let valid = edit(&rt, &owner, EDIT_PATH, r#"{"text":"edited"}"#).await;
+            assert_eq!(valid.0, StatusCode::OK);
+            assert_eq!(&valid.2[..], br#"{"comment":7,"text":"edited"}"#);
+            for invalid in [
+                r#"["edited"]"#,
+                r#"{"text":["x"]}"#,
+                r#"{"text":"x","text":"y"}"#,
+                r#"{"text":"x","te\u0078t":"y"}"#,
+                r#"{"text":"x","extra":1}"#,
+                r#"{"text":{"value":"x"}}"#,
+                r#"{"text":null}"#,
+                r#"{"text":17}"#,
+                r#"{"text":true}"#,
+                r#"{}"#,
+                r#"{"text":"x"} {}"#,
+            ] {
+                let (status, _, body) = edit(&rt, &owner, EDIT_PATH, invalid).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+                let error: ApiError = serde_json::from_slice(&body).unwrap();
+                assert_eq!(error.code, ErrorCode::InvalidRequest, "{invalid}");
+            }
+            exercised += 1;
+        }
+        assert!(exercised > 0);
+    });
+}
+
+#[test]
+fn ad_10_private_and_missing_responses_are_identical() {
+    simulate(|rt| async move {
+        let outsider = OUTSIDER.parse().unwrap();
+        for _ in 0..256 {
+            let mut sample = [0; 8];
+            rt.fill_bytes(&mut sample).unwrap();
+            let actor = TestAuth((sample[0] & 1 != 0).then_some(outsider));
+            let hidden = if sample[0] & 2 == 0 {
+                EDIT_PATH
+            } else {
+                "/api/v1/repos/%6fne/comments/%37"
+            };
+            let missing = if sample[0] & 4 == 0 {
+                format!(
+                    "/api/v1/repos/missing-{}/comments/7",
+                    u64::from_le_bytes(sample)
+                )
+            } else {
+                format!(
+                    "/api/v1/repos/one/comments/{}",
+                    u64::from_le_bytes(sample) | 8
+                )
+            };
+            let payload = format!(
+                r#"{{"text":"{}"}}"#,
+                u32::from_le_bytes(sample[4..].try_into().unwrap())
+            );
+            let hidden = edit(&rt, &actor, hidden, payload.clone()).await;
+            let absent = edit(&rt, &actor, &missing, payload).await;
+            assert_eq!(hidden.0, StatusCode::NOT_FOUND);
+            assert_eq!(hidden, absent);
+            let error: ApiError = serde_json::from_slice(&hidden.2).unwrap();
+            assert_eq!(error.code, ErrorCode::NotFound);
+            assert_eq!(error.request_id.to_string(), FIXTURE_ID);
+        }
+    });
+}
+
+#[test]
+fn edit_headers_and_page_bounds() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(input::if_match(&headers), Err(ErrorCode::InvalidRequest));
+    for invalid in [
+        "*",
+        "W/\"12\"",
+        "\"1\", \"2\"",
+        "12",
+        "\"00\"",
+        "\"18446744073709551616\"",
+    ] {
+        headers.insert(header::IF_MATCH, HeaderValue::from_static(invalid));
+        assert_eq!(input::if_match(&headers), Err(ErrorCode::InvalidRequest));
+    }
+    headers.insert(
+        header::IF_MATCH,
+        HeaderValue::from_static("\"18446744073709551615\""),
+    );
+    assert_eq!(input::if_match(&headers).unwrap().get(), u64::MAX);
+    headers.append(header::IF_MATCH, HeaderValue::from_static("\"2\""));
+    assert_eq!(input::if_match(&headers), Err(ErrorCode::InvalidRequest));
+
+    assert_eq!(input::idempotency_key(&headers).unwrap(), None);
+    headers.insert(
+        "idempotency-key",
+        HeaderValue::from_static("setup-attempt-1"),
+    );
+    assert_eq!(
+        input::idempotency_key(&headers).unwrap().unwrap().as_str(),
+        "setup-attempt-1"
+    );
+    headers.append(
+        "idempotency-key",
+        HeaderValue::from_static("setup-attempt-2"),
+    );
+    assert_eq!(
+        input::idempotency_key(&headers),
+        Err(ErrorCode::InvalidRequest)
+    );
+
+    assert_eq!(input::page_request("").unwrap().limit().get(), 50);
+    let request = input::page_request("cursor=before%3A7%2B9&limit=100").unwrap();
+    assert_eq!(request.cursor(), Some("before:7+9"));
+    assert_eq!(request.limit().get(), 100);
+    assert_eq!(
+        request.finish(vec![0; 101], None).err(),
+        Some(ErrorCode::Internal)
+    );
+    assert_eq!(
+        serde_json::to_string(&request.finish(vec![1, 2], Some("next".into())).unwrap()).unwrap(),
+        r#"{"items":[1,2],"next_cursor":"next"}"#,
+    );
+    for invalid in [
+        "limit=0",
+        "limit=101",
+        "limit=-1",
+        "limit=1&%6cimit=2",
+        "cursor=",
+        "cursor=%ff",
+        "cursor=%",
+        "cursor=%00",
+        "cursor=a&cursor=b",
+    ] {
+        assert!(
+            matches!(input::page_request(invalid), Err(ErrorCode::InvalidRequest)),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn ad_4_parser_fuzz_stays_within_per_input_budgets() {
+    let executor = rt_tokio::Executor::new().unwrap();
+    let wall = executor.handle();
+    let body_cap = ROUTES
+        .iter()
+        .find(|route| route.spec().path == EDIT_TEMPLATE)
+        .unwrap()
+        .spec()
+        .body_cap;
+    simulate(move |rt| async move {
+        let owner = TestAuth(Some(OWNER.parse().unwrap()));
+        // Valid prefixes drive the parser to the last byte rather than
+        // making most random inputs reject before doing any work.
+        for size in [16, 64, 256, 1024, 4096] {
+            for _ in 0..64 {
+                let mut sample = [0; 2];
+                rt.fill_bytes(&mut sample).unwrap();
+                let percent = ["%41", "%20", "%c3%a9", "%2f"][usize::from(sample[0] % 4)];
+                let suffix = ["%", "%xz", "%ff", "a", "+", ""][usize::from(sample[1] % 6)];
+                let query = format!("cursor={}{suffix}", percent.repeat(size / percent.len()));
+                let path = format!(
+                    "/api/v1/repos/{}{suffix}/comments/7",
+                    percent.repeat(size / percent.len())
+                );
+                let form = format!(r#"{{"text":"{}{suffix}"}}"#, "a".repeat(size - 16));
+                let bytes = query.len() + path.len() + form.len();
+                let budget = AllocationBudget::start();
+                let before = wall.monotonic_micros();
+                let _ = black_box(input::page_request(&query));
+                let _ = black_box(routes::captures(EDIT_TEMPLATE, &path));
+                let (status, _, _) = edit(&rt, &owner, EDIT_PATH, form.clone()).await;
+                let elapsed = wall.monotonic_micros() - before;
+                let allocated = budget.used();
+                if form.len() > body_cap {
+                    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+                } else {
+                    assert_eq!(status, StatusCode::OK);
+                }
+                assert!(
+                    allocated <= 16 * 1024 + 4 * bytes,
+                    "{bytes} input bytes allocated {allocated}"
+                );
+                assert!(elapsed <= 250_000, "{bytes} input bytes took {elapsed} µs");
+            }
+        }
+    });
+}
+
+// Track allocation traffic on the simulator's test thread, not the test
+// process. Counting every allocation and full realloc is a conservative
+// bound on peak live allocation for one case.
+thread_local! {
+    static ALLOCATED: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+struct CountingAllocator;
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn count(size: usize) {
+    let _ = ALLOCATED.try_with(|bytes| {
+        if let Some(previous) = bytes.get() {
+            bytes.set(Some(previous.saturating_add(size)));
+        }
+    });
+}
+
+// SAFETY: the system allocator handles all allocations and their original
+// layouts. Tracking only reads and updates an allocation-free TLS counter.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        count(size);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+}
+
+struct AllocationBudget;
+
+impl AllocationBudget {
+    fn start() -> Self {
+        ALLOCATED.with(|bytes| assert_eq!(bytes.replace(Some(0)), None));
+        Self
+    }
+
+    fn used(self) -> usize {
+        ALLOCATED.with(|bytes| bytes.get().unwrap())
+    }
+}
+
+impl Drop for AllocationBudget {
+    fn drop(&mut self) {
+        ALLOCATED.with(|bytes| bytes.set(None));
+    }
+}

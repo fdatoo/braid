@@ -1,0 +1,337 @@
+use super::{input, io::HyperIo, output, routes};
+use crate::{CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, Route, RouteSpec, Services};
+use braid_authz::Principal;
+use braid_db::Db;
+use braid_rt::{Duration, Runtime, TcpListener, oneshot};
+use braid_types::{Actor, ErrorCode, RequestId, Timestamp};
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+    stream::FuturesUnordered,
+};
+use http::{HeaderMap, Method, Uri, header, request::Parts};
+use http_body_util::BodyExt;
+use hyper::{
+    body::{Body, Incoming},
+    server::conn::http1,
+    service::service_fn,
+};
+use std::{cell::Cell, io, net::SocketAddr, pin::pin};
+
+/// Default HTTP port for `braid serve`.
+pub const DEFAULT_PORT: u16 = 7420;
+
+const MAX_CONNECTIONS: usize = 256;
+const MAX_HTTP_BUFFER: usize = 16 * 1024;
+const MAX_HEADERS: usize = 64;
+const HEADER_DEADLINE: Duration = Duration::from_secs(5);
+const RESPONSE_GRACE: Duration = Duration::from_secs(5);
+
+/// Request data available to the configured credential and CSRF verifier.
+pub struct VerifyRequest<'a> {
+    /// Server-generated correlation ID for logs and audit records.
+    pub id: RequestId,
+    /// Accepted TCP peer, never a forwarded header.
+    pub peer: SocketAddr,
+    /// Matched route metadata.
+    pub route: &'a RouteSpec,
+    /// Original request URI. Do not log the query string.
+    pub uri: &'a Uri,
+    /// Raw header values. The verifier owns credential extraction.
+    pub headers: &'a HeaderMap,
+}
+
+/// Authentication facts supplied by the trusted verifier.
+pub struct Verified {
+    /// An authenticated actor, or anonymous when no credential was supplied.
+    pub actor: Actor,
+    /// The enabled principal if authentication resolved one.
+    pub principal: Option<Principal>,
+    /// Verification result, not merely the presence of a token header.
+    pub csrf: CsrfProof,
+}
+
+/// Verifies credentials and CSRF through the application services. Rejected
+/// credentials must return `Unauthenticated`, never an anonymous actor. The
+/// transport imposes the route deadline on this work too.
+pub trait Verifier: Send + Sync {
+    /// Establish request identity and CSRF proof before dispatch.
+    fn verify(
+        &self,
+        request: VerifyRequest<'_>,
+    ) -> impl Future<Output = Result<Verified, ErrorCode>> + Send;
+}
+
+/// Verifier for deployments or probes with no credential store. Requests
+/// carrying an authorization or cookie header are rejected.
+pub struct AnonymousOnly;
+
+impl Verifier for AnonymousOnly {
+    async fn verify(&self, request: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+        if request.headers.contains_key(header::AUTHORIZATION)
+            || request.headers.contains_key(header::COOKIE)
+        {
+            return Err(ErrorCode::Unauthenticated);
+        }
+        Ok(Verified {
+            actor: Actor::Anonymous,
+            principal: None,
+            csrf: CsrfProof::MissingOrInvalid,
+        })
+    }
+}
+
+/// A bound HTTP/1 listener for the API route table.
+///
+/// M0 serves one request per connection. It does not terminate TLS, trust
+/// proxy headers, or serve static assets. Put it behind a TLS proxy for
+/// browser sessions. Dropping [`Server::serve`] closes the listener and its
+/// in-flight connections.
+pub struct Server<R: Runtime, D, V> {
+    rt: R,
+    listener: R::TcpListener,
+    db: D,
+    verifier: V,
+}
+
+impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
+    /// Bind on the given address with the production route inventory. Port
+    /// zero selects an ephemeral port in both runtime implementations.
+    pub async fn bind(rt: R, address: SocketAddr, db: D, verifier: V) -> io::Result<Self> {
+        Ok(Self {
+            listener: rt.listen_tcp(address).await?,
+            rt,
+            db,
+            verifier,
+        })
+    }
+
+    /// Bound socket address.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Run the listener until it fails or the caller cancels it. A failed
+    /// client connection cannot terminate the listener.
+    pub async fn serve(self) -> io::Result<()> {
+        let Self {
+            rt,
+            mut listener,
+            db,
+            verifier,
+        } = self;
+        let app = App {
+            rt: &rt,
+            services: Services { db: &db },
+            verifier: &verifier,
+        };
+        let mut active = FuturesUnordered::new();
+        loop {
+            let accepted = if active.is_empty() {
+                listener.accept().await
+            } else if active.len() == MAX_CONNECTIONS {
+                active.next().await;
+                continue;
+            } else {
+                // Releasing slots first keeps ready accepts from starving
+                // requests that already hold a socket.
+                match select(active.next(), pin!(listener.accept())).await {
+                    Either::Left(_) => continue,
+                    Either::Right((accepted, _)) => accepted,
+                }
+            };
+            match accepted {
+                Ok((stream, peer)) => active.push(app.connection(stream, peer)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+pub(super) struct App<'a, R, D: Db, V> {
+    pub(super) rt: &'a R,
+    pub(super) services: Services<'a, D>,
+    pub(super) verifier: &'a V,
+}
+
+impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
+    async fn connection(&self, stream: R::TcpStream, peer: SocketAddr) {
+        let (ready, parsed) = oneshot::channel();
+        let ready = Cell::new(Some(ready));
+        let service = service_fn(move |request: http::Request<Incoming>| {
+            let matched = routes::find(ROUTES, request.method(), request.uri());
+            let budget = matched
+                .as_ref()
+                .map_or(Duration::ZERO, |route| route.spec().deadline);
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(budget);
+            }
+            async move {
+                let id = request_id(self.rt)?;
+                Ok::<_, io::Error>(self.respond(id, peer, matched, request).await)
+            }
+        });
+        let mut conn = pin!(
+            http1::Builder::new()
+                .keep_alive(false)
+                .auto_date_header(false)
+                .max_headers(MAX_HEADERS)
+                .max_buf_size(MAX_HTTP_BUFFER)
+                .header_read_timeout(None)
+                .serve_connection(HyperIo(stream), service)
+        );
+        let head = self
+            .rt
+            .timeout(HEADER_DEADLINE, async {
+                match select(conn.as_mut(), parsed).await {
+                    Either::Left((result, _)) => Either::Left(result),
+                    Either::Right((budget, _)) => Either::Right(budget),
+                }
+            })
+            .await;
+        let result = match head {
+            Ok(Either::Left(result)) => Ok(result),
+            Ok(Either::Right(Ok(budget))) => {
+                self.rt
+                    .timeout(budget.saturating_add(RESPONSE_GRACE), conn)
+                    .await
+            }
+            Ok(Either::Right(Err(_))) | Err(_) => {
+                tracing::debug!("HTTP connection ended before a complete request head");
+                return;
+            }
+        };
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::debug!(parse_error = err.is_parse(), "HTTP connection failed"),
+            Err(_) => tracing::debug!("HTTP response write deadline exceeded"),
+        }
+    }
+
+    pub(super) async fn respond<B: Body<Data = bytes::Bytes> + Send + Unpin>(
+        &self,
+        id: RequestId,
+        peer: SocketAddr,
+        matched: Result<&Route, ErrorCode>,
+        request: http::Request<B>,
+    ) -> output::WireResponse {
+        let (head, body) = request.into_parts();
+        let result = match matched {
+            Ok(route) => self
+                .rt
+                .timeout(
+                    route.spec().deadline,
+                    self.dispatch(route, &head, body, id, peer),
+                )
+                .await
+                .unwrap_or(Err(ErrorCode::DeadlineExceeded)),
+            Err(error) => Err(error),
+        };
+        let (response, error) = match result {
+            Ok(json) => (output::success(id, json), None),
+            Err(code) => (output::error(id, code), Some(code)),
+        };
+        let path = matched.ok().map(|route| route.spec().path);
+        tracing::info!(request_id = %id, route = ?path, status = response.status().as_u16(), ?error, "HTTP request");
+        response
+    }
+
+    async fn dispatch<B: Body<Data = bytes::Bytes> + Send + Unpin>(
+        &self,
+        route: &Route,
+        head: &Parts,
+        body: B,
+        id: RequestId,
+        peer: SocketAddr,
+    ) -> Result<Vec<u8>, ErrorCode> {
+        let spec = route.spec();
+        let verified = self
+            .verifier
+            .verify(VerifyRequest {
+                id,
+                peer,
+                route: spec,
+                uri: &head.uri,
+                headers: &head.headers,
+            })
+            .await?;
+        if spec.csrf == CsrfPolicy::Required && verified.csrf != CsrfProof::Verified {
+            return Err(ErrorCode::Forbidden);
+        }
+        let captures = routes::captures(spec.path, head.uri.path())?;
+        let params: Vec<_> = captures
+            .iter()
+            .map(|(name, value)| (*name, value.as_ref()))
+            .collect();
+        let body = read_body(body, spec.body_cap).await?;
+        if spec.request_type.is_some() {
+            input::is_json(&head.headers)?;
+            if head.headers.contains_key(header::CONTENT_ENCODING)
+                || body
+                    .iter()
+                    .copied()
+                    .find(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    != Some(b'{')
+            {
+                return Err(ErrorCode::InvalidRequest);
+            }
+        }
+        if !matches!(head.method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            input::idempotency_key(&head.headers)?;
+        }
+        // Keep the transport-to-registry adaptation here so matching,
+        // deadlines and authentication do not depend on the dispatch shape.
+        route
+            .dispatch(
+                &self.services,
+                Request {
+                    context: LoadContext {
+                        actor: &verified.actor,
+                        principal: verified.principal,
+                        params: &params,
+                    },
+                    body: &body,
+                    csrf: verified.csrf,
+                },
+            )
+            .await
+    }
+}
+
+async fn read_body<B: Body<Data = bytes::Bytes> + Unpin>(
+    mut body: B,
+    cap: usize,
+) -> Result<Vec<u8>, ErrorCode> {
+    if body.size_hint().lower() > cap as u64 {
+        return Err(ErrorCode::PayloadTooLarge);
+    }
+    let mut bytes = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| ErrorCode::InvalidRequest)?;
+        // There is no trailer-based API input. Use only bounded JSON data.
+        let data = frame.into_data().map_err(|_| ErrorCode::InvalidRequest)?;
+        if data.len() > cap - bytes.len() {
+            return Err(ErrorCode::PayloadTooLarge);
+        }
+        bytes.extend_from_slice(&data);
+    }
+    Ok(bytes)
+}
+
+fn request_id(rt: &impl Runtime) -> io::Result<RequestId> {
+    let mut entropy = [0; 10];
+    if let Err(error) = rt.fill_bytes(&mut entropy) {
+        tracing::error!("Cannot generate a request ID");
+        return Err(error);
+    }
+    // A clock set before the epoch must not take request correlation down.
+    const LAST_UUID_MICROSECOND: i64 = (1 << 48) * 1000 - 1;
+    let micros = rt.now().as_unix_micros().clamp(0, LAST_UUID_MICROSECOND);
+    RequestId::from_timestamp(Timestamp::from_unix_micros(micros), entropy)
+        .map_err(io::Error::other)
+}

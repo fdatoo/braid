@@ -16,11 +16,15 @@ async-broadcast = "0.7"
 async-channel = "2"
 braid-rt = { path = "crates/braid-rt" }
 braid-types = { path = "crates/braid-types" }
+bytes = "1"
 futures-channel = "0.3"
 futures-io = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["io"] }
 getrandom = { version = "0.4", features = ["std"] }
 hex = "0.4"
+http = "1"
+http-body-util = "0.1"
+hyper = "1.13.1"
 libc = "0.2"
 proptest = { version = "1.11", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +34,7 @@ subtle = "2.6.1"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "net", "rt-multi-thread", "time"] }
 tokio-util = { version = "0.7", features = ["compat"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 uuid = { version = "1", default-features = false, features = ["serde"] }
 zeroize = "1.8"
 
