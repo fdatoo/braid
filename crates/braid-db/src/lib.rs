@@ -160,6 +160,33 @@ pub trait Db: Send + Sync {
         attempt: PasswordAttempt,
     ) -> impl Future<Output = Result<Committed<PasswordStatus>, DbError>> + Send;
 
+    /// Records a pending password sign-in under the continuation digest.
+    /// Rechecks live account status, login ownership, auth version, proof
+    /// expiry and pair throttle in the writer. The caller binds the proof to
+    /// the trusted source address. The pending row carries the proof and
+    /// uses its exclusive expiry.
+    ///
+    /// On success, insert the row and anonymous `PasswordAccepted` audit and
+    /// outbox rows atomically. The result is pending regardless of enrollment.
+    /// It cannot authenticate a request and cannot be listed as a web
+    /// session. Do not change account state or clear pair failures.
+    ///
+    /// A stale, disabled, expired or mismatched proof commits `Rejected`; a
+    /// live pair pause commits `PasswordPaused`. Both record anonymous
+    /// `SignInDenied(SignInMethod::Password)` audit and outbox rows without
+    /// modifying the pair or recording a pending proof. A duplicate digest
+    /// returns `Conflict`.
+    ///
+    /// A completion flow must check the same source and current proof
+    /// conditions, then spend the pending row in the same transaction that
+    /// grants a web session (and, if needed, spends the second factor).
+    fn begin_password_sign_in(
+        &self,
+        request: Request,
+        proof: PasswordProof,
+        pending: PendingPasswordHash,
+    ) -> impl Future<Output = Result<Committed<PasswordStart>, DbError>> + Send;
+
     /// Replaces the password, advances the auth version and records the audit
     /// and outbox rows. Does not enable an account. A missing account is
     /// `NotFound`; a stale expected version is `Conflict`.

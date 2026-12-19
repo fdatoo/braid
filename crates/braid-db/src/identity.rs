@@ -164,6 +164,9 @@ stored_digests! {
     RecoveryCodeHash,
     /// The digest of the secret portion of a web session cookie.
     WebSessionHash,
+    /// The purpose-bound digest of a password sign-in continuation secret.
+    /// It cannot be used as a web session digest.
+    PendingPasswordHash,
 }
 
 /// Public lookup selector for an invite, separate from its bearer secret.
@@ -305,6 +308,21 @@ pub struct PasswordProof {
     pub attempt: PasswordAttempt,
     /// Exclusive deadline for this proof.
     pub expires_at: Timestamp,
+}
+
+/// Committed result of checking the password and beginning sign-in. None of
+/// these outcomes authenticates the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordStart {
+    /// A pending password proof was recorded, not a web session.
+    Pending,
+    /// Live account or proof checks failed. A denial was recorded.
+    Rejected,
+    /// The login and source pair was paused. A denial was recorded.
+    PasswordPaused {
+        /// The first instant a fresh attempt is allowed.
+        until: Timestamp,
+    },
 }
 
 /// WebAuthn credential identifier, assigned by the authenticator.

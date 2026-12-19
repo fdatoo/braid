@@ -160,6 +160,8 @@ pub enum AuditAction {
     UserDisabled(UserId),
     /// A failed password attempt. No account existence is implied.
     PasswordFailure,
+    /// A password was accepted for a pending sign-in, not a web session.
+    PasswordAccepted(UserId),
     /// A password was set.
     PasswordSet(UserId),
     /// TOTP and recovery codes were enrolled.
