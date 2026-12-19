@@ -13,7 +13,7 @@ recheck each entry's originating actor and the domain's landing invariants.
 `visible_result` gives missing targets and denied actions on unreadable parents
 the same error code. The HTTP edge must give that code one response path.
 
-## Policy questions before wiring
+## Default-deny boundaries
 
 - Section 6 does not define a runner actor or who may create organizations.
   Runner enrollment, runner lease operations and organization creation stay
@@ -25,8 +25,8 @@ the same error code. The HTTP edge must give that code one response path.
   PATs cannot call global search or account feeds; per-item filtering alone
   would need to enforce their repository restrictions for those calls.
 - Section 6 grants jump to maintainers; §8 says policy decides who may jump.
-  The core requires both rather than letting policy elevate members. Confirm
-  whether ownership alone should allow a demoted member to remove an entry.
+  The core requires both rather than letting policy elevate members. An
+  author must still be a member to remove their own queue entry.
 - Section 9 does not enumerate job permission names or the full
   `(tier, trigger, definition source)` table. This core accepts `repo:read`
   for same-repository fetch and `release:asset:write` for a protected job
@@ -34,9 +34,9 @@ the same error code. The HTTP edge must give that code one response path.
   job actions and cross-repository use stay denied. The pipeline policy must
   supply the more specific tier and trigger limits.
 - The design does not give readers explicit access to job logs, artifacts,
-  or session transcripts. Those require membership here. Confirm exposure
-  along with the public queue view and any broader powers over another
-  member's session. Deploy-key LFS access and session LFS uploads stay denied
+  or session transcripts. Those require membership here. Queue reads require
+  a signed-in reader. A member cannot control another member's session.
+  Deploy-key LFS access and session LFS uploads stay denied
   until their transfer-credential policies are defined.
 
 The route macro, protocol verb mapping, credential verification, policy
