@@ -31,6 +31,8 @@ dst-seed:
     cargo test --locked -p braid-api --lib dst_session_wire_
     cargo test --locked -p braid-db-mem --test conformance simulated_m0_interleavings
     cargo test --locked -p braid-sim --test outbox crash_replays_commits_and_effects_without_a_checkpoint -- --exact
+    cargo test --locked -p braid-db-sqlite --lib worker::tests::crash::
+    cargo test --locked -p braid-db-sqlite --test conformance crash::shared_conformance_recovers_vfs_cut -- --exact
     cargo xtask sim --seed "$BRAID_SEED"
 
 pbt:

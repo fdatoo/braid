@@ -37,6 +37,10 @@ resource or password work (AD-4, OP-1). These checks do not exercise the
 full sign-in flow. To replay only the simulator workload,
 run `cargo xtask sim --seed <seed>`.
 
+Each seed also runs the SQLite crash tests against a fault-injecting VFS.
+These tests exercise the real SQLite writer outside the simulator. The DST
+job has a 20-minute limit including compilation and all six seed runs.
+
 `just pbt` also tests every ordered pair of credential purposes (WA-6).
 Only a bearer minted for the receiving operation's purpose can verify.
 
