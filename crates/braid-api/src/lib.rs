@@ -1,1 +1,13 @@
-//! Defines HTTP routes and handlers and generates the OpenAPI description.
+//! Declares the HTTP API and dispatches matched routes. Transport adapters
+//! authenticate the request and apply the route's limits before dispatch.
+
+mod registry;
+mod route_macro;
+
+pub use registry::{
+    CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route, RouteSpec,
+};
+
+#[cfg(doctest)]
+#[doc = include_str!("../tests/registrations.md")]
+mod registration_checks {}

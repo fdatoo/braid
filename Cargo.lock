@@ -48,6 +48,12 @@ version = "0.1.0"
 [[package]]
 name = "braid-api"
 version = "0.1.0"
+dependencies = [
+ "braid-authz",
+ "braid-types",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "braid-authz"
