@@ -1,6 +1,6 @@
 import "@ui-sdk/core/layer.css";
 import "@ui-sdk/core/web.css";
-import "../../../design/canvas/braid.css";
+import "../../src/styles/braid.css";
 import { render } from "@solidjs/web";
 import { Show, createSignal } from "solid-js";
 import { Kbd } from "../../src/components/kbd";

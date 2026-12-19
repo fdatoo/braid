@@ -47,6 +47,8 @@ test("Tab reaches the sidebar and header; shortcuts trap and restore focus", asy
   await page.goto("/");
 
   const inbox = page.getByRole("link", { name: "Inbox", exact: true });
+  // The browser's load event can precede the mount after the dev gallery import.
+  await expect(inbox).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(inbox).toBeFocused();
   await expect(inbox).toHaveCSS("outline-style", "solid");

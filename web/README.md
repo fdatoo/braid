@@ -17,8 +17,10 @@ Run `pnpm dev:fixtures` from `web` to serve the app and its fixture API on
 `http://127.0.0.1:4173`. Set `BRAID_PREVIEW_PORT` for a separate worktree.
 Use the same origin for visual captures, including the development gallery.
 No Braid binary, database, credentials, or external services are needed.
-Playwright starts this server by default. `pnpm test:e2e` also runs the
-root-route smoke test and `*.preview.spec.ts` against the production preview.
+Playwright starts this server by default, including for browser-only pages in
+`e2e/fixtures/`. A second Vite server in the same workspace can replace the
+first one's optimized dependency cache. `pnpm test:e2e` also runs the app,
+foundations and `*.preview.spec.ts` tests against the production preview.
 
 When an operation appears in `src/api/openapi.json`, add its `operationId`
 to `operations` in `tools/fixtures/canvas.mjs`. A missing or removed
