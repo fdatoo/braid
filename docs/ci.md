@@ -10,8 +10,9 @@ the `Justfile`, so the same entry points run locally.
 | `just macos` | Workspace build followed by the same Rust checks on macOS, including platform-specific code. |
 | `just deny` | `cargo deny` checks, including RustSec advisories. There are no advisory exceptions. |
 | `just dst` | Seed runner regression tests and runtime replay with fixed and fresh seeds. |
-| `just pbt` | Compare authorization with its independent model and run the database conformance suite against the memory adapter. |
-| `just diff`, `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |
+| `just pbt` | Check authorization and credential properties and run conformance on the memory and SQLite adapters. |
+| `just diff` | Compare SQLite operation results and committed logs against the memory reference. |
+| `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |
 | `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
 
 Install `just`, Rust via rustup (the version is in `rust-toolchain.toml`),
@@ -43,8 +44,7 @@ check seed selection, dispatch and replay reporting, not simulator behavior.
 | Slot | Work that wires in the suite |
 | --- | --- |
 | DST | BRA-31, BRA-58 |
-| PBT | Authorization and the memory self-check run now. Cross-backend comparisons require SQLite. |
-| DIFF | Git M1 |
+| DIFF | Database comparisons run now. Stock Git comparisons begin in M1. |
 | ADV | BRA-29 |
 | LOAD-constrained | BRA-52, BRA-59 |
 
