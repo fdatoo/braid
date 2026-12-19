@@ -254,7 +254,11 @@ version = "0.1.0"
 name = "braid-server"
 version = "0.1.0"
 dependencies = [
+ "braid-api",
+ "braid-db",
+ "braid-db-mem",
  "braid-rt",
+ "braid-types",
  "rt-tokio",
  "tempfile",
  "toml",

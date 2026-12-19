@@ -10,12 +10,16 @@ name = "braid"
 path = "src/main.rs"
 
 [dependencies]
+braid-api = { path = "../braid-api" }
+braid-db = { path = "../braid-db" }
 braid-rt.workspace = true
 rt-tokio = { path = "../braid-rt/rt-tokio" }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 zeroize = { version = "1.9", default-features = false }
 
 [dev-dependencies]
+braid-db-mem = { path = "../braid-db-mem" }
+braid-types.workspace = true
 tempfile.workspace = true
 
 [lints]
