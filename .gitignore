@@ -55,6 +55,7 @@ pnpm-debug.log*
 /blob-report/
 
 # Local Braid instances and disposable verification output.
+/.opencode/worktrees/
 # Keep .braid/ policy, ledger/, spec/ and database fixtures in Git.
 /.braid-data/
 /braid-data/
