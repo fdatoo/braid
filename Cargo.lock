@@ -54,9 +54,12 @@ dependencies = [
  "braid-db-mem",
  "braid-rt",
  "braid-types",
+ "hex",
  "rt-sim",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
 ]
 
 [[package]]
