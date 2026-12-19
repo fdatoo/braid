@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Batch details</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="drawer-backdrop" aria-hidden="true"></div>
+<div class="b-center">
+<div data-slot="drawer-content" role="dialog" aria-modal="true" aria-labelledby="bd" style="position: absolute; top: 0; right: 0; bottom: 0">
+<div class="b-dialog-head" style="padding-bottom: 14px; border-bottom: 1px solid var(--b-line)"><span class="b-badge" data-tone="danger"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 3v3.5H9.5M3 13V9.5h3.5"/><path d="M12.5 6.5A5 5 0 0 0 3.6 5.5M3.5 9.5a5 5 0 0 0 8.9 1"/></svg> Bisecting</span><h2 data-slot="drawer-title" id="bd">Batch 2</h2><a data-slot="drawer-close" data-variant="ghost" href="MergeQueue.dc.html" aria-label="Close" style="margin-left: auto; width: 28px; padding: 0"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></a></div>
+<div class="b-dialog-body" style="gap: 16px; overflow: auto">
+<div class="b-stack" style="gap: 4px"><span class="b-eyebrow">What happened</span>
+<ol data-slot="timeline">
+<li data-slot="timeline-item"><span data-slot="timeline-marker"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg></span><span data-slot="timeline-title">Tested <b>main + #1270 + #1262</b> together · 12m</span><span data-slot="timeline-connector"></span></li>
+<li data-slot="timeline-item"><span data-slot="timeline-marker"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg></span><span data-slot="timeline-title"><b>e2e-queue</b> failed: <code>TestBlameCache</code> · 8m</span><span data-slot="timeline-connector"></span></li>
+<li data-slot="timeline-item" data-current=""><span data-slot="timeline-marker"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg></span><span data-slot="timeline-title">Retesting <b>#1270</b> alone on main · 2m</span><span data-slot="timeline-connector"></span></li>
+<li data-slot="timeline-item" data-last=""><span data-slot="timeline-marker"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-3)" stroke-width="1.5"/><circle cx="7" cy="7" r="1.6" fill="var(--b-text-3)"/></svg></span><span data-slot="timeline-title">Then <b>#1262</b> on main + #1270 if it passes</span><span data-slot="timeline-connector"></span></li>
+</ol></div>
+<div class="b-stack" style="gap: 6px"><span class="b-eyebrow">Current run · runner-2</span>
+<div class="b-card"><div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-mono">build</span><span class="t">1m 02s</span></div><div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-mono">unit</span><span class="t">51s</span></div><div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-mono">e2e-queue</span><span class="t">1m 40s</span></div></div></div>
+<div class="b-tool">$ go test ./e2e/... -run TestBlameCache
+--- FAIL: TestBlameCache (0.41s)
+    blame_test.go:77: cache hit for a3b1… after force-push
+FAIL</div>
+<div class="b-stack" style="gap: 6px"><span class="b-eyebrow">Likely cause</span><span class="b-muted">#1262 caches blame by commit but not by ref, so a force-push serves stale results. Bisect will confirm in about 3 minutes.</span></div>
+</div>
+<div class="b-dialog-foot" style="margin-top: auto"><button data-slot="button" data-variant="outline-destructive">Eject #1262 now</button><button data-slot="button">Retry batch</button><a data-slot="button" href="PipelineRun.dc.html">Open full run</a></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 800}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

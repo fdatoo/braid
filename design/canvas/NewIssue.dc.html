@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New issue</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center">
+<div data-slot="dialog-content" role="dialog" aria-modal="true" aria-labelledby="ni" style="width: min(720px, 100%)">
+<div class="b-dialog-head"><span class="b-badge"><span class="b-repo-chip" style="background: var(--b-accent); width: 10px; height: 10px; border-radius: 3px"></span>braid</span><span class="b-faint">›</span><h2 data-slot="dialog-title" id="ni" style="font-weight: 500">New issue</h2><button data-slot="button" data-variant="ghost" data-icon="" aria-label="Expand" style="margin-left: auto"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M11.5 9.5V13a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V5a.5.5 0 0 1 .5-.5h3.5"/></svg></button><a data-slot="dialog-close" data-variant="ghost" href="Issues.dc.html" aria-label="Close" style="width: 28px; padding: 0"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></a></div>
+<div class="b-dialog-body" style="gap: 10px">
+<input data-slot="input" aria-label="Title" value="Shortcut to jump between open review threads" style="border: 0; padding: 0; font-size: 18px; font-weight: 500; background: none; box-shadow: none">
+<textarea data-slot="textarea" aria-label="Description" placeholder="Add description…" style="border: 0; padding: 0; background: none; min-height: 120px; box-shadow: none">On a long pull request I lose track of which threads are still open. N and ⇧N could move between unresolved threads, the way ] moves between files.</textarea>
+<div class="b-row b-wrap" style="gap: 6px">
+<button data-slot="button" data-size="sm"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-2)" stroke-width="1.5"/></svg> Todo</button>
+<button data-slot="button" data-size="sm"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="var(--b-text-2)"><rect x="1.5" y="8" width="2.6" height="4.5" rx=".6"/><rect x="5.7" y="5" width="2.6" height="7.5" rx=".6"/></g><rect x="9.9" y="2" width="2.6" height="10.5" rx=".6" fill="var(--b-line-2)"/></svg> Medium</button>
+<a data-slot="button" data-size="sm" href="AssigneePicker.dc.html"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 14c.5-3 2.5-4.5 5-4.5s4.5 1.5 5 4.5"/></svg> Assignee</a>
+<button data-slot="button" data-size="sm"><span class="b-dot" style="background: var(--b-info)"></span> review</button>
+<button data-slot="button" data-size="sm">Cycle 24</button>
+<button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="More properties"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg></button>
+</div>
+</div>
+<div class="b-dialog-foot">
+<button data-slot="button" data-variant="ghost" data-icon="" aria-label="Attach file" style="margin-right: auto"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11V2.5M4.5 6L8 2.5 11.5 6M2.5 11v2.5h11V11"/></svg></button>
+<label class="b-row b-muted" style="gap: 8px"><button data-slot="switch" role="switch" aria-checked="false" aria-label="Start a session after creating"><span data-slot="switch-thumb"></span></button>Start a session</label>
+<label class="b-row b-muted" style="gap: 8px; margin-left: 10px"><button data-slot="switch" role="switch" aria-checked="false" aria-label="Create more"><span data-slot="switch-thumb"></span></button>Create more</label>
+<a data-slot="button" data-variant="solid" href="Issue.dc.html" style="margin-left: 10px">Create issue <kbd style="background: transparent; color: inherit; border-color: currentColor">⌘⏎</kbd></a>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

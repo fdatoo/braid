@@ -1,0 +1,62 @@
+# Self-hosting and operations
+
+Installing Braid is one binary and one data directory: `braid serve --data ./var`. Everything an operator needs is a subcommand of the same binary.
+
+## Layout and configuration
+
+```
+var/
+  braid.toml        instance config: URLs, ports, TLS, SMTP, OIDC, limits
+  keys/             instance signing key, secret-encryption key, SSH host keys
+  db/               meta.db, stream.db, search.db
+  blobs/            content-addressed store (packs, LFS, artifacts, caches, attachments)
+  quarantine/       incoming packs and uploads
+  snapshots/        runner cache, when a runner is local
+  backups/          default target for `braid backup`
+```
+
+Secure defaults ship in every distribution, and the container image is tested with its defaults, not only the binary (WH-10): sign-up closed, anonymous access off, proxy headers untrusted, outbound requests to private addresses refused, hosted agents’ network off.
+
+## First-run setup
+
+`/setup` is reachable only while no account exists. It needs a one-time setup token printed to the server’s log at first start, so a stranger who reaches a fresh instance first cannot claim it. The four steps on the canvas map to:
+
+1. **Admin account.** Creates the first user as instance admin.
+2. **Instance URL.** The public URL, the SSH host and port, and the optional content origin. Braid checks that it can reach itself at those names.
+3. **Runners.** “On this machine” probes for `runsc`, free disk and the capability network isolation needs, and shows each result with a fix link. “On other machines” issues a registration token for `braid runner register`. “Skip” leaves pipelines, the queue and sessions waiting, while review and issues work.
+4. **Agents.** Pick hosted agents and enter their API keys as instance secrets, or skip.
+
+## Upgrades
+
+- **Any version upgrades straight to the latest** (UP-3). Migrations are ordered, each checks its own preconditions, and all complete before the new code serves a request. There are no background migrations that later code assumes have finished.
+- **An upgrade either completes or leaves the old version runnable** (UP-1). On start, a newer binary snapshots the three database files, verifies the snapshot opens, runs migrations, and on any failure restores the snapshot and exits with the reason. Blobs are immutable and are never migrated in place.
+- **Migrations are tested on old data** (UP-2). CI keeps a fixture database from every released version, plus generated rows that satisfy only the old schema’s constraints, and upgrades each straight to head.
+- **The upgrade states its cost first** (UP-4). `braid upgrade --plan` lists migrations and a time estimate from row counts.
+- **Storage format changes hold writes, validate by diff and can be reversed** (RP-3).
+
+## Backup and restore
+
+`braid backup` takes a consistent snapshot of `meta.db` and `stream.db` through SQLite’s backup API, then copies every blob the snapshot references that the backup target lacks. Because packs are immutable and durable before any ref points at them, the pair is always restorable. `search.db`, caches and snapshots are not backed up. They rebuild.
+
+A backup counts only once it has been restored (RP-9). `braid backup verify` restores into a scratch directory, opens it, runs a full connectivity check on every repository and compares refs and object counts with the source. It runs after every scheduled backup, and a failed backup or a failed verify raises an admin inbox item and, if configured, an email. CI runs the same drill.
+
+## Export and import
+
+`braid instance export` writes a versioned, documented archive of everything: repositories as bare git, plus issues, pull requests, reviews, comments, policy, users and settings as JSON lines. `braid instance import` reads it into a fresh instance. A round-trip test exports, imports, exports again and diffs (UP-5). This is also the supported way to move between database backends.
+
+## Observability
+
+- **Logs** are structured JSON with request IDs, actor and action. Secrets and tokens are typed so that they cannot be formatted into a log.
+- **Metrics** are exposed in Prometheus format on a separate, off-by-default listener: request latency by route, writer queue depth and commit time, pack and cache sizes against quota, queue wait and wasted runner time, lease expiries, outbound refusals, webhook health.
+- **Health.** `/healthz` for liveness and `/readyz` for readiness, which checks the writer, the blob store and migration state.
+- **Admin view.** Runners and their slots, background jobs, quotas, the audit log and feature flags are available through `braid admin` and the API. The canvas has no admin artboards, so 1.0 exposes these through the CLI, and the runner and secret links in repository settings open simple list pages built from existing components.
+
+## Runners
+
+`braid runner register --server <url> --token <t>` exchanges a registration token for a runner credential. Runners report engine and version, slots, labels and free disk. A runner that stops renewing is marked offline, its leases expire and its work is redispatched. Removing a runner revokes its credential at once.
+
+## Deleting, archiving and transferring
+
+- **Delete repository** requires typing the full name. It stops the repository’s sessions and removes its queue entries first, then marks the repository deleted in one transaction, which makes it invisible at once. Blobs it alone owns are collected by the normal two-phase GC. The confirmation dialog’s counts come from one summary call.
+- **Archive** makes a repository read-only through a single check in `authz`.
+- **Transfer and rename** leave redirects. Transfers redirect permanently, and username changes redirect for 90 days.

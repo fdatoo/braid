@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Repository settings</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-shell" data-theme="{{theme}}" style="">
+<nav class="b-sidebar" aria-label="Workspace">
+<div class="b-ws"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M6 2c0 5 8 5 8 8s-8 3-8 8M14 2c0 5-8 5-8 8s8 3 8 8" fill="none" stroke="var(--b-accent)" stroke-width="2" stroke-linecap="round"/></svg><strong>braid</strong><a href="Palette.dc.html" data-slot="button" data-variant="ghost" data-size="sm" data-icon="" aria-label="Search" style="margin-left: auto"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></a><a href="NewIssue.dc.html" data-slot="button" data-variant="ghost" data-size="sm" data-icon="" aria-label="New issue"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg></a></div>
+<a class="b-nav" href="Inbox.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5l1 2h3l1-2H14"/></svg>Inbox<span class="b-count hot">4</span></a>
+<a class="b-nav" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/></svg>My reviews<span class="b-count">2</span></a>
+<a class="b-nav" href="Issues.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></svg>My issues</a>
+<a class="b-nav" href="Sessions.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg>Sessions<span class="b-count">1</span></a>
+<div class="b-navsec"><span>Repositories</span><a href="NewRepo.dc.html" aria-label="New repository" class="b-faint"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></a></div>
+<a class="b-nav" href="Code.dc.html"><span class="b-repo-chip" style="background: var(--b-accent)" aria-hidden="true"></span><span style="color: var(--b-text)">braid</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true" style="margin-left: auto"><path d="M3.5 6L8 10.5 12.5 6"/></svg></a>
+<a class="b-nav sub" href="Code.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg>Code</a>
+<a class="b-nav sub" href="Issues.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>Issues<span class="b-count">18</span></a>
+<a class="b-nav sub" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.5"/><circle cx="4" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M4 5.5v5M12 10.5V7a2 2 0 0 0-2-2H8M9.5 3.5L8 5l1.5 1.5"/></svg>Pull requests<span class="b-count">7</span></a>
+<a class="b-nav sub" href="MergeQueue.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg>Merge queue<span class="b-count">9</span></a>
+<a class="b-nav sub" href="Sessions.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg>Sessions</a>
+<a class="b-nav sub" href="Pipelines.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3M11 8h3"/><rect x="5" y="5.5" width="6" height="5" rx="1"/></svg>Pipelines</a>
+<a class="b-nav sub" href="Releases.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r=".8" fill="currentColor"/></svg>Releases</a>
+<a class="b-nav sub" href="RepoSettings.dc.html" aria-current="page"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg>Settings</a>
+<a class="b-nav" href="EmptyRepo.dc.html"><span class="b-repo-chip" style="background: var(--b-p2)" aria-hidden="true"></span>braid-cli</a>
+<a class="b-nav" href="Code.dc.html"><span class="b-repo-chip" style="background: var(--b-p3)" aria-hidden="true"></span>docs</a>
+<div class="b-navsec"><span>Views</span></div>
+<a class="b-nav" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>Stale reviews</a>
+<a class="b-nav" href="Pipelines.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>Failing on main</a>
+<a class="b-me" href="AccountSettings.dc.html"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><span>jonas</span><span class="b-spacer b-faint" style="display: inline-flex"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg></span></a>
+</nav>
+<div class="b-main">
+<header class="b-header">
+<div class="b-crumbs"><a href="Code.dc.html">braid</a><span class="s">/</span><b>Settings</b></div>
+<div class="b-spacer b-row"><span class="b-faint">Saved as commits to <code>.braid/</code></span><button data-slot="button">View as files</button><button data-slot="button" data-variant="solid">Review 2 changes</button></div>
+</header>
+<div class="b-row" style="align-items: flex-start; gap: 0; flex: 1">
+<nav aria-label="Settings sections" style="flex: 0 0 220px; padding: 20px 10px; display: flex; flex-direction: column; gap: 1px; position: sticky; top: 0">
+<a class="b-nav" href="#general">General</a><a class="b-nav" href="#pulls">Pull requests</a><a class="b-nav" href="#stacks">Stacks</a><a class="b-nav" href="#queue" aria-current="page">Merge queue</a><a class="b-nav" href="#branches">Branches</a><a class="b-nav" href="#agents">Agents and sessions</a><a class="b-nav" href="#pipelines">Pipelines</a><a class="b-nav" href="#access">Access</a><a class="b-nav" href="#notify">Notifications</a><a class="b-nav" href="#danger" style="color: var(--b-danger)">Danger zone</a>
+</nav>
+<div style="flex: 1; min-width: 0; padding: 8px 32px 64px; max-width: 920px">
+
+<section class="b-set-sec" id="general" style="border-top: 0"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">General</h2><span class="ds-tag">.braid/repo.toml</span></div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Name</b><span class="b-faint">Also the clone path.</span></span><input data-slot="input" aria-label="Name" value="braid" style="width: 240px"></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Description</b></span><input data-slot="input" aria-label="Description" value="A small, self-hostable forge" style="width: 240px"></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Default branch</b><span class="b-faint">New pull requests target it.</span></span><button data-slot="select-trigger" style="width: 160px"><span data-slot="select-value">main</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Visibility</b></span><button data-slot="select-trigger" style="width: 160px"><span data-slot="select-value">Public</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Issue prefix</b><span class="b-faint">Changing it keeps old links working.</span></span><input data-slot="input" aria-label="Issue prefix" value="BRD" style="width: 80px; font-family: var(--b-mono)"></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Features</b><span class="b-faint">Turn off what this repository doesn't use.</span></span><div data-slot="toggle-group" role="group" aria-label="Features"><button data-slot="toggle" aria-pressed="true" data-pressed="">Issues</button><button data-slot="toggle" aria-pressed="true" data-pressed="">Sessions</button><button data-slot="toggle" aria-pressed="true" data-pressed="">Pipelines</button><button data-slot="toggle" aria-pressed="true" data-pressed="">Releases</button><button data-slot="toggle" aria-pressed="false">Wiki</button></div></div>
+</div></section>
+
+<section class="b-set-sec" id="pulls"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Pull requests</h2><span class="ds-tag">.braid/review.toml</span></div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Merge methods</b><span class="b-faint">What a merge may produce on the target branch.</span></span><div data-slot="toggle-group" role="group" aria-label="Merge methods"><button data-slot="toggle" aria-pressed="true" data-pressed="">Squash</button><button data-slot="toggle" aria-pressed="true" data-pressed="">Rebase</button><button data-slot="toggle" aria-pressed="false">Merge commit</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Required approvals</b></span><div class="b-row" style="gap: 4px"><button data-slot="button" data-size="sm" data-icon="" aria-label="Fewer">−</button><span class="b-mono" style="width: 24px; text-align: center">1</span><button data-slot="button" data-size="sm" data-icon="" aria-label="More">+</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Dismiss approvals on new commits</b><span class="b-faint">A rebase with no diff keeps them.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Dismiss approvals on new commits"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Require resolved threads</b></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Require resolved threads"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Code owners</b><span class="b-faint">Request review from owners in <code>.braid/owners</code>.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Code owners"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Delete branch after merge</b></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Delete branch after merge"><span data-slot="switch-thumb"></span></button></div>
+</div></section>
+
+<section class="b-set-sec" id="stacks"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Stacks</h2><span class="ds-tag">.braid/stacks.toml</span><p class="b-muted" style="padding-top: 6px">A stack is a chain of pull requests, each based on the one below. Braid tracks the chain, so no separate tool is needed.</p></div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Queue a stack as</b><span class="b-faint">One unit tests the top layer once and lands the layers in order; layer by layer queues each one alone.</span></span><div data-slot="segmented-control" role="radiogroup" aria-label="Queue a stack as"><button data-slot="segmented-control-item" role="radio" aria-checked="true" data-checked="">One unit</button><button data-slot="segmented-control-item" role="radio" aria-checked="false">Layer by layer</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">If a layer fails in the queue</b><span class="b-faint">Layers below a failure can still land.</span></span><div data-slot="segmented-control" role="radiogroup" aria-label="If a layer fails"><button data-slot="segmented-control-item" role="radio" aria-checked="true" data-checked="">Bisect by layer</button><button data-slot="segmented-control-item" role="radio" aria-checked="false">Eject the stack</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Restack automatically</b><span class="b-faint">When a parent merges or is amended, rebase what sits on it.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Restack automatically"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Restack conflicts go to</b><span class="b-faint">Braid never resolves code on its own.</span></span><div data-slot="segmented-control" role="radiogroup" aria-label="Restack conflicts go to"><button data-slot="segmented-control-item" role="radio" aria-checked="true" data-checked="">Author</button><button data-slot="segmented-control-item" role="radio" aria-checked="false">Agent who wrote it</button><button data-slot="segmented-control-item" role="radio" aria-checked="false">Both</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Review diff</b><span class="b-faint">What the Files tab compares a layer with.</span></span><div data-slot="segmented-control" role="radiogroup" aria-label="Review diff"><button data-slot="segmented-control-item" role="radio" aria-checked="true" data-checked="">Parent layer</button><button data-slot="segmented-control-item" role="radio" aria-checked="false">Base branch</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Keep approvals on restack</b><span class="b-faint">Only when the restack changes no lines in the layer.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Keep approvals on restack"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Deepest stack</b></span><div class="b-row" style="gap: 4px"><button data-slot="button" data-size="sm" data-icon="" aria-label="Fewer">−</button><span class="b-mono" style="width: 24px; text-align: center">8</span><button data-slot="button" data-size="sm" data-icon="" aria-label="More">+</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Agents may open stacks</b><span class="b-faint">A session can split its work into layers instead of one large pull request.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Agents may open stacks"><span data-slot="switch-thumb"></span></button></div>
+</div></section>
+<section class="b-set-sec" id="queue"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Merge queue</h2><span class="ds-tag">.braid/queue.toml</span><p class="b-muted" style="padding-top: 6px">Changes reach protected branches through the queue, which tests them against what main will be, not what it was.</p></div>
+<div class="b-stack" style="gap: 16px">
+<div class="b-card"><div class="b-set-row"><span><b style="font-weight: 500">Use the merge queue</b><span class="b-faint">For <code>main</code> and <code>release/*</code>.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Use the merge queue"><span data-slot="switch-thumb"></span></button></div></div>
+<span class="b-eyebrow">Shape</span>
+<div data-slot="radio-group" role="radiogroup" aria-label="Queue shape" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px">
+<sc-for list="{{presets}}" as="p" hint-placeholder-count="4"><button type="button" role="radio" aria-checked="{{p.checked}}" onClick="{{p.pick}}" class="b-card" style="text-align: left; padding: 12px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; color: var(--b-text); font: inherit; border-color: {{p.border}}; background: {{p.bg}}"><b style="font-weight: 500">{{p.name}}</b><span class="b-muted" style="font-size: 12px">{{p.desc}}</span><span class="acc" style="font-size: 12px">{{p.mark}}</span></button></sc-for>
+</div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Changes per test run</b><span class="b-faint">More per run is faster when failures are rare. One bad change holds up its batch.</span></span><div class="b-row" style="gap: 4px"><button data-slot="button" data-size="sm" data-icon="" aria-label="Fewer per run" onClick="{{decB}}">−</button><span class="b-mono" style="width: 28px; text-align: center">{{batch}}</span><button data-slot="button" data-size="sm" data-icon="" aria-label="More per run" onClick="{{incB}}">+</button></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Speculation depth</b><span class="b-faint">How many runs start in parallel, betting the ones ahead pass.</span></span><div class="b-row" style="gap: 4px"><button data-slot="button" data-size="sm" data-icon="" aria-label="Less speculation" onClick="{{decD}}">−</button><span class="b-mono" style="width: 28px; text-align: center">{{depth}}</span><button data-slot="button" data-size="sm" data-icon="" aria-label="More speculation" onClick="{{incD}}">+</button></div></div>
+<div class="b-stack" style="gap: 6px; padding: 12px 14px; border-top: 1px solid var(--b-line); background: var(--b-bg)">
+<span class="b-muted">{{summary}}</span>
+<sc-for list="{{runs}}" as="r" hint-placeholder-count="1"><div class="b-row" style="margin-left: {{r.indent}}; border: 1px solid var(--b-line); border-radius: 6px; padding: 6px 10px; background: var(--b-panel)"><span class="b-mono" style="font-size: 12px">{{r.label}}</span><span class="b-spacer b-faint" style="font-size: 12px">{{r.note}}</span></div></sc-for>
+</div>
+</div>
+<span class="b-eyebrow">Grouping</span>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Batch together</b><span class="b-faint">Which queued changes may share a run.</span></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">Disjoint files only</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Stacks enter as a unit</b><span class="b-faint">A stacked pull request queues with its parents, in order.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Stacks enter as a unit"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-set-row" style="align-items: flex-start"><span><b style="font-weight: 500">Lanes</b><span class="b-faint">Paths that queue separately, so unrelated changes never wait on each other. First match wins.</span></span><div class="b-stack" style="gap: 6px; width: 280px"><div class="b-row b-card" style="padding: 6px 10px; background: var(--b-bg)"><span class="b-mono" style="font-size: 12px">docs/**</span><span class="b-spacer b-faint" style="font-size: 12px">Merge, then verify</span></div><div class="b-row b-card" style="padding: 6px 10px; background: var(--b-bg)"><span class="b-mono" style="font-size: 12px">web/**</span><span class="b-spacer b-faint" style="font-size: 12px">Serial</span></div><div class="b-row b-card" style="padding: 6px 10px; background: var(--b-bg)"><span class="b-faint" style="font-size: 12px">Everything else</span><span class="b-spacer b-faint" style="font-size: 12px">Shape above</span></div><button data-slot="button" data-size="sm" data-variant="ghost" style="align-self: flex-start"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg> Add lane</button></div></div>
+</div>
+<span class="b-eyebrow">Checks</span>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Before queueing</b><span class="b-faint">Cheap checks a change must pass to get in.</span></span><div data-slot="token-input" style="width: 280px"><span data-slot="token-input-token" class="b-mono">build</span><span data-slot="token-input-token" class="b-mono">lint</span><span data-slot="token-input-token" class="b-mono">unit</span><input data-slot="token-input-editor" aria-label="Add check"></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Only in the queue</b><span class="b-faint">Expensive checks run once per test run, not per push.</span></span><div data-slot="token-input" style="width: 280px"><span data-slot="token-input-token" class="b-mono">integration</span><span data-slot="token-input-token" class="b-mono">e2e-queue</span><input data-slot="token-input-editor" aria-label="Add check"></div></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Retry a failed check once</b><span class="b-faint">Before treating the run as failed.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Retry a failed check once"><span data-slot="switch-thumb"></span></button></div>
+</div>
+<span class="b-eyebrow">When things go wrong</span>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">On a failed run</b></span><button data-slot="select-trigger" style="width: 200px"><span data-slot="select-value">Bisect the batch</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">After ejecting a change</b><span class="b-faint">The author is always told in their inbox.</span></span><button data-slot="select-trigger" style="width: 200px"><span data-slot="select-value">Start a session to fix it</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Give up after</b><span class="b-faint">Time one change may spend in the queue.</span></span><button data-slot="select-trigger" style="width: 200px"><span data-slot="select-value">1 hour</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+</div>
+<span class="b-eyebrow">Order and timing</span>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Who can jump the queue</b><span class="b-faint">Everything behind a jump is retested.</span></span><button data-slot="select-trigger" style="width: 200px"><span data-slot="select-value">Maintainers</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Freeze windows</b><span class="b-faint">Keeps testing but holds merges until the window ends.</span></span><button data-slot="button" data-size="sm"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg> Add window</button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Dry run</b><span class="b-faint">Test and report as usual, but never merge. For trying a new shape.</span></span><button data-slot="switch" role="switch" aria-checked="false" aria-label="Dry run"><span data-slot="switch-thumb"></span></button></div>
+</div>
+</div></section>
+
+<section class="b-set-sec" id="branches"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Branches</h2><span class="ds-tag">.braid/branches.toml</span></div>
+<div class="b-stack" style="gap: 12px"><div class="b-card" style="overflow-x: auto">
+<div class="b-set-row b-faint" style="min-height: 36px; font-size: 12px"><span style="width: 120px">Pattern</span><span style="width: 150px">Who can push</span><span style="width: 120px">Merges through</span><span style="width: 80px">Force push</span></div>
+<div class="b-set-row"><span class="b-mono" style="width: 120px; font-size: 12px">main</span><span style="width: 150px">Nobody</span><span style="width: 120px">Merge queue</span><span style="width: 80px" class="b-faint">Blocked</span></div>
+<div class="b-set-row"><span class="b-mono" style="width: 120px; font-size: 12px">release/*</span><span style="width: 150px">Maintainers</span><span style="width: 120px">Merge queue</span><span style="width: 80px" class="b-faint">Blocked</span></div>
+<div class="b-set-row"><span class="b-mono" style="width: 120px; font-size: 12px">{user}/*</span><span style="width: 150px">That user and their sessions</span><span style="width: 120px">Anything</span><span style="width: 80px">Allowed</span></div>
+</div>
+<div class="b-card"><div class="b-set-row"><span><b style="font-weight: 500">Require signed commits</b><span class="b-faint">On protected branches. Agent commits are signed by Braid.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Require signed commits"><span data-slot="switch-thumb"></span></button></div></div></div></section>
+
+<section class="b-set-sec" id="agents"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Agents and sessions</h2><span class="ds-tag">.braid/agents.toml</span><p class="b-muted" style="padding-top: 6px">Hosted agents run in Braid's sandbox, so every rule here is enforced. Attached agents are held to push and branch rules only.</p></div>
+<div class="b-stack" style="gap: 12px">
+<div class="b-card">
+<div class="b-set-row"><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-grow"><b style="font-weight: 500">Claude Code</b> <span class="b-badge">Default</span><span class="b-faint">Hosted · replies, interrupt, resume</span></span><span class="b-badge" data-tone="success">Ready</span><button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="Claude Code options"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg></button></div>
+<div class="b-set-row"><span data-slot="avatar" data-agent="" title="codex"><span data-slot="avatar-fallback">CX</span></span><span class="b-grow"><b style="font-weight: 500">Codex</b><span class="b-faint">Hosted · replies, interrupt</span></span><span class="b-badge" data-tone="success">Ready</span><button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="Codex options"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg></button></div>
+<div class="b-set-row"><span data-slot="avatar" data-agent="" title="tandem"><span data-slot="avatar-fallback">T</span></span><span class="b-grow"><b style="font-weight: 500">Tandem</b><span class="b-faint">Attached · publishes its work log</span></span><span class="b-badge" data-tone="success">Online</span><button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="Tandem options"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg></button></div>
+</div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Who can start sessions</b></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">Members</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Branch scope</b><span class="b-faint"><code>{user}</code> is whoever started it.</span></span><input data-slot="input" aria-label="Branch scope" value="{user}/*" style="width: 180px; font-family: var(--b-mono)"></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Push</b></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">Ask every time</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Network</b><span class="b-faint">Hosted agents only.</span></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">Off</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Sessions at once</b></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">3</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Stop a session after</b></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">2 hours</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Allow attached agents</b><span class="b-faint">They choose what they publish.</span></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Allow attached agents"><span data-slot="switch-thumb"></span></button></div>
+</div></div></section>
+
+<section class="b-set-sec" id="pipelines"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Pipelines</h2><span class="ds-tag">.braid/pipeline.toml</span></div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Runners</b><span class="b-faint">Shared by pipelines, the queue and hosted sessions.</span></span><button data-slot="button" data-size="sm">Manage runners</button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Cancel superseded runs</b></span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Cancel superseded runs"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Pull requests from forks</b></span><button data-slot="select-trigger" style="width: 220px"><span data-slot="select-value">After a maintainer approves</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Secrets</b><span class="b-faint">Never shown again after saving. Not stored in the repository.</span></span><button data-slot="button" data-size="sm">Manage secrets</button></div>
+</div></section>
+
+<section class="b-set-sec" id="access"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Access</h2><span class="ds-tag">not stored in the repository</span></div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Everyone signed in</b></span><button data-slot="select-trigger" style="width: 160px"><span data-slot="select-value">Can read</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span class="b-row" style="flex-direction: row"><span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span> mira</span><button data-slot="select-trigger" style="width: 160px"><span data-slot="select-value">Maintainer</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span class="b-row" style="flex-direction: row"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span> jonas</span><button data-slot="select-trigger" style="width: 160px"><span data-slot="select-value">Maintainer</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span class="b-row" style="flex-direction: row"><span data-slot="avatar" style="background: var(--b-p3)" title="aiko"><span data-slot="avatar-fallback">A</span></span> aiko</span><button data-slot="select-trigger" style="width: 160px"><span data-slot="select-value">Member</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Deploy keys and tokens</b></span><button data-slot="button" data-size="sm">Manage</button></div>
+</div></section>
+
+<section class="b-set-sec" id="notify"><div class="b-stack" style="gap: 4px"><h2 class="b-h2">Notifications</h2><span class="ds-tag">.braid/notify.toml</span></div>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Ejected from the queue</b></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">Author</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">main is failing</b></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">Maintainers</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">A session is waiting</b></span><button data-slot="select-trigger" style="width: 180px"><span data-slot="select-value">Whoever started it</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Webhooks</b></span><button data-slot="button" data-size="sm"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg> Add webhook</button></div>
+</div></section>
+
+<section class="b-set-sec" id="danger"><div class="b-stack" style="gap: 4px"><h2 class="b-h2" style="color: var(--b-danger)">Danger zone</h2></div>
+<div class="b-card" style="border-color: color-mix(in srgb, var(--b-danger) 40%, transparent)">
+<div class="b-set-row"><span><b style="font-weight: 500">Transfer</b><span class="b-faint">Move to another owner. Links redirect.</span></span><button data-slot="button" data-size="sm">Transfer</button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Archive</b><span class="b-faint">Read-only. Can be undone.</span></span><button data-slot="button" data-size="sm">Archive</button></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Delete this repository</b><span class="b-faint">Code, issues, pull requests, sessions and their logs.</span></span><a data-slot="button" data-size="sm" data-variant="outline-destructive" href="DeleteRepo.dc.html">Delete</a></div>
+</div></section>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 4720}}'>
+class Component extends DCLogic {
+renderVals() {
+const s = this.state || {};
+const batch = s.batch ?? 8;
+const depth = s.depth ?? 0;
+const key = batch === 1 && depth === 0 ? 'serial' : batch === 8 && depth === 0 ? 'batch' : batch === 1 && depth === 3 ? 'train' : 'custom';
+const defs = [
+{ id: 'serial', name: 'Serial', desc: 'One change at a time on the real tip. Simple and slow.', b: 1, d: 0 },
+{ id: 'batch', name: 'Batch and bisect', desc: 'Group changes into one run. Split the group when it fails.', b: 8, d: 0 },
+{ id: 'train', name: 'Train', desc: 'Each change tested on top of the ones ahead, in parallel.', b: 1, d: 3 },
+{ id: 'custom', name: 'Custom', desc: 'Set the two dials below yourself.', b: 4, d: 1 }
+];
+const set = (b, d) => () => this.setState({ batch: b, depth: d });
+const presets = defs.map((p) => ({ name: p.name, desc: p.desc, pick: set(p.b, p.d), checked: p.id === key ? 'true' : 'false', border: p.id === key ? 'var(--b-accent)' : 'var(--b-line)', bg: p.id === key ? 'var(--b-accent-soft)' : 'var(--b-panel)', mark: p.id === key ? 'In use' : '' }));
+const runs = [];
+for (let i = 0; i <= depth; i++) {
+const n = batch * (i + 1);
+runs.push({ label: 'main + ' + n + (n === 1 ? ' change' : ' changes'), note: i === 0 ? 'Tested now' : 'Started in parallel, betting the run above passes', indent: (i * 20) + 'px' });
+}
+const per = batch === 1 ? 'one change' : 'up to ' + batch + ' changes';
+const summary = depth === 0 ? 'Each run tests ' + per + ' on top of main. The next run waits for it.' : 'Each run tests ' + per + '. ' + (depth + 1) + ' runs go at once, so a failure in front restarts the ones behind it.';
+return {
+theme: this.props.theme ?? 'dark',
+batch: batch, depth: depth, presets: presets, runs: runs, summary: summary,
+incB: set(Math.min(16, batch + 1), depth), decB: set(Math.max(1, batch - 1), depth),
+incD: set(batch, Math.min(5, depth + 1)), decD: set(batch, Math.max(0, depth - 1))
+};
+}
+}
+</script>
+</body>
+</html>

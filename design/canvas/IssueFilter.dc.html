@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Filter and display</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="b-stage" style="min-height: 760px">
+<div class="b-ghost" aria-hidden="true" style="opacity: .45"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div></div></div>
+<div style="position: absolute; left: 260px; right: 24px; top: 24px; display: flex; gap: 8px; align-items: center"><span class="b-faint">Active issues</span><span class="b-pill"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 0 1 0 7z" fill="var(--b-warning)"/></svg> Status is In progress, In review <button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="Remove filter" style="width: 18px; min-height: 18px"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><span class="b-pill"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 14c.5-3 2.5-4.5 5-4.5s4.5 1.5 5 4.5"/></svg> Assignee is an agent <button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="Remove filter" style="width: 18px; min-height: 18px"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><button data-slot="button" data-size="sm" style="margin-left: auto; border-color: var(--b-accent)"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg> Filter</button><button data-slot="button" data-size="sm"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M6 6.5V13"/></svg> Display</button></div>
+<div data-slot="menu-content" role="menu" style="position: absolute; right: 100px; top: 60px; width: 260px">
+<div data-slot="combobox-input" style="display: flex; align-items: center; height: 34px; color: var(--b-text-3)">Filter…</div>
+<div data-slot="menu-item" role="menuitem" data-highlighted=""><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-2)" stroke-width="1.5"/></svg>Status<span data-slot="menu-item-indicator" style="color: var(--b-text-3)"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span></div>
+<div data-slot="menu-item" role="menuitem"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 14c.5-3 2.5-4.5 5-4.5s4.5 1.5 5 4.5"/></svg>Assignee<span data-slot="menu-item-indicator" style="color: var(--b-text-3)"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span></div>
+<div data-slot="menu-item" role="menuitem"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="var(--b-text-2)"><rect x="1.5" y="8" width="2.6" height="4.5" rx=".6"/><rect x="5.7" y="5" width="2.6" height="7.5" rx=".6"/><rect x="9.9" y="2" width="2.6" height="10.5" rx=".6"/></g></svg>Priority<span data-slot="menu-item-indicator" style="color: var(--b-text-3)"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span></div>
+<div data-slot="menu-item" role="menuitem"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r=".8" fill="currentColor"/></svg>Labels<span data-slot="menu-item-indicator" style="color: var(--b-text-3)"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span></div>
+<div data-slot="menu-item" role="menuitem"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg>Has a live session</div>
+<div data-slot="menu-item" role="menuitem"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-success)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M10.5 9V6a1.8 1.8 0 0 0-1.8-1.8H7"/></g></svg>Has a pull request</div>
+<div data-slot="menu-separator" role="separator"></div>
+<div data-slot="menu-item" role="menuitem"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v5"/></svg>Save as view…</div>
+</div>
+<div data-slot="menu-content" role="menu" style="position: absolute; right: 368px; top: 92px; width: 220px">
+<div data-slot="menu-checkbox-item" role="menuitemcheckbox" aria-checked="false"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-3)" stroke-width="1.5" stroke-dasharray="2.2 2"/></svg>Backlog</div>
+<div data-slot="menu-checkbox-item" role="menuitemcheckbox" aria-checked="false"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-2)" stroke-width="1.5"/></svg>Todo</div>
+<div data-slot="menu-checkbox-item" role="menuitemcheckbox" aria-checked="true" data-checked="" data-highlighted=""><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 0 1 0 7z" fill="var(--b-warning)"/></svg>In progress<span data-slot="menu-item-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span></div>
+<div data-slot="menu-checkbox-item" role="menuitemcheckbox" aria-checked="true" data-checked=""><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-info)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5H7z" fill="var(--b-info)"/></svg>In review<span data-slot="menu-item-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span></div>
+<div data-slot="menu-checkbox-item" role="menuitemcheckbox" aria-checked="false"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-accent)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5A3.5 3.5 0 0 1 7 3.5z" fill="var(--b-accent)" opacity=".55"/></svg>Queued</div>
+<div data-slot="menu-checkbox-item" role="menuitemcheckbox" aria-checked="false"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-accent)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="var(--b-accent-fg)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Done</div>
+</div>
+<div data-slot="popover-content" role="dialog" aria-label="Display options" style="position: absolute; right: 24px; top: 420px; width: 320px; display: flex; flex-direction: column; gap: 10px">
+<div data-slot="segmented-control" role="radiogroup" aria-label="Layout" style="width: 100%"><button data-slot="segmented-control-item" role="radio" aria-checked="true" data-checked="" style="flex: 1; justify-content: center">List</button><button data-slot="segmented-control-item" role="radio" aria-checked="false" style="flex: 1; justify-content: center">Board</button></div>
+<div class="b-prop"><span>Grouping</span><button data-slot="select-trigger" style="width: 140px; min-height: 26px"><span data-slot="select-value">Status</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-prop"><span>Ordering</span><button data-slot="select-trigger" style="width: 140px; min-height: 26px"><span data-slot="select-value">Priority</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-prop"><span>Show empty groups</span><button data-slot="switch" role="switch" aria-checked="false" aria-label="Show empty groups"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-row b-wrap" style="gap: 4px"><span class="b-faint" style="width: 100%; font-size: 12px; padding-bottom: 2px">Properties</span><button data-slot="toggle" aria-pressed="true" data-pressed="" style="min-height: 22px; font-size: 12px">ID</button><button data-slot="toggle" aria-pressed="true" data-pressed="" style="min-height: 22px; font-size: 12px">Priority</button><button data-slot="toggle" aria-pressed="true" data-pressed="" style="min-height: 22px; font-size: 12px">Labels</button><button data-slot="toggle" aria-pressed="false" style="min-height: 22px; font-size: 12px">Cycle</button><button data-slot="toggle" aria-pressed="true" data-pressed="" style="min-height: 22px; font-size: 12px">Session</button></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

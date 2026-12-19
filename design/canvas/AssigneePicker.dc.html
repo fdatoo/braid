@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Assign</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="b-stage" style="min-height: 760px">
+<div class="b-ghost" aria-hidden="true" style="opacity: .45"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div></div></div>
+<div class="b-row" style="position: absolute; left: 260px; top: 110px; right: 24px; min-height: 40px; padding: 0 20px; background: var(--b-accent-soft); border-radius: 6px"><span class="b-mono b-faint" style="font-size: 12px; width: 64px">BRD-425</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-2)" stroke-width="1.5"/></svg><span>Shortcut to jump between open review threads</span><span class="b-spacer b-faint">Unassigned</span></div>
+<div data-slot="combobox-content" role="dialog" aria-label="Assign" style="position: absolute; right: 40px; top: 156px; width: 320px; padding: 0 4px 4px">
+<input data-slot="combobox-input" aria-label="Assign to" placeholder="Assign to person or agent…">
+<div data-slot="combobox-item" role="option"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg><span class="b-muted">No assignee</span><span data-slot="menu-shortcut" style="margin-left: auto; font: 11px var(--b-mono); color: var(--b-text-3)">0</span></div>
+<div data-slot="combobox-item" role="option" data-highlighted=""><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span>jonas <span class="b-faint">you</span><span style="margin-left: auto; font: 11px var(--b-mono); color: var(--b-text-3)">1</span></div>
+<div data-slot="combobox-group-label">People</div>
+<div data-slot="combobox-item" role="option"><span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span>mira</div>
+<div data-slot="combobox-item" role="option"><span data-slot="avatar" style="background: var(--b-p3)" title="aiko"><span data-slot="avatar-fallback">A</span></span>aiko</div>
+<div data-slot="combobox-item" role="option"><span data-slot="avatar" style="background: var(--b-p5)" title="lea"><span data-slot="avatar-fallback">L</span></span>lea <span class="b-faint" style="margin-left: auto; font-size: 12px">away until Jan 6</span></div>
+<div data-slot="combobox-group-label">Agents · assigning starts a session</div>
+<div data-slot="combobox-item" role="option"><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span>Claude Code<span class="b-faint" style="margin-left: auto; font-size: 12px">hosted · default</span></div>
+<div data-slot="combobox-item" role="option"><span data-slot="avatar" data-agent="" title="codex"><span data-slot="avatar-fallback">CX</span></span>Codex<span class="b-faint" style="margin-left: auto; font-size: 12px">hosted</span></div>
+<div data-slot="combobox-item" role="option"><span data-slot="avatar" data-agent="" title="tandem"><span data-slot="avatar-fallback">T</span></span>Tandem<span class="b-faint" style="margin-left: auto; font-size: 12px">attached</span></div>
+<div class="b-row b-faint" style="padding: 8px 8px 4px; border-top: 1px solid var(--b-line); margin-top: 4px; font-size: 12px">Runs as you, on <span class="b-mono">jonas/*</span>, push asks</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

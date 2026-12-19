@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>No runner available</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center">
+<div data-slot="command" role="dialog" aria-label="Start a session">
+<div class="b-row" style="border-bottom: 1px solid var(--b-line); padding-left: 14px"><span class="b-badge b-mono">BRD-425</span><input data-slot="command-input" aria-label="Agent" placeholder="Start a session with…" style="border: 0"><kbd style="margin-right: 14px">Esc</kbd></div>
+<div class="b-banner flat" data-tone="warning"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg><span><b style="font-weight: 500">All 3 session slots are in use.</b> <span class="b-muted">A new session waits for one to finish, or stop one.</span></span><a data-slot="button" data-size="sm" href="Sessions.dc.html" class="b-spacer">See sessions</a></div>
+<div data-slot="command-list" role="listbox">
+<div data-slot="command-group-label">Hosted on a Braid runner</div>
+<div data-slot="command-item" role="option" data-highlighted="" style="min-height: 52px"><span data-slot="avatar" data-agent="" data-size="lg" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-stack" style="gap: 0"><span>Claude Code</span><span class="b-faint" style="font-size: 12px">Queues · starts in about 9 minutes</span></span><span data-slot="command-shortcut" style="font-family: var(--b-font)">Queue it</span></div>
+<div data-slot="command-item" role="option" aria-disabled="true" style="min-height: 52px"><span data-slot="avatar" data-agent="" data-size="lg" title="codex"><span data-slot="avatar-fallback">CX</span></span><span class="b-stack" style="gap: 0"><span class="b-muted">Codex</span><span class="bad" style="font-size: 12px">API key expired · an admin needs to update it</span></span><span data-slot="command-shortcut" style="font-family: var(--b-font)">Unavailable</span></div>
+<div data-slot="command-group-label">Attached from elsewhere</div>
+<div data-slot="command-item" role="option" aria-disabled="true" style="min-height: 52px"><span data-slot="avatar" data-agent="" data-size="lg" title="tandem"><span data-slot="avatar-fallback">T</span></span><span class="b-stack" style="gap: 0"><span class="b-muted">Tandem</span><span class="b-faint" style="font-size: 12px">Last seen 3h ago</span></span><span data-slot="command-shortcut" style="font-family: var(--b-font)">Offline</span></div>
+</div>
+<div data-slot="command-status"><span><kbd>⏎</kbd> queue session</span><span class="b-spacer">Runners: 3 online · 3 busy</span></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Controls</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="ds">
+<header class="b-stack" style="gap: 8px">
+<span class="b-eyebrow">Design system · @ui-sdk/solid primitives</span>
+<h1 class="b-h1" style="font-size: 28px">Controls</h1>
+<p class="b-muted" style="max-width: 760px">Each cell names the ui-sdk entry and parts it is built from. Wrappers live in <code>src/components/ui/</code> and only add classes and defaults; behaviour, focus and ARIA come from ui-sdk.</p>
+</header>
+
+<section class="ds-sec">
+<h2>Button <small>@ui-sdk/solid/button · Button · ui/button.tsx</small></h2>
+<div class="ds-cell" style="gap: 16px">
+<div class="b-row b-wrap" style="gap: 10px">
+<span class="b-faint" style="width: 96px">Variant</span>
+<button data-slot="button" data-variant="solid">Merge when ready</button>
+<button data-slot="button">Request changes</button>
+<button data-slot="button" data-variant="ghost">Cancel</button>
+<button data-slot="button" data-variant="destructive">Delete repository</button>
+<button data-slot="button" data-variant="outline-destructive">Close pull request</button>
+<button data-slot="button" data-icon="" aria-label="More"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg></button>
+</div>
+<div class="b-row b-wrap" style="gap: 10px">
+<span class="b-faint" style="width: 96px">Size</span>
+<button data-slot="button" data-size="sm">Small 24</button>
+<button data-slot="button">Medium 28</button>
+<button data-slot="button" data-size="lg" data-variant="solid">Large 36</button>
+<button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="Copy"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1 1 0 0 0 10 2.5H3.5a1 1 0 0 0-1 1V10a1 1 0 0 0 1 1H5"/></svg></button>
+</div>
+<div class="b-row b-wrap" style="gap: 10px">
+<span class="b-faint" style="width: 96px">State</span>
+<button data-slot="button" data-variant="solid">Default</button>
+<button data-slot="button" data-variant="solid" style="filter: brightness(1.08)">Hover</button>
+<button data-slot="button" data-variant="solid" style="outline: 2px solid var(--b-accent); outline-offset: 2px">Focus visible</button>
+<button data-slot="button" data-variant="solid" data-pending="" aria-busy="true"><span data-slot="spinner"></span>Merging</button>
+<button data-slot="button" data-variant="solid" data-disabled="" disabled>Disabled</button>
+<button data-slot="button">With shortcut <kbd>⌘⏎</kbd></button>
+<button data-slot="button"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5"/></svg> With icon</button>
+</div>
+<span class="ds-tag">data-variant: default | solid | ghost | destructive | outline-destructive · data-size: sm | md | lg · data-pending shows the spinner and keeps width</span>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Field, Input, Textarea <small>@ui-sdk/solid/field · /input · /textarea · ui/field.tsx</small></h2>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px">
+<div class="ds-cell"><div data-slot="field"><label data-slot="field-label" for="f1">Repository name</label><input data-slot="input" id="f1" placeholder="my-project"><span data-slot="field-description">Also the clone path.</span></div><span class="ds-tag">default</span></div>
+<div class="ds-cell"><div data-slot="field" data-focused=""><label data-slot="field-label" for="f2">Repository name</label><input data-slot="input" id="f2" value="braid-cli"><span data-slot="field-description">Also the clone path.</span></div><span class="ds-tag">data-focused</span></div>
+<div class="ds-cell"><div data-slot="field" data-invalid=""><label data-slot="field-label" for="f3">Repository name</label><input data-slot="input" id="f3" value="braid" aria-invalid="true"><span data-slot="field-error"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg> braid already exists in jonas.</span></div><span class="ds-tag">data-invalid · FieldError</span></div>
+<div class="ds-cell"><div data-slot="field" data-disabled=""><label data-slot="field-label" for="f4">Clone URL</label><input data-slot="input" id="f4" data-readonly="" readonly value="ssh://git@braid.local/jonas/braid"><span data-slot="field-description">Read-only.</span></div><span class="ds-tag">data-readonly</span></div>
+<div class="ds-cell"><div data-slot="field"><label data-slot="field-label" for="f5">Search</label><div data-slot="input-group"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input data-slot="input" id="f5" placeholder="Filter by title, id or label"><kbd>/</kbd></div></div><span class="ds-tag">InputGroup</span></div>
+<div class="ds-cell" style="grid-column: span 2"><div data-slot="field"><label data-slot="field-label" for="f6">Description</label><textarea data-slot="textarea" id="f6" placeholder="What changes, and why. Markdown works."></textarea></div><span class="ds-tag">Textarea · grows with content</span></div>
+<div class="ds-cell"><div data-slot="field"><span data-slot="field-label">Default branch</span><button data-slot="select-trigger" aria-haspopup="listbox"><span data-slot="select-value">main</span><span data-slot="select-arrow"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></span></button></div><div data-slot="field"><span data-slot="field-label">Visibility</span><button data-slot="select-trigger" aria-haspopup="listbox"><span data-slot="select-value" data-placeholder="">Choose…</span><span data-slot="select-arrow"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></span></button></div><span class="ds-tag">SelectTrigger · SelectValue</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Token input <small>@ui-sdk/solid/token-input · labels, reviewers, branch patterns</small></h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
+<div class="ds-cell"><div data-slot="field"><span data-slot="field-label">Labels</span><div data-slot="token-input"><span data-slot="token-input-token"><span class="b-dot" style="background: var(--b-accent)"></span>merge-queue<button data-slot="token-input-token-remove" aria-label="Remove merge-queue"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><span data-slot="token-input-token" data-selected=""><span class="b-dot" style="background: var(--b-info)"></span>perf<button data-slot="token-input-token-remove" aria-label="Remove perf"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><span data-slot="token-input-token" data-unresolved="">bisekt<button data-slot="token-input-token-remove" aria-label="Remove bisekt"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><input data-slot="token-input-editor" aria-label="Add label" placeholder="Add label"></div><span data-slot="field-description">Dashed: no label by that name yet. Enter creates it.</span></div><span class="ds-tag">TokenInput · TokenInputToken[data-selected | data-unresolved]</span></div>
+<div class="ds-cell"><div data-slot="field"><span data-slot="field-label">Required checks before queueing</span><div data-slot="token-input"><span data-slot="token-input-token" class="b-mono">build<button data-slot="token-input-token-remove" aria-label="Remove build"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><span data-slot="token-input-token" class="b-mono">lint<button data-slot="token-input-token-remove" aria-label="Remove lint"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><span data-slot="token-input-token" class="b-mono">unit<button data-slot="token-input-token-remove" aria-label="Remove unit"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span><input data-slot="token-input-editor" aria-label="Add check"></div></div><span class="ds-tag">TokenInput with a mono codec</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Choices <small>@ui-sdk/solid/checkbox · /radio · /switch · /segmented-control · /toggle</small></h2>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px">
+<div class="ds-cell">
+<label class="b-choice"><button data-slot="checkbox" role="checkbox" aria-checked="true" data-checked=""><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></button><span>Viewed<span class="b-faint">data-checked</span></span></label>
+<label class="b-choice"><button data-slot="checkbox" role="checkbox" aria-checked="false"></button><span>Viewed<span class="b-faint">unchecked</span></span></label>
+<label class="b-choice"><button data-slot="checkbox" role="checkbox" aria-checked="mixed" data-indeterminate=""><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button><span>Select all<span class="b-faint">data-indeterminate</span></span></label>
+<span class="ds-tag">Checkbox · CheckboxIndicator</span></div>
+<div class="ds-cell" role="radiogroup" aria-label="Merge method">
+<label class="b-choice"><button data-slot="radio" role="radio" aria-checked="true" data-checked=""></button><span>Squash<span class="b-faint">One commit on main</span></span></label>
+<label class="b-choice"><button data-slot="radio" role="radio" aria-checked="false"></button><span>Rebase<span class="b-faint">Keep each commit</span></span></label>
+<label class="b-choice"><button data-slot="radio" role="radio" aria-checked="false"></button><span>Merge commit</span></label>
+<span class="ds-tag">RadioGroup · Radio</span></div>
+<div class="ds-cell">
+<div class="b-row" style="justify-content: space-between"><span>Retry a failed check once</span><button data-slot="switch" role="switch" aria-checked="true" data-checked="" aria-label="Retry a failed check once"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-row" style="justify-content: space-between"><span>Dry run</span><button data-slot="switch" role="switch" aria-checked="false" aria-label="Dry run"><span data-slot="switch-thumb"></span></button></div>
+<div class="b-row" style="justify-content: space-between; opacity: .45"><span>Wiki</span><button data-slot="switch" role="switch" aria-checked="false" data-disabled="" aria-label="Wiki"><span data-slot="switch-thumb"></span></button></div>
+<span class="ds-tag">Switch · SwitchThumb</span></div>
+<div class="ds-cell">
+<div data-slot="segmented-control" role="radiogroup" aria-label="Diff view"><button data-slot="segmented-control-item" role="radio" aria-checked="true" data-checked="">Unified</button><button data-slot="segmented-control-item" role="radio" aria-checked="false">Split</button></div>
+<div data-slot="toggle-group" role="group" aria-label="Show"><button data-slot="toggle" aria-pressed="true" data-pressed=""><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/></svg> Whitespace</button><button data-slot="toggle" aria-pressed="false"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.5M2.5 2.5v3h3M8 5v3l2 1.5"/></svg> Blame</button></div>
+<span class="ds-tag">SegmentedControl · ToggleGroup · Toggle[data-pressed]</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Navigation <small>@ui-sdk/solid/tabs · /toolbar · /pagination · /collapsible · /tree</small></h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
+<div class="ds-cell">
+<div data-slot="tabs-list" role="tablist"><button data-slot="tabs-tab" role="tab" aria-selected="false">Conversation <span class="b-count">6</span></button><button data-slot="tabs-tab" role="tab" aria-selected="true" data-selected="">Files <span class="b-count">4</span></button><button data-slot="tabs-tab" role="tab" aria-selected="false">Commits <span class="b-count">4</span></button><button data-slot="tabs-tab" role="tab" aria-selected="false">Checks <span class="b-count">5/6</span></button></div>
+<span class="ds-tag">Tabs · TabsList · TabsTab[data-selected] · TabsIndicator (the 2px bar)</span></div>
+<div class="ds-cell">
+<div data-slot="toolbar" role="toolbar" aria-label="Formatting"><button data-slot="toolbar-button" aria-label="Bold"><b>B</b></button><button data-slot="toolbar-button" aria-label="Italic"><i>I</i></button><button data-slot="toolbar-button" aria-label="Code"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg></button><span data-slot="toolbar-separator"></span><button data-slot="toolbar-button" aria-label="Link"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5l3-3M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"/></svg></button><button data-slot="toolbar-button" data-pressed="" aria-label="Suggest change"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg> Suggest</button></div>
+<span class="ds-tag">Toolbar · ToolbarButton · ToolbarSeparator (the comment composer)</span></div>
+<div class="ds-cell">
+<nav data-slot="pagination" aria-label="Commits pages" class="b-row" style="gap: 4px"><a data-slot="pagination-previous" href="#"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg> Newer</a><a data-slot="pagination-link" href="#">1</a><a data-slot="pagination-link" data-current="" aria-current="page" href="#">2</a><a data-slot="pagination-link" href="#">3</a><span class="b-faint">…</span><a data-slot="pagination-link" href="#">41</a><a data-slot="pagination-next" href="#">Older <svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></a></nav>
+<span class="ds-tag">Pagination · only where lists can't be virtualised (commit history)</span></div>
+<div class="ds-cell">
+<div data-slot="tree" role="tree" aria-label="Files" style="max-width: 320px">
+<div data-slot="tree-item" role="treeitem" aria-expanded="true" style="--tree-level: 1"><span data-slot="tree-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg></span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4a1 1 0 0 1 1-1h3.5l1.5 1.5h6a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg> queue</div>
+<div data-slot="tree-item" role="treeitem" aria-selected="true" data-selected="" style="--tree-level: 2"><span data-slot="tree-indicator"></span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/></svg> batcher.go</div>
+<div data-slot="tree-item" role="treeitem" style="--tree-level: 2"><span data-slot="tree-indicator"></span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/></svg> bisect.go</div>
+<div data-slot="tree-item" role="treeitem" aria-expanded="false" style="--tree-level: 1"><span data-slot="tree-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4a1 1 0 0 1 1-1h3.5l1.5 1.5h6a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg> web</div>
+</div>
+<span class="ds-tag">Tree · TreeItem · --tree-level drives indent</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Keyboard <small>@ui-sdk/solid/shortcuts · useShortcut, useShortcutHint · ui/kbd.tsx</small></h2>
+<div class="ds-cell" style="flex-direction: row; flex-wrap: wrap; align-items: center; gap: 14px">
+<kbd>⌘K</kbd><kbd>C</kbd><span class="b-row" style="gap: 4px"><kbd>G</kbd><span class="b-faint">then</span><kbd>Q</kbd></span><kbd>⌘⏎</kbd><kbd>Esc</kbd><kbd>Tab</kbd><kbd>J</kbd><kbd>K</kbd>
+<span class="b-muted">Every action with a shortcut registers it once with <code>useShortcut</code>; buttons, menus and tooltips render the hint from <code>useShortcutHint</code>, so the label and the binding never drift.</span>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 1900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

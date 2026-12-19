@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pull request files</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-shell" data-theme="{{theme}}" style="">
+<nav class="b-sidebar" aria-label="Workspace">
+<div class="b-ws"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M6 2c0 5 8 5 8 8s-8 3-8 8M14 2c0 5-8 5-8 8s8 3 8 8" fill="none" stroke="var(--b-accent)" stroke-width="2" stroke-linecap="round"/></svg><strong>braid</strong><a href="Palette.dc.html" data-slot="button" data-variant="ghost" data-size="sm" data-icon="" aria-label="Search" style="margin-left: auto"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></a><a href="NewIssue.dc.html" data-slot="button" data-variant="ghost" data-size="sm" data-icon="" aria-label="New issue"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg></a></div>
+<a class="b-nav" href="Inbox.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5l1 2h3l1-2H14"/></svg>Inbox<span class="b-count hot">4</span></a>
+<a class="b-nav" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/></svg>My reviews<span class="b-count">2</span></a>
+<a class="b-nav" href="Issues.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></svg>My issues</a>
+<a class="b-nav" href="Sessions.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg>Sessions<span class="b-count">1</span></a>
+<div class="b-navsec"><span>Repositories</span><a href="NewRepo.dc.html" aria-label="New repository" class="b-faint"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></a></div>
+<a class="b-nav" href="Code.dc.html"><span class="b-repo-chip" style="background: var(--b-accent)" aria-hidden="true"></span><span style="color: var(--b-text)">braid</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true" style="margin-left: auto"><path d="M3.5 6L8 10.5 12.5 6"/></svg></a>
+<a class="b-nav sub" href="Code.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg>Code</a>
+<a class="b-nav sub" href="Issues.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>Issues<span class="b-count">18</span></a>
+<a class="b-nav sub" href="PullRequests.dc.html" aria-current="page"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.5"/><circle cx="4" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M4 5.5v5M12 10.5V7a2 2 0 0 0-2-2H8M9.5 3.5L8 5l1.5 1.5"/></svg>Pull requests<span class="b-count">7</span></a>
+<a class="b-nav sub" href="MergeQueue.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg>Merge queue<span class="b-count">9</span></a>
+<a class="b-nav sub" href="Sessions.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg>Sessions</a>
+<a class="b-nav sub" href="Pipelines.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3M11 8h3"/><rect x="5" y="5.5" width="6" height="5" rx="1"/></svg>Pipelines</a>
+<a class="b-nav sub" href="Releases.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r=".8" fill="currentColor"/></svg>Releases</a>
+<a class="b-nav sub" href="RepoSettings.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg>Settings</a>
+<a class="b-nav" href="EmptyRepo.dc.html"><span class="b-repo-chip" style="background: var(--b-p2)" aria-hidden="true"></span>braid-cli</a>
+<a class="b-nav" href="Code.dc.html"><span class="b-repo-chip" style="background: var(--b-p3)" aria-hidden="true"></span>docs</a>
+<div class="b-navsec"><span>Views</span></div>
+<a class="b-nav" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>Stale reviews</a>
+<a class="b-nav" href="Pipelines.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>Failing on main</a>
+<a class="b-me" href="AccountSettings.dc.html"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><span>jonas</span><span class="b-spacer b-faint" style="display: inline-flex"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg></span></a>
+</nav>
+<div class="b-main">
+<header class="b-header">
+<div class="b-crumbs"><a href="PullRequests.dc.html">Pull requests</a><span class="s">/</span><a class="b-mono" href="PullRequest.dc.html" style="font-size: 12.5px">#1284</a><span class="s">/</span><b>Files</b></div>
+<div class="b-spacer b-row"><span class="b-faint">2 of 4 viewed</span><div data-slot="progress-track" style="width: 80px"><div data-slot="progress-indicator" style="--progress-value: 50%"></div></div><div data-slot="segmented-control" role="radiogroup" aria-label="Diff view"><button data-slot="segmented-control-item" role="radio" aria-checked="false">Unified</button><button data-slot="segmented-control-item" role="radio" aria-checked="true" data-checked="">Split</button></div><a data-slot="button" data-variant="solid" href="ReviewSubmit.dc.html">Finish review <span class="b-badge" style="background: rgb(0 0 0 / .15); color: inherit">2</span></a></div>
+</header>
+<div class="b-row" style="align-items: stretch; gap: 0; flex: 1">
+<nav aria-label="Changed files" style="flex: 0 0 260px; border-right: 1px solid var(--b-line); padding: 10px 8px; display: flex; flex-direction: column; gap: 8px">
+<div data-slot="input-group" style="min-height: 28px"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input data-slot="input" aria-label="Filter files" placeholder="Filter files"></div>
+<div data-slot="tree" role="tree" aria-label="Changed files">
+<div data-slot="tree-item" role="treeitem" aria-expanded="true" style="--tree-level: 1"><span data-slot="tree-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg></span>queue</div>
+<div data-slot="tree-item" role="treeitem" aria-selected="true" data-selected="" style="--tree-level: 2"><span data-slot="tree-indicator"></span>batcher.go<span class="b-spacer b-mono" style="font-size: 11px"><span class="ok">+15</span> <span class="bad">−4</span></span></div>
+<div data-slot="tree-item" role="treeitem" style="--tree-level: 2"><span data-slot="tree-indicator" class="ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span>batcher_test.go<span class="b-spacer b-mono" style="font-size: 11px"><span class="ok">+96</span></span></div>
+<div data-slot="tree-item" role="treeitem" style="--tree-level: 2"><span data-slot="tree-indicator" class="ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span>bisect.go<span class="b-spacer b-mono" style="font-size: 11px"><span class="ok">+31</span> <span class="bad">−22</span></span></div>
+<div data-slot="tree-item" role="treeitem" aria-expanded="true" style="--tree-level: 1"><span data-slot="tree-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg></span>docs</div>
+<div data-slot="tree-item" role="treeitem" style="--tree-level: 2"><span data-slot="tree-indicator"></span>merge-queue.md<span class="b-spacer b-mono" style="font-size: 11px"><span class="ok">+7</span> <span class="bad">−3</span></span></div>
+</div>
+<div class="b-faint" style="margin-top: auto; font-size: 12px; padding: 8px"><kbd>]</kbd> next file · <kbd>V</kbd> viewed · <kbd>N</kbd> next thread</div>
+</nav>
+<div style="flex: 1; min-width: 0; padding: 16px 20px">
+<div class="b-diff">
+<div class="b-diff-file"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg><span>queue/batcher.go</span><span class="b-spacer"><span class="ok">+15</span> <span class="bad">−4</span></span><label class="b-row b-faint" style="gap: 6px; font-family: var(--b-font)"><button data-slot="checkbox" role="checkbox" aria-checked="false" aria-label="Viewed"></button>Viewed</label><button data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="File actions"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg></button></div>
+<div class="b-hunk">@@ -41,7 +41,16 @@ func (q *Queue) NextBatch(pending []*Change) (*Batch, error) {</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)">
+<div style="border-right: 1px solid var(--b-line)">
+<div class="b-ln"><span class="n">41</span><span class="s"></span><span>    pending, err := q.store.Pending(ctx)</span></div>
+<div class="b-ln"><span class="n">42</span><span class="s"></span><span>    if len(pending) == 0 {</span></div>
+<div class="b-ln"><span class="n">43</span><span class="s"></span><span>        return nil, ErrEmpty</span></div>
+<div class="b-ln"><span class="n">44</span><span class="s"></span><span>    }</span></div>
+<div class="b-ln d"><span class="n">45</span><span class="s">−</span><span>    return &amp;Batch{Changes: <del>pending[:1]</del>}, nil</span></div>
+<div class="b-ln" style="background: var(--b-panel)"><span class="n"></span><span class="s"></span><span></span></div>
+<div class="b-ln" style="background: var(--b-panel)"><span class="n"></span><span class="s"></span><span></span></div>
+<div class="b-ln" style="background: var(--b-panel)"><span class="n"></span><span class="s"></span><span></span></div>
+<div class="b-ln" style="background: var(--b-panel)"><span class="n"></span><span class="s"></span><span></span></div>
+</div>
+<div>
+<div class="b-ln"><span class="n">41</span><span class="s"></span><span>    pending, err := q.store.Pending(ctx)</span></div>
+<div class="b-ln"><span class="n">42</span><span class="s"></span><span>    if len(pending) == 0 {</span></div>
+<div class="b-ln"><span class="n">43</span><span class="s"></span><span>        return nil, ErrEmpty</span></div>
+<div class="b-ln"><span class="n">44</span><span class="s"></span><span>    }</span></div>
+<div class="b-ln a"><span class="n">45</span><span class="s">+</span><span>    batch := <ins>&amp;Batch{}</ins></span></div>
+<div class="b-ln a"><span class="n">46</span><span class="s">+</span><span>    touched := map[string]struct{}{}</span></div>
+<div class="b-ln a"><span class="n">47</span><span class="s">+</span><span>    for _, c := range pending {</span></div>
+<div class="b-ln a" style="box-shadow: inset 2px 0 var(--b-accent)"><span class="n">48</span><span class="s">+</span><span>        if overlaps(touched, c.Files) {</span></div>
+<div class="b-ln a"><span class="n">49</span><span class="s">+</span><span>            continue</span></div>
+</div>
+</div>
+<div class="b-thread" style="margin-left: calc(50% + 12px)">
+<div class="b-comment"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><div class="b-comment-body"><span><b style="font-weight: 500">You</b> <span class="b-faint">· pending · line 48</span></span>
+<div class="b-composer" style="margin-top: 4px"><div data-slot="toolbar" role="toolbar" aria-label="Formatting" style="padding: 4px 6px; border-bottom: 1px solid var(--b-line); display: flex"><button data-slot="toolbar-button" aria-label="Bold"><b>B</b></button><button data-slot="toolbar-button" aria-label="Code"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg></button><button data-slot="toolbar-button" data-pressed="" aria-label="Suggest change"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg> Suggest</button></div><textarea aria-label="Review comment" style="min-height: 56px">Could overlaps() take the map by pointer? It's called once per pending change.</textarea><div class="b-composer-foot"><button data-slot="button" data-size="sm" data-variant="ghost">Cancel</button><button data-slot="button" data-size="sm" class="b-spacer">Comment now</button><button data-slot="button" data-size="sm" data-variant="solid">Add to review <kbd style="background: transparent; color: inherit; border-color: currentColor">⌘⏎</kbd></button></div></div>
+</div></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 1000}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

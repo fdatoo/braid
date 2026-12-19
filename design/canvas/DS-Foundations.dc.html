@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Foundations</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="ds">
+<header class="b-stack" style="gap: 8px">
+<span class="b-eyebrow">Design system · src/styles/braid.css</span>
+<h1 class="b-h1" style="font-size: 28px">Foundations</h1>
+<p class="b-muted" style="max-width: 720px">Every value below is a CSS custom property. Braid tokens (<code>--b-*</code>) feed ui-sdk's theme contract (<code>--ui-*</code>), so <code>@ui-sdk/core/web.css</code> and Braid's own components read the same colours. Each token is a <code>light-dark()</code> pair; the theme follows <code>data-theme</code>, set by ui-sdk's Preferences.</p>
+</header>
+
+<section class="ds-sec">
+<h2>Surfaces and text <small>dark · light</small></h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
+<div class="b-app ds-cell" data-theme="dark" style="padding: 20px">
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-bg)"></div><span>bg</span><span class="ds-tag">--b-bg · #0E0E0C</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-panel)"></div><span>panel</span><span class="ds-tag">--b-panel · #141412</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-raised)"></div><span>raised</span><span class="ds-tag">--b-raised · #1C1C19</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-float)"></div><span>float</span><span class="ds-tag">--b-float · #1A1A17</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-line)"></div><span>line</span><span class="ds-tag">--b-line · #2B2B27</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-line-2)"></div><span>line-2</span><span class="ds-tag">--b-line-2 · #3A3A35</span></div>
+</div>
+<div class="b-row" style="gap: 20px; padding-top: 6px">
+<span style="color: var(--b-text)">Text <span class="ds-tag">--b-text</span></span>
+<span style="color: var(--b-text-2)">Muted <span class="ds-tag">--b-text-2</span></span>
+<span style="color: var(--b-text-3)">Faint <span class="ds-tag">--b-text-3</span></span>
+</div>
+</div>
+<div class="b-app ds-cell" data-theme="light" style="padding: 20px; background: var(--b-bg)">
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-bg)"></div><span>bg</span><span class="ds-tag">#FBFAF7</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-panel)"></div><span>panel</span><span class="ds-tag">#F3F2EE</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-raised)"></div><span>raised</span><span class="ds-tag">#ECEBE6</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-float)"></div><span>float</span><span class="ds-tag">#FFFFFF</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-line)"></div><span>line</span><span class="ds-tag">#DEDCD5</span></div>
+<div class="b-stack" style="gap: 6px"><div class="ds-sw" style="background: var(--b-line-2)"></div><span>line-2</span><span class="ds-tag">#C9C7BF</span></div>
+</div>
+<div class="b-row" style="gap: 20px; padding-top: 6px">
+<span style="color: var(--b-text)">Text <span class="ds-tag">#1C1B18</span></span>
+<span style="color: var(--b-text-2)">Muted <span class="ds-tag">#55534C</span></span>
+<span style="color: var(--b-text-3)">Faint <span class="ds-tag">#6B6962</span></span>
+</div>
+</div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Accent and status <small>meaning is fixed: never reuse a status colour for decoration</small></h2>
+<div class="ds-grid" style="grid-template-columns: repeat(6, minmax(0, 1fr))">
+<div class="ds-cell"><div class="ds-sw" style="background: var(--b-accent)"></div><b style="font-weight: 500">Accent · merged</b><span class="b-muted">Primary actions, focus, selection, merged and queued work.</span><span class="ds-tag">--b-accent · #D699F2</span></div>
+<div class="ds-cell"><div class="ds-sw" style="background: var(--b-success)"></div><b style="font-weight: 500">Success</b><span class="b-muted">Passing checks, open pull requests, additions.</span><span class="ds-tag">--b-success · #8FD19E</span></div>
+<div class="ds-cell"><div class="ds-sw" style="background: var(--b-warning)"></div><b style="font-weight: 500">Warning</b><span class="b-muted">Running, in progress, dry run, paused.</span><span class="ds-tag">--b-warning · #E8C27C</span></div>
+<div class="ds-cell"><div class="ds-sw" style="background: var(--b-danger)"></div><b style="font-weight: 500">Danger</b><span class="b-muted">Failures, ejections, deletions, conflicts.</span><span class="ds-tag">--b-danger · #F0958A</span></div>
+<div class="ds-cell"><div class="ds-sw" style="background: var(--b-info)"></div><b style="font-weight: 500">Info</b><span class="b-muted">In review, hunks, neutral notices.</span><span class="ds-tag">--b-info · #8AB4FF</span></div>
+<div class="ds-cell"><div class="ds-sw" style="background: linear-gradient(90deg, var(--b-diff-add) 50%, var(--b-diff-del) 50%)"></div><b style="font-weight: 500">Diff</b><span class="b-muted">Line and word backgrounds for added and removed code.</span><span class="ds-tag">--b-diff-add · --b-diff-del</span></div>
+</div>
+<div class="b-row b-wrap" style="gap: 8px">
+<span class="b-badge" data-tone="accent">accent-soft</span><span class="b-badge" data-tone="success">success-soft</span><span class="b-badge" data-tone="warning">warning-soft</span><span class="b-badge" data-tone="danger">danger-soft</span><span class="b-badge" data-tone="info">info-soft</span>
+<span class="b-faint" style="margin-left: 8px">People get fixed avatar fills, never status colours:</span>
+<span class="b-avstack"><span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><span data-slot="avatar" style="background: var(--b-p3)" title="aiko"><span data-slot="avatar-fallback">A</span></span><span data-slot="avatar" style="background: var(--b-p4)" title="sam"><span data-slot="avatar-fallback">S</span></span><span data-slot="avatar" style="background: var(--b-p5)" title="lea"><span data-slot="avatar-fallback">L</span></span></span>
+<span class="b-faint">Agents get a square, accent-tinted avatar:</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span data-slot="avatar" data-agent="" title="codex"><span data-slot="avatar-fallback">CX</span></span><span data-slot="avatar" data-agent="" title="tandem"><span data-slot="avatar-fallback">T</span></span>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Type <small>Atkinson Hyperlegible Next for UI · Atkinson Hyperlegible Mono for code, ids, shortcuts and numbers · OFL, self-hosted</small></h2>
+<div class="b-card">
+<div class="b-set-row"><span style="font-size: 28px; font-weight: 600; letter-spacing: -.01em">Display 28 / 600</span><span class="ds-tag">--b-fs-3xl · empty states, error codes</span></div>
+<div class="b-set-row"><span class="b-h1">Page title 20 / 600</span><span class="ds-tag">--b-fs-2xl · issue and PR titles</span></div>
+<div class="b-set-row"><span class="b-h2">Section 16 / 600</span><span class="ds-tag">--b-fs-xl · dialog and settings sections</span></div>
+<div class="b-set-row"><span class="b-h3">Heading 14 / 500</span><span class="ds-tag">--b-fs-lg · headers, dialog titles, command input</span></div>
+<div class="b-set-row"><span>Body 13 / 400. The default for everything, matching ui-sdk's --ui-font-size of 0.8125rem.</span><span class="ds-tag">--b-fs-md</span></div>
+<div class="b-set-row"><span class="b-muted" style="font-size: 12px">Meta 12 / 400, for timestamps, labels and descriptions</span><span class="ds-tag">--b-fs-sm</span></div>
+<div class="b-set-row"><span class="b-faint" style="font-size: 11px">Micro 11, for group labels and counts</span><span class="ds-tag">--b-fs-xs</span></div>
+<div class="b-set-row"><span class="b-mono" style="font-size: 12.5px">BRD-412 · a1f9c3e · braid merge 1284 --when-ready</span><span class="ds-tag">--b-mono 12.5 · code, ids, CLI</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Space, radius, elevation <small>4px base, matching --ui-spacing</small></h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px">
+<div class="ds-cell">
+<b style="font-weight: 500">Spacing</b>
+<div class="b-row" style="align-items: flex-end; gap: 10px">
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 4px; height: 4px; background: var(--b-accent)"></div><span class="ds-tag">1</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 8px; height: 8px; background: var(--b-accent)"></div><span class="ds-tag">2</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 12px; height: 12px; background: var(--b-accent)"></div><span class="ds-tag">3</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 16px; height: 16px; background: var(--b-accent)"></div><span class="ds-tag">4</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 20px; height: 20px; background: var(--b-accent)"></div><span class="ds-tag">5</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 24px; height: 24px; background: var(--b-accent)"></div><span class="ds-tag">6</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 32px; height: 32px; background: var(--b-accent)"></div><span class="ds-tag">8</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 48px; height: 48px; background: var(--b-accent)"></div><span class="ds-tag">12</span></div>
+</div>
+<span class="b-muted">Rows are 30 (nav), 36 (menu, command), 40 (list) and 48 (page header) high.</span>
+</div>
+<div class="ds-cell">
+<b style="font-weight: 500">Radius</b>
+<div class="b-row" style="gap: 12px">
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 44px; height: 44px; border: 1px solid var(--b-line-2); background: var(--b-raised); border-radius: 4px"></div><span class="ds-tag">sm 4</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 44px; height: 44px; border: 1px solid var(--b-line-2); background: var(--b-raised); border-radius: 6px"></div><span class="ds-tag">md 6</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 44px; height: 44px; border: 1px solid var(--b-line-2); background: var(--b-raised); border-radius: 8px"></div><span class="ds-tag">lg 8</span></div>
+<div class="b-stack" style="gap: 4px; align-items: center"><div style="width: 44px; height: 44px; border: 1px solid var(--b-line-2); background: var(--b-raised); border-radius: 12px"></div><span class="ds-tag">xl 12</span></div>
+</div>
+<span class="b-muted">Kbd and chips 4, controls 6, cards and popovers 8, dialogs 12. --ui-radius is md.</span>
+</div>
+<div class="ds-cell">
+<b style="font-weight: 500">Elevation</b>
+<div class="b-row" style="gap: 14px; padding: 6px 0 10px">
+<div style="width: 80px; height: 48px; border-radius: 8px; background: var(--b-panel); border: 1px solid var(--b-line)"></div>
+<div style="width: 80px; height: 48px; border-radius: 8px; background: var(--b-float); border: 1px solid var(--b-line-2); box-shadow: var(--b-shadow-pop)"></div>
+<div style="width: 80px; height: 48px; border-radius: 12px; background: var(--b-float); border: 1px solid var(--b-line-2); box-shadow: var(--b-shadow-dialog)"></div>
+</div>
+<span class="b-muted">Flat panels use lines, not shadows. Only popups (--b-shadow-pop) and dialogs (--b-shadow-dialog) cast one.</span>
+</div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Motion <small>driven by ui-sdk's data-starting-style and data-ending-style</small></h2>
+<div class="b-card">
+<div class="b-set-row"><span><b style="font-weight: 500">Popups</b><span class="b-muted">Menu, select, combobox, popover, tooltip: opacity and scale from .97, origin at <code>--transform-origin</code>.</span></span><span class="ds-tag">--b-dur-fast 120ms · --b-ease</span></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Dialogs and drawers</b><span class="b-muted">Backdrop fades, content scales from .97. Drawers slide 16px.</span></span><span class="ds-tag">--b-dur 180ms</span></div>
+<div class="b-set-row"><span><b style="font-weight: 500">Live state</b><span class="b-muted">Spinners, indeterminate progress and skeleton shimmer only. Nothing else animates on its own.</span></span><span class="ds-tag">prefers-reduced-motion: none</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Icons <small>16px, 1.5 stroke, currentColor · src/components/icon.tsx</small></h2>
+<div class="b-row b-wrap" style="gap: 18px; color: var(--b-text-2)">
+<svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5l1 2h3l1-2H14"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.5"/><circle cx="4" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M4 5.5v5M12 10.5V7a2 2 0 0 0-2-2H8M9.5 3.5L8 5l1.5 1.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="8" r="1.5"/><path d="M4 5v6M4 5c0 3 3 3 6.5 3"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3M11 8h3"/><rect x="5" y="5.5" width="6" height="5" rx="1"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r=".8" fill="currentColor"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M6 6.5V13"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4a1 1 0 0 1 1-1h3.5l1.5 1.5h6a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5l3-3M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1 1 0 0 0 10 2.5H3.5a1 1 0 0 0-1 1V10a1 1 0 0 0 1 1H5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14h3"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 14c.5-3 2.5-4.5 5-4.5s4.5 1.5 5 4.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="11" r="2.5"/><path d="M6.8 9.2L13 3M11 5l1.5 1.5M9.5 6.5L11 8"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.5-2.3 5.8-5 7-2.7-1.2-5-3.5-5-7v-4z"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5v.1"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3l8 5-8 5z"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 3v3.5H9.5M3 13V9.5h3.5"/><path d="M12.5 6.5A5 5 0 0 0 3.6 5.5M3.5 9.5a5 5 0 0 0 8.9 1"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l1.4 4.1 4.1 1.4-4.1 1.4L8 12.5 6.6 8.4 2.5 7l4.1-1.4z"/><path d="M13 11.5v3M11.5 13h3"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8l12-5.5L9.5 14l-2-4.5z"/><path d="M7.5 9.5L14 2.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="3.5" rx="1"/><path d="M3 6v7.5h10V6M6.5 9h3"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8.5" rx="1.5"/><path d="M4 7h.1M6.5 7h.1M9 7h.1M11.5 7h.1M5 10h6"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2l12 12M5 5.5A3.5 3.5 0 0 0 4.5 12.5H11M12.7 11.6A2.8 2.8 0 0 0 11.5 6.5 4 4 0 0 0 7 3.6"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 2.5V5M6 9h.1M10 9h.1M6 11h4"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11V2.5M4.5 6L8 2.5 11.5 6M2.5 11v2.5h11V11"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5l3.5 3.5L3 11.5M8 12h5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.5M2.5 2.5v3h3M8 5v3l2 1.5"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 10l5-6.5 5 6.5zM3 13h10"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z"/></svg><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M11.5 9.5V13a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V5a.5.5 0 0 1 .5-.5h3.5"/></svg>
+</div>
+<div class="b-row b-wrap" style="gap: 20px">
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-3)" stroke-width="1.5" stroke-dasharray="2.2 2"/></svg><span class="b-muted">Backlog</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-2)" stroke-width="1.5"/></svg><span class="b-muted">Todo</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 0 1 0 7z" fill="var(--b-warning)"/></svg><span class="b-muted">In progress</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-info)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5H7z" fill="var(--b-info)"/></svg><span class="b-muted">In review</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-accent)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5A3.5 3.5 0 0 1 7 3.5z" fill="var(--b-accent)" opacity=".55"/></svg><span class="b-muted">Queued</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-accent)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="var(--b-accent-fg)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-muted">Done</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-text-3)"/><path d="M5 5l4 4M9 5l-4 4" stroke="var(--b-bg)" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-muted">Canceled</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-success)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M10.5 9V6a1.8 1.8 0 0 0-1.8-1.8H7"/></g></svg><span class="b-muted">Open</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-text-3)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M10.5 7.5v1M10.5 4v1"/></g></svg><span class="b-muted">Draft</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><path d="M2 3.5h7M2 7h7M2 10.5h4.5"/><circle cx="10.5" cy="10" r="2.5"/><path d="M10.5 8.8V10l.8.6"/></g></svg><span class="b-muted">In queue</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3" r="1.4"/><circle cx="3.5" cy="11" r="1.4"/><circle cx="10.5" cy="7" r="1.4"/><path d="M3.5 4.4v5.2M3.5 4.5c0 2.5 2.5 2.5 5.6 2.5"/></g></svg><span class="b-muted">Merged</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-danger)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M9 3l3 3M12 3L9 6"/></g></svg><span class="b-muted">Closed</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-muted">Passed</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-muted">Running</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-3)" stroke-width="1.5"/><circle cx="7" cy="7" r="1.6" fill="var(--b-text-3)"/></svg><span class="b-muted">Waiting</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-muted">Failed</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-3)" stroke-width="1.5"/><path d="M4.5 7h5" stroke="var(--b-text-3)" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-muted">Skipped</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="1" width="12" height="12" rx="3" fill="var(--b-danger)"/><path d="M7 3.8v4M7 10v.1" stroke="#1E0C0A" stroke-width="1.6" stroke-linecap="round"/></svg><span class="b-muted">Urgent</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="var(--b-text-2)"><rect x="1.5" y="8" width="2.6" height="4.5" rx=".6"/><rect x="5.7" y="5" width="2.6" height="7.5" rx=".6"/><rect x="9.9" y="2" width="2.6" height="10.5" rx=".6"/></g></svg><span class="b-muted">High</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="var(--b-text-2)"><rect x="1.5" y="8" width="2.6" height="4.5" rx=".6"/><rect x="5.7" y="5" width="2.6" height="7.5" rx=".6"/></g><rect x="9.9" y="2" width="2.6" height="10.5" rx=".6" fill="var(--b-line-2)"/></svg><span class="b-muted">Medium</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><rect x="1.5" y="8" width="2.6" height="4.5" rx=".6" fill="var(--b-text-2)"/><g fill="var(--b-line-2)"><rect x="5.7" y="5" width="2.6" height="7.5" rx=".6"/><rect x="9.9" y="2" width="2.6" height="10.5" rx=".6"/></g></svg><span class="b-muted">Low</span></span>
+<span class="b-row" style="gap: 6px"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="var(--b-text-3)"><rect x="1.5" y="6.3" width="2.6" height="1.4" rx=".6"/><rect x="5.7" y="6.3" width="2.6" height="1.4" rx=".6"/><rect x="9.9" y="6.3" width="2.6" height="1.4" rx=".6"/></g></svg><span class="b-muted">No priority</span></span>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>ui-sdk theme contract <small>braid.css § 1 · read by @ui-sdk/core/web.css</small></h2>
+<div class="b-card" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr))">
+<div class="b-set-row"><code>--ui-background</code><span class="ds-tag">var(--b-bg)</span></div>
+<div class="b-set-row"><code>--ui-foreground</code><span class="ds-tag">var(--b-text)</span></div>
+<div class="b-set-row"><code>--ui-muted</code><span class="ds-tag">var(--b-raised)</span></div>
+<div class="b-set-row"><code>--ui-muted-foreground</code><span class="ds-tag">var(--b-text-2)</span></div>
+<div class="b-set-row"><code>--ui-border</code><span class="ds-tag">var(--b-line)</span></div>
+<div class="b-set-row"><code>--ui-input</code><span class="ds-tag">var(--b-line-2)</span></div>
+<div class="b-set-row"><code>--ui-primary</code><span class="ds-tag">var(--b-accent)</span></div>
+<div class="b-set-row"><code>--ui-destructive</code><span class="ds-tag">var(--b-danger)</span></div>
+<div class="b-set-row"><code>--ui-ring</code><span class="ds-tag">var(--b-accent)</span></div>
+<div class="b-set-row"><code>--ui-radius</code><span class="ds-tag">6px</span></div>
+<div class="b-set-row"><code>--ui-spacing</code><span class="ds-tag">4px</span></div>
+<div class="b-set-row"><code>--ui-font-size</code><span class="ds-tag">13px</span></div>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 2440}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,961 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-17T10:35:00Z"
+ },
+ "title": "Braid",
+ "launch": {
+  "view": "canvas",
+  "page": "system"
+ },
+ "pages": [
+  {
+   "id": "system",
+   "name": "Design system"
+  },
+  {
+   "id": "shell",
+   "name": "Shell and navigation"
+  },
+  {
+   "id": "repo",
+   "name": "Repository"
+  },
+  {
+   "id": "issues",
+   "name": "Issues"
+  },
+  {
+   "id": "pulls",
+   "name": "Pull requests"
+  },
+  {
+   "id": "stacks",
+   "name": "Stacked pull requests"
+  },
+  {
+   "id": "queue",
+   "name": "Merge queue"
+  },
+  {
+   "id": "sessions",
+   "name": "Agent sessions"
+  },
+  {
+   "id": "pipelines",
+   "name": "Pipelines"
+  },
+  {
+   "id": "settings",
+   "name": "Settings"
+  },
+  {
+   "id": "auth",
+   "name": "Sign in and setup"
+  },
+  {
+   "id": "states",
+   "name": "System states"
+  },
+  {
+   "id": "type",
+   "name": "Type options"
+  }
+ ],
+ "boards": {
+  "DS-Foundations.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 2440,
+   "title": "Foundations · tokens in braid.css",
+   "page": "system",
+   "expand": "fill"
+  },
+  "DS-Controls.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 1900,
+   "title": "Controls · buttons, fields, choices, navigation",
+   "page": "system",
+   "expand": "fill"
+  },
+  "DS-Overlays.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 1640,
+   "title": "Overlays · menus, popovers, dialogs, toasts",
+   "page": "system",
+   "expand": "fill"
+  },
+  "DS-Data.dc.html": {
+   "x": 0,
+   "y": 2600,
+   "w": 1440,
+   "h": 1620,
+   "title": "Data display · rows, diffs, checks, feedback",
+   "page": "system",
+   "expand": "fill"
+  },
+  "DS-Composites.dc.html": {
+   "x": 1520,
+   "y": 2600,
+   "w": 1440,
+   "h": 1330,
+   "title": "Braid composites · merge box, queue, sessions",
+   "page": "system",
+   "expand": "fill"
+  },
+  "DS-FrontendMap.dc.html": {
+   "x": 3040,
+   "y": 2600,
+   "w": 1440,
+   "h": 2010,
+   "title": "Front-end map · routes, files, parts",
+   "page": "system",
+   "expand": "fill"
+  },
+  "Inbox.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1060,
+   "title": "Inbox · /inbox · routes/inbox.tsx",
+   "page": "shell",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "InboxZero.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 820,
+   "title": "Inbox · empty",
+   "page": "shell",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Search.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "Search · /search?q=",
+   "page": "shell",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Palette.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Command menu · ⌘K",
+   "page": "shell",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Ask.dc.html": {
+   "x": 0,
+   "y": 1220,
+   "w": 1200,
+   "h": 760,
+   "title": "Command menu · ask (Tab)",
+   "page": "shell",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "StartSession.dc.html": {
+   "x": 1280,
+   "y": 1220,
+   "w": 1200,
+   "h": 760,
+   "title": "Command menu · start session",
+   "page": "shell",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Shortcuts.dc.html": {
+   "x": 2560,
+   "y": 1220,
+   "w": 1200,
+   "h": 800,
+   "title": "Keyboard shortcuts · ?",
+   "page": "shell",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Toasts.dc.html": {
+   "x": 3840,
+   "y": 1220,
+   "w": 1200,
+   "h": 760,
+   "title": "Toasts · every kind, stacked",
+   "page": "shell",
+   "expand": "fill"
+  },
+  "Code.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1000,
+   "title": "Code · /:repo/tree/:ref",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Blob.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 960,
+   "title": "File · /:repo/blob/:ref/*",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Commits.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 860,
+   "title": "Commits · /:repo/commits/:ref",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Commit.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1440,
+   "h": 880,
+   "title": "Commit · /:repo/commit/:sha",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Branches.dc.html": {
+   "x": 0,
+   "y": 1160,
+   "w": 1440,
+   "h": 820,
+   "title": "Branches · /:repo/branches",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Releases.dc.html": {
+   "x": 1520,
+   "y": 1160,
+   "w": 1440,
+   "h": 900,
+   "title": "Releases · /:repo/releases",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "EmptyRepo.dc.html": {
+   "x": 3040,
+   "y": 1160,
+   "w": 1440,
+   "h": 900,
+   "title": "Code · empty repository",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "NewRepo.dc.html": {
+   "x": 4560,
+   "y": 1160,
+   "w": 1440,
+   "h": 1000,
+   "title": "New repository · /new",
+   "page": "repo",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Issues.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 940,
+   "title": "Issues · /:repo/issues",
+   "page": "issues",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Issue.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 1000,
+   "title": "Issue · /:repo/issues/:id",
+   "page": "issues",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "NewIssue.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "New issue · dialog (C)",
+   "page": "issues",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "IssueFilter.dc.html": {
+   "x": 4320,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Issues · filter and display popovers",
+   "page": "issues",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "AssigneePicker.dc.html": {
+   "x": 0,
+   "y": 1160,
+   "w": 1200,
+   "h": 760,
+   "title": "Assign picker · people and agents (A)",
+   "page": "issues",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "IssuesEmpty.dc.html": {
+   "x": 1280,
+   "y": 1160,
+   "w": 1440,
+   "h": 760,
+   "title": "Issues · no results · no issues",
+   "page": "issues",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "PullRequests.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 960,
+   "title": "Pull requests · /:repo/pulls",
+   "page": "pulls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "PullRequest.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 1240,
+   "title": "Pull request · /:repo/pulls/:n",
+   "page": "pulls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "PullRequestFiles.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 1000,
+   "title": "Pull request · files tab · split view",
+   "page": "pulls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "ReviewSubmit.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Submit review · popover",
+   "page": "pulls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "NewPullRequest.dc.html": {
+   "x": 0,
+   "y": 1400,
+   "w": 1440,
+   "h": 1000,
+   "title": "New pull request · /:repo/compare",
+   "page": "pulls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "MergeBoxStates.dc.html": {
+   "x": 1520,
+   "y": 1400,
+   "w": 1440,
+   "h": 1500,
+   "title": "Merge box · every state",
+   "page": "pulls",
+   "expand": "fill"
+  },
+  "Conflicts.dc.html": {
+   "x": 3040,
+   "y": 1400,
+   "w": 1440,
+   "h": 900,
+   "title": "Pull request · resolve conflicts",
+   "page": "pulls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "StackPR.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1180,
+   "title": "Stacked pull request · /:repo/pulls/:n (layer 2 of 3)",
+   "page": "stacks",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "StackActions.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 1180,
+   "title": "Stack actions · Menu from the stack header",
+   "page": "stacks",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "StackRestack.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 1000,
+   "title": "Restack conflict · parent merged, child needs a hand",
+   "page": "stacks",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "StackQueue.dc.html": {
+   "x": 0,
+   "y": 1340,
+   "w": 1440,
+   "h": 1180,
+   "title": "Merge queue · a stack lands as one unit",
+   "page": "stacks",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "MergeQueue.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1020,
+   "title": "Merge queue · /:repo/queue",
+   "page": "queue",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "MergeQueuePaused.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 860,
+   "title": "Merge queue · paused, dry run, main failing, empty",
+   "page": "queue",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "BatchDrawer.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1200,
+   "h": 800,
+   "title": "Merge queue · batch drawer",
+   "page": "queue",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "JumpQueue.dc.html": {
+   "x": 4320,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Merge queue · jump confirm",
+   "page": "queue",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Sessions.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 800,
+   "title": "Sessions · /:repo/sessions",
+   "page": "sessions",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Session.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 1180,
+   "title": "Session · live, waiting on a push",
+   "page": "sessions",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "SessionFailed.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 820,
+   "title": "Session · failed, runner lost",
+   "page": "sessions",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "StopSession.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Session · stop confirm",
+   "page": "sessions",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Pipelines.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 820,
+   "title": "Pipelines · /:repo/pipelines",
+   "page": "pipelines",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "PipelineRun.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 940,
+   "title": "Pipeline run · failed job log",
+   "page": "pipelines",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "RepoSettings.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 4720,
+   "title": "Repository settings · /:repo/settings",
+   "page": "settings",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "AccountSettings.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 1500,
+   "title": "Account settings · /settings",
+   "page": "settings",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "TokenCreated.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Settings · new token, shown once",
+   "page": "settings",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "DeleteRepo.dc.html": {
+   "x": 4320,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Settings · delete repository confirm",
+   "page": "settings",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "SignIn.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1200,
+   "h": 800,
+   "title": "Sign in · /login · with error",
+   "page": "auth",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "TwoFactor.dc.html": {
+   "x": 1280,
+   "y": 0,
+   "w": 1200,
+   "h": 800,
+   "title": "Sign in · two-factor code",
+   "page": "auth",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "DeviceLogin.dc.html": {
+   "x": 2560,
+   "y": 0,
+   "w": 1200,
+   "h": 800,
+   "title": "Sign in · approve CLI or agent",
+   "page": "auth",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Setup.dc.html": {
+   "x": 3840,
+   "y": 0,
+   "w": 1200,
+   "h": 900,
+   "title": "First-run setup · /setup",
+   "page": "auth",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "NotFound.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 760,
+   "title": "404 · not found or no access",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Forbidden.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 760,
+   "title": "403 · you can see it but not do it",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "ServerError.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 760,
+   "title": "500 · error boundary",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Offline.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 1440,
+   "h": 820,
+   "title": "Offline · reconnecting, drafts kept",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "LoadingList.dc.html": {
+   "x": 0,
+   "y": 980,
+   "w": 1440,
+   "h": 760,
+   "title": "Loading · list skeleton",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "LoadingPR.dc.html": {
+   "x": 1520,
+   "y": 980,
+   "w": 1440,
+   "h": 860,
+   "title": "Loading · pull request, diff streaming in",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "SessionExpired.dc.html": {
+   "x": 3040,
+   "y": 980,
+   "w": 1200,
+   "h": 760,
+   "title": "Signed out · sign in again over the page",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "RunnerUnavailable.dc.html": {
+   "x": 4320,
+   "y": 980,
+   "w": 1200,
+   "h": 760,
+   "title": "Start session · no runner, agent offline, limit hit",
+   "page": "states",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Type-Atkinson.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1290,
+   "title": "A · Atkinson Hyperlegible Next + Atkinson Hyperlegible Mono",
+   "page": "type",
+   "expand": "fill"
+  },
+  "Type-Instrument.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 1290,
+   "title": "B · Instrument Sans + Fragment Mono",
+   "page": "type",
+   "expand": "fill"
+  },
+  "Type-Recursive.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 1290,
+   "title": "C · Recursive",
+   "page": "type",
+   "expand": "fill"
+  },
+  "Type-Schibsted.dc.html": {
+   "x": 0,
+   "y": 1450,
+   "w": 1440,
+   "h": 1290,
+   "title": "D · Schibsted Grotesk + Martian Mono",
+   "page": "type",
+   "expand": "fill"
+  },
+  "Type-Current.dc.html": {
+   "x": 1520,
+   "y": 1450,
+   "w": 1440,
+   "h": 1290,
+   "title": "Before · Inter + JetBrains Mono",
+   "page": "type",
+   "expand": "fill"
+  }
+ },
+ "order": [
+  "DS-Foundations.dc.html",
+  "DS-Controls.dc.html",
+  "DS-Overlays.dc.html",
+  "DS-Data.dc.html",
+  "DS-Composites.dc.html",
+  "DS-FrontendMap.dc.html",
+  "Inbox.dc.html",
+  "InboxZero.dc.html",
+  "Search.dc.html",
+  "Palette.dc.html",
+  "Ask.dc.html",
+  "StartSession.dc.html",
+  "Shortcuts.dc.html",
+  "Toasts.dc.html",
+  "Code.dc.html",
+  "Blob.dc.html",
+  "Commits.dc.html",
+  "Commit.dc.html",
+  "Branches.dc.html",
+  "Releases.dc.html",
+  "EmptyRepo.dc.html",
+  "NewRepo.dc.html",
+  "Issues.dc.html",
+  "Issue.dc.html",
+  "NewIssue.dc.html",
+  "IssueFilter.dc.html",
+  "AssigneePicker.dc.html",
+  "IssuesEmpty.dc.html",
+  "PullRequests.dc.html",
+  "PullRequest.dc.html",
+  "PullRequestFiles.dc.html",
+  "ReviewSubmit.dc.html",
+  "NewPullRequest.dc.html",
+  "MergeBoxStates.dc.html",
+  "Conflicts.dc.html",
+  "StackPR.dc.html",
+  "StackActions.dc.html",
+  "StackRestack.dc.html",
+  "StackQueue.dc.html",
+  "MergeQueue.dc.html",
+  "MergeQueuePaused.dc.html",
+  "BatchDrawer.dc.html",
+  "JumpQueue.dc.html",
+  "Sessions.dc.html",
+  "Session.dc.html",
+  "SessionFailed.dc.html",
+  "StopSession.dc.html",
+  "Pipelines.dc.html",
+  "PipelineRun.dc.html",
+  "RepoSettings.dc.html",
+  "AccountSettings.dc.html",
+  "TokenCreated.dc.html",
+  "DeleteRepo.dc.html",
+  "SignIn.dc.html",
+  "TwoFactor.dc.html",
+  "DeviceLogin.dc.html",
+  "Setup.dc.html",
+  "NotFound.dc.html",
+  "Forbidden.dc.html",
+  "ServerError.dc.html",
+  "Offline.dc.html",
+  "LoadingList.dc.html",
+  "LoadingPR.dc.html",
+  "SessionExpired.dc.html",
+  "RunnerUnavailable.dc.html",
+  "Type-Atkinson.dc.html",
+  "Type-Instrument.dc.html",
+  "Type-Recursive.dc.html",
+  "Type-Schibsted.dc.html",
+  "Type-Current.dc.html"
+ ],
+ "notes": {
+  "t-system": {
+   "x": 0,
+   "y": -320,
+   "text": "Design system",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "system"
+  },
+  "n-system": {
+   "x": 0,
+   "y": -170,
+   "text": "braid.css is the stylesheet the Solid app ships. Primitives are @ui-sdk/solid parts styled by data-slot and state attributes; b-* classes are Braid's own components. Every artboard in this canvas uses only this file.",
+   "w": 900,
+   "size": "m",
+   "fill": "purple",
+   "page": "system"
+  },
+  "t-shell": {
+   "x": 0,
+   "y": -320,
+   "text": "Shell and navigation",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "shell"
+  },
+  "t-repo": {
+   "x": 0,
+   "y": -320,
+   "text": "Repository",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "repo"
+  },
+  "t-issues": {
+   "x": 0,
+   "y": -320,
+   "text": "Issues",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "issues"
+  },
+  "t-pulls": {
+   "x": 0,
+   "y": -320,
+   "text": "Pull requests",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "pulls"
+  },
+  "t-stacks": {
+   "x": 0,
+   "y": -320,
+   "text": "Stacked pull requests",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "stacks"
+  },
+  "n-stacks": {
+   "x": 0,
+   "y": -170,
+   "text": "Braid owns stacks the way it owns the queue: a chain of pull requests, each based on the one below. Review a layer against its parent, queue the stack as one unit (tested once at the top, lands bottom first, bisects by layer), and restack automatically when a parent merges. Conflicts go to a person or an agent; Braid never guesses on code. Settings in .braid/stacks.toml.",
+   "w": 900,
+   "size": "m",
+   "fill": "purple",
+   "page": "stacks"
+  },
+  "t-queue": {
+   "x": 0,
+   "y": -320,
+   "text": "Merge queue",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "queue"
+  },
+  "t-sessions": {
+   "x": 0,
+   "y": -320,
+   "text": "Agent sessions",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "sessions"
+  },
+  "t-pipelines": {
+   "x": 0,
+   "y": -320,
+   "text": "Pipelines",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "pipelines"
+  },
+  "t-settings": {
+   "x": 0,
+   "y": -320,
+   "text": "Settings",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "settings"
+  },
+  "t-auth": {
+   "x": 0,
+   "y": -320,
+   "text": "Sign in and setup",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "auth"
+  },
+  "t-states": {
+   "x": 0,
+   "y": -320,
+   "text": "System states",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "states"
+  },
+  "t-type": {
+   "x": 0,
+   "y": -320,
+   "text": "Type options",
+   "kind": "title1",
+   "maxW": 4000,
+   "page": "type"
+  },
+  "n-type": {
+   "x": 0,
+   "y": -170,
+   "text": "Four OFL pairings to replace Inter + JetBrains Mono, each set in the same Braid UI. Fynn chose A (Atkinson); the last board is the previous type. The choice is two tokens in braid.css: --b-font and --b-mono.",
+   "w": 900,
+   "size": "m",
+   "fill": "purple",
+   "page": "type"
+  }
+ },
+ "designSystems": []
+}

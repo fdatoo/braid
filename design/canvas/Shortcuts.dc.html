@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Keyboard shortcuts</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center mid">
+<div data-slot="dialog-content" role="dialog" aria-modal="true" aria-labelledby="ks" style="width: min(820px, 100%)">
+<div class="b-dialog-head" style="padding-bottom: 12px; border-bottom: 1px solid var(--b-line)"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8.5" rx="1.5"/><path d="M4 7h.1M6.5 7h.1M9 7h.1M11.5 7h.1M5 10h6"/></svg><h2 data-slot="dialog-title" id="ks">Keyboard shortcuts</h2><div data-slot="input-group" style="max-width: 220px; margin-left: auto; min-height: 28px"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input data-slot="input" aria-label="Filter shortcuts" placeholder="Filter"></div><button data-slot="dialog-close" data-variant="ghost" data-icon="" aria-label="Close" style="width: 28px; padding: 0"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 28px; padding: 16px 20px 20px">
+<div class="b-stack" style="gap: 2px"><span class="b-eyebrow" style="padding-bottom: 6px">Everywhere</span>
+<div class="b-prop"><span>Command menu</span><span><kbd>⌘K</kbd></span></div>
+<div class="b-prop"><span>Ask</span><span><kbd>⌘K</kbd><kbd>Tab</kbd></span></div>
+<div class="b-prop"><span>Search</span><span><kbd>/</kbd></span></div>
+<div class="b-prop"><span>New issue</span><span><kbd>C</kbd></span></div>
+<div class="b-prop"><span>Start session</span><span><kbd>⇧S</kbd></span></div>
+<div class="b-prop"><span>This dialog</span><span><kbd>?</kbd></span></div>
+</div>
+<div class="b-stack" style="gap: 2px"><span class="b-eyebrow" style="padding-bottom: 6px">Go to</span>
+<div class="b-prop"><span>Inbox</span><span><kbd>G</kbd><kbd>I</kbd></span></div>
+<div class="b-prop"><span>Issues</span><span><kbd>G</kbd><kbd>S</kbd></span></div>
+<div class="b-prop"><span>Pull requests</span><span><kbd>G</kbd><kbd>P</kbd></span></div>
+<div class="b-prop"><span>Merge queue</span><span><kbd>G</kbd><kbd>Q</kbd></span></div>
+<div class="b-prop"><span>Sessions</span><span><kbd>G</kbd><kbd>A</kbd></span></div>
+<div class="b-prop"><span>Code</span><span><kbd>G</kbd><kbd>C</kbd></span></div>
+</div>
+<div class="b-stack" style="gap: 2px"><span class="b-eyebrow" style="padding-bottom: 6px">Lists</span>
+<div class="b-prop"><span>Move</span><span><kbd>J</kbd><kbd>K</kbd></span></div>
+<div class="b-prop"><span>Open</span><span><kbd>⏎</kbd></span></div>
+<div class="b-prop"><span>Select</span><span><kbd>X</kbd></span></div>
+<div class="b-prop"><span>Assign</span><span><kbd>A</kbd></span></div>
+<div class="b-prop"><span>Label</span><span><kbd>L</kbd></span></div>
+<div class="b-prop"><span>Filter</span><span><kbd>F</kbd></span></div>
+</div>
+<div class="b-stack" style="gap: 2px; padding-top: 14px"><span class="b-eyebrow" style="padding-bottom: 6px">Pull request</span>
+<div class="b-prop"><span>Approve</span><span><kbd>A</kbd></span></div>
+<div class="b-prop"><span>Request changes</span><span><kbd>X</kbd></span></div>
+<div class="b-prop"><span>Merge when ready</span><span><kbd>⇧M</kbd></span></div>
+<div class="b-prop"><span>Checkout</span><span><kbd>⌘⇧.</kbd></span></div>
+</div>
+<div class="b-stack" style="gap: 2px; padding-top: 14px"><span class="b-eyebrow" style="padding-bottom: 6px">Diff</span>
+<div class="b-prop"><span>Next file</span><span><kbd>]</kbd></span></div>
+<div class="b-prop"><span>Next thread</span><span><kbd>N</kbd></span></div>
+<div class="b-prop"><span>Comment on line</span><span><kbd>R</kbd></span></div>
+<div class="b-prop"><span>Mark viewed</span><span><kbd>V</kbd></span></div>
+</div>
+<div class="b-stack" style="gap: 2px; padding-top: 14px"><span class="b-eyebrow" style="padding-bottom: 6px">Session</span>
+<div class="b-prop"><span>Allow request</span><span><kbd>⏎</kbd></span></div>
+<div class="b-prop"><span>Deny request</span><span><kbd>⌫</kbd></span></div>
+<div class="b-prop"><span>Interrupt</span><span><kbd>Esc</kbd></span></div>
+<div class="b-prop"><span>Stop</span><span><kbd>⌘.</kbd></span></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 800}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

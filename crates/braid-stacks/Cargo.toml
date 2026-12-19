@@ -1,0 +1,11 @@
+[package]
+name = "braid-stacks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+braid-types.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Token created</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center mid">
+<div data-slot="dialog-content" role="dialog" aria-modal="true" aria-labelledby="tc" style="width: min(540px, 100%)">
+<div class="b-dialog-head"><span class="ok"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><h2 data-slot="dialog-title" id="tc">Token created</h2></div>
+<div class="b-dialog-body">
+<p data-slot="dialog-description">Copy it now. Braid only stores a hash, so you won't see it again.</p>
+<div data-slot="input-group" style="font-family: var(--b-mono); background: var(--b-panel)"><input data-slot="input" data-readonly="" readonly aria-label="Token" value="brd_pat_7Q2kV9mXr4…aN81" style="font-family: var(--b-mono)"><button data-slot="button" data-size="sm" data-variant="solid"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1 1 0 0 0 10 2.5H3.5a1 1 0 0 0-1 1V10a1 1 0 0 0 1 1H5"/></svg> Copy</button></div>
+<div class="b-card"><div class="b-check"><span class="b-faint" style="width: 80px">Name</span>braid CLI on jonas-mbp</div><div class="b-check"><span class="b-faint" style="width: 80px">Scopes</span><span class="b-mono" style="font-size: 12px">repo:write queue</span></div><div class="b-check"><span class="b-faint" style="width: 80px">Expires</span>Jan 17, 2027</div></div>
+<div class="b-tool">braid auth login --with-token &lt; token.txt</div>
+</div>
+<div class="b-dialog-foot"><a data-slot="dialog-close" data-variant="default" href="AccountSettings.dc.html">I've copied it</a></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

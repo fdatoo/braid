@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Command menu</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center">
+<div data-slot="command" role="dialog" aria-label="Command menu">
+<div class="b-row" style="border-bottom: 1px solid var(--b-line); padding-left: 14px"><span class="b-badge b-mono">#1284</span><input data-slot="command-input" aria-label="Command" value="mer" style="border: 0"><kbd style="margin-right: 14px">Esc</kbd></div>
+<div data-slot="command-list" role="listbox">
+<div data-slot="command-group-label">This pull request</div>
+<a data-slot="command-item" role="option" data-highlighted="" href="PullRequest.dc.html"><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="8" r="1.5"/><path d="M4 5v6M4 5c0 3 3 3 6.5 3"/></svg></span><span><b style="font-weight: 600">Mer</b>ge when ready</span><span data-slot="command-shortcut">⇧M</span></a>
+<div data-slot="command-item" role="option" aria-disabled="true"><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg></span><span class="b-muted">Add to <b style="font-weight: 600">mer</b>ge queue now</span><span data-slot="command-shortcut" style="font-family: var(--b-font)">Blocked by 1 review</span></div>
+<a data-slot="command-item" role="option" href="StartSession.dc.html"><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg></span>Start a session on this pull request<span data-slot="command-shortcut" style="font-family: var(--b-font)">Pick an agent <svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span></a>
+<div data-slot="command-group-label">Go to</div>
+<a data-slot="command-item" role="option" href="MergeQueue.dc.html"><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg></span><b style="font-weight: 600">Mer</b>ge queue<span data-slot="command-shortcut">G Q</span></a>
+<a data-slot="command-item" role="option" href="Blob.dc.html"><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/></svg></span><span class="b-mono" style="font-size: 12px">docs/<b style="font-weight: 600">mer</b>ge-queue.md</span><span data-slot="command-shortcut" style="font-family: var(--b-font)">File</span></a>
+<div data-slot="command-group-label">Git</div>
+<div data-slot="command-item" role="option"><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1 1 0 0 0 10 2.5H3.5a1 1 0 0 0-1 1V10a1 1 0 0 0 1 1H5"/></svg></span>Copy checkout command<span data-slot="command-shortcut">⌘⇧.</span></div>
+<div data-slot="command-group-label">Ask</div>
+<a data-slot="command-item" role="option" href="Ask.dc.html"><span data-slot="command-item-icon" class="acc"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l1.4 4.1 4.1 1.4-4.1 1.4L8 12.5 6.6 8.4 2.5 7l4.1-1.4z"/><path d="M13 11.5v3M11.5 13h3"/></svg></span>Ask about this pull request<span data-slot="command-shortcut">Tab</span></a>
+</div>
+<div data-slot="command-status"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>⏎</kbd> run</span><span class="b-spacer"><kbd>Tab</kbd> ask instead</span></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

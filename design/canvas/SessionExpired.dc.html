@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Signed out</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center mid">
+<div data-slot="dialog-content" role="dialog" aria-modal="true" aria-labelledby="se" style="width: min(420px, 100%)">
+<div class="b-dialog-body" style="gap: 14px">
+<div class="b-row"><span class="warn"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg></span><h2 data-slot="dialog-title" id="se">You've been signed out</h2></div>
+<p data-slot="dialog-description">Your sign-in expired after 30 days. Sign in again to keep going; your unsent review and 2 comments are kept.</p>
+<div data-slot="field"><label data-slot="field-label" for="sp">Password for jonas</label><input data-slot="input" id="sp" type="password" autocomplete="current-password"></div>
+<button data-slot="button" style="width: 100%"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="11" r="2.5"/><path d="M6.8 9.2L13 3M11 5l1.5 1.5M9.5 6.5L11 8"/></svg> Use a passkey</button>
+</div>
+<div class="b-dialog-foot"><a data-slot="button" data-variant="ghost" href="SignIn.dc.html">Sign in as someone else</a><a data-slot="button" data-variant="solid" href="PullRequestFiles.dc.html">Sign in</a></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Type A: Atkinson Hyperlegible Next + Atkinson Hyperlegible Mono</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+.opt { --b-font: 'Atkinson Hyperlegible Next', system-ui, sans-serif; --b-mono: 'Atkinson Hyperlegible Mono', ui-monospace, monospace; --ui-font-mono: var(--b-mono); font-family: var(--b-font); }
+.opt .b-diff, .opt [data-mono] { font-family: var(--b-mono); }
+.spec-big { font-size: 44px; line-height: 1.1; font-weight: 600; letter-spacing: -0.01em; }
+.spec-row { display: grid; grid-template-columns: 120px 1fr; gap: 16px; align-items: baseline; padding: 12px 0; border-top: 1px solid var(--b-line); }
+.spec-row > span:first-child { color: var(--b-text-3); font-size: 12px; }
+
+</style>
+<div class="ds opt">
+<header class="b-stack" style="gap: 8px">
+<span class="b-eyebrow">Type option A · Braille Institute + Applied Design Works, 2025 · OFL</span>
+<h1 class="b-h1" style="font-size: 28px">Atkinson Hyperlegible Next <span class="b-faint">+</span> <span data-mono>Atkinson Hyperlegible Mono</span> <span class="b-badge" data-tone="accent">Chosen</span></h1>
+<p class="b-muted" style="max-width: 820px">Built so similar glyphs can't be confused. One family for UI and code, so SHAs, ids and prose share a voice. Humanist and calm; almost no dev tool uses it.</p>
+</header>
+<div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start">
+<section class="ds-cell" style="gap: 0">
+<div class="spec-big" style="padding-bottom: 16px">Batch compatible changes in the merge queue</div>
+<div class="spec-row"><span>UI 13 / 400</span><span>Groups queued changes whose file sets don't overlap into one pipeline run, and bisects the batch when that run fails.</span></div>
+<div class="spec-row"><span>Weights</span><span><span style="font-weight: 400">Regular 400</span> · <span style="font-weight: 500">Medium 500</span> · <span style="font-weight: 600">Semibold 600</span></span></div>
+<div class="spec-row"><span>Sans glyphs</span><span style="font-size: 18px">Aa Gg Rr 0123456789 · Il1| O0o rn m · “quotes” — &amp;</span></div>
+<div class="spec-row"><span>Mono glyphs</span><span data-mono style="font-size: 18px">Il1| O0o 5S 8B {} [] =&gt; != &lt;=</span></div>
+<div class="spec-row"><span>Ids and SHAs</span><span data-mono style="font-size: 15px">BRD-412 · #1284 · a1f9c3e · 7c0d4b9e21a · s-2304</span></div>
+<div class="spec-row"><span>CLI</span><span data-mono style="font-size: 13px">braid merge 1284 --when-ready</span></div>
+</section>
+<section class="ds-cell">
+<b style="font-weight: 500">Pull request</b>
+<div class="b-row" style="gap: 8px"><span class="b-badge" data-tone="info"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-info)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5H7z" fill="var(--b-info)"/></svg> In review</span><span class="b-mono b-faint">mira/merge-queue-batching → main</span></div>
+<div style="font-size: 20px; font-weight: 600">Batch compatible changes in the merge queue</div>
+<div class="b-mergebox">
+<div class="b-mb-row"><span class="b-mb-icon ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">Approved by aiko</b><span class="b-muted">1 of 1 required approvals</span></span></div>
+<div class="b-mb-row"><span class="b-mb-icon warn"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">5 of 6 checks passed</b><span class="b-muted">e2e-queue is still running · 4m</span></span></div>
+<div class="b-mb-foot"><button data-slot="button" data-variant="solid"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg> Merge when ready</button><button data-slot="button" data-icon="" aria-label="Merge options"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button><span class="b-faint b-mono b-spacer" style="font-size: 12px">braid merge 1284 --when-ready</span></div>
+</div>
+<div class="b-row" style="gap: 8px"><button data-slot="button">Request changes <kbd>X</kbd></button><button data-slot="button" data-variant="solid">Approve <kbd style="background: transparent; color: inherit; border-color: currentColor">A</kbd></button><button data-slot="button" data-variant="ghost">Cancel</button></div>
+</section>
+</div>
+<section class="ds-sec">
+<h2>List rows</h2>
+<div class="b-card" style="overflow: hidden">
+<div class="b-group"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-info)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5H7z" fill="var(--b-info)"/></svg> In review <span class="b-count">2</span><span class="b-spacer b-faint" style="font-weight: 400">group header · components/list-group.tsx</span></div>
+<div class="b-item" data-highlighted=""><span class="b-st"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="var(--b-text-2)"><rect x="1.5" y="8" width="2.6" height="4.5" rx=".6"/><rect x="5.7" y="5" width="2.6" height="7.5" rx=".6"/><rect x="9.9" y="2" width="2.6" height="10.5" rx=".6"/></g></svg></span><span class="b-id">BRD-412</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-info)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5H7z" fill="var(--b-info)"/></svg><span class="b-title">Batch compatible changes in the merge queue</span><span class="b-meta"><span class="b-pill">merge-queue</span><span class="b-mono">#1284</span><span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span><span>38m</span></span></div>
+<div class="b-item" data-selected=""><span class="b-st"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="1" width="12" height="12" rx="3" fill="var(--b-danger)"/><path d="M7 3.8v4M7 10v.1" stroke="#1E0C0A" stroke-width="1.6" stroke-linecap="round"/></svg></span><span class="b-id">BRD-421</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 0 1 0 7z" fill="var(--b-warning)"/></svg><span class="b-title">Restack stacked pull requests when the parent merges</span><span class="b-meta"><span class="b-badge" data-tone="accent"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg> live</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span>12m</span></span></div>
+<div class="b-item"><span class="b-id" style="width: 52px">#1279</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-success)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M10.5 9V6a1.8 1.8 0 0 0-1.8-1.8H7"/></g></svg><span class="b-title">Stream pipeline logs instead of polling</span><span class="b-meta"><span class="b-mono">aiko/log-stream</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-mono"><span class="ok">+212</span> <span class="bad">−140</span></span><span data-slot="avatar" style="background: var(--b-p3)" title="aiko"><span data-slot="avatar-fallback">A</span></span><span>5h</span></span></div>
+<div class="b-item"><span class="b-id" style="width: 52px">s-2304</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-title">Restack stacked pull requests · BRD-421</span><span class="b-meta"><span class="b-badge" data-tone="warning">Waiting on you</span><span>hosted</span><span>12m</span></span></div>
+</div>
+</section>
+<section class="ds-sec">
+<h2>Diff</h2>
+<div class="b-diff">
+<div class="b-diff-file"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg><span>queue/batcher.go</span><span class="b-spacer"><span class="ok">+15</span> <span class="bad">−4</span></span><label class="b-row b-faint" style="gap: 6px; font-family: var(--b-font)"><button data-slot="checkbox" role="checkbox" aria-checked="false" aria-label="Viewed"></button>Viewed</label></div>
+<div class="b-hunk">@@ -44,3 +44,5 @@ func (q *Queue) NextBatch</div>
+<div class="b-ln d"><span class="n">44</span><span class="s">−</span><span>    return &amp;Batch{Changes: <del>pending[:1]</del>}, nil</span></div>
+<div class="b-ln a"><span class="n">44</span><span class="s">+</span><span>    batch := <ins>&amp;Batch{}</ins></span></div>
+<div class="b-ln a" style="box-shadow: inset 2px 0 var(--b-accent)"><span class="n">45</span><span class="s">+</span><span>    touched := map[string]struct{}{}</span></div>
+<div class="b-thread"><div class="b-comment"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><div class="b-comment-body"><span><b style="font-weight: 500">jonas</b> <span class="b-faint">· 38m</span></span><span>Does order hold for changes touching the same file?</span></div></div></div>
+<div class="b-ln"><span class="n">46</span><span class="s"></span><span>    for _, c := range pending {</span></div>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 1290}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

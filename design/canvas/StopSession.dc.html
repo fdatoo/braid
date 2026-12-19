@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stop session</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="alert-dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center mid">
+<div data-slot="alert-dialog-content" role="alertdialog" aria-modal="true" aria-labelledby="ss" aria-describedby="ssd">
+<div class="b-dialog-body">
+<h2 data-slot="alert-dialog-title" id="ss">Stop this session?</h2>
+<p data-slot="alert-dialog-description" id="ssd">Claude Code loses edits it hasn't pushed. The branch <code>jonas/restack-on-merge</code> and its 2 commits stay, and you can start a new session from them.</p>
+<label class="b-choice"><button data-slot="checkbox" role="checkbox" aria-checked="false"></button><span>Also delete the branch</span></label>
+</div>
+<div class="b-dialog-foot"><a data-slot="alert-dialog-close" data-variant="ghost" href="Session.dc.html">Keep running</a><a data-slot="alert-dialog-close" data-variant="destructive" href="Sessions.dc.html">Stop session</a></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

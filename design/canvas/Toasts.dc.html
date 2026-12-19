@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Toasts</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="b-stage" style="min-height: 760px">
+<div class="b-ghost" aria-hidden="true" style="opacity: .4"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div></div></div>
+<div style="position: absolute; left: 280px; top: 48px; max-width: 460px" class="b-stack">
+<span class="b-eyebrow">ToastRegion · bottom right · newest in front</span>
+<p class="b-muted">Toasts confirm something you did, or tell you about something you are waiting on. Anything that needs a decision goes to the inbox instead, because toasts disappear. Errors stay until dismissed; everything else leaves after 5 seconds, paused on hover.</p>
+</div>
+<div data-slot="toast-region" style="position: absolute; right: 24px; bottom: 24px" aria-label="Notifications">
+<div data-slot="toast" data-type="loading" role="status"><span class="b-toast-icon"><span data-slot="spinner" style="display: inline-block"></span></span><span class="b-toast-text"><span data-slot="toast-title">Starting Claude Code…</span><span data-slot="toast-description">Checking out BRD-425 on runner-2</span></span></div>
+<div data-slot="toast" data-type="success" role="status"><span class="b-toast-icon"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="b-toast-text"><span data-slot="toast-title">#1284 added to the merge queue</span><span data-slot="toast-description">Position 3, batch 2</span></span><button data-slot="toast-action">Undo <kbd>Z</kbd></button></div>
+<div data-slot="toast" role="status"><span class="b-toast-icon b-faint"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1 1 0 0 0 10 2.5H3.5a1 1 0 0 0-1 1V10a1 1 0 0 0 1 1H5"/></svg></span><span class="b-toast-text"><span data-slot="toast-title">Copied <code>braid co 1284</code></span></span></div>
+<div data-slot="toast" data-type="warning" role="status"><span class="b-toast-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg></span><span class="b-toast-text"><span data-slot="toast-title">Merged without the queue</span><span data-slot="toast-description">You bypassed required checks as an admin. This is in the audit log.</span></span></div>
+<div data-slot="toast" data-type="error" role="alert"><span class="b-toast-icon"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg></span><span class="b-toast-text"><span data-slot="toast-title">Couldn't save settings</span><span data-slot="toast-description">main moved since you opened this page. Your change is kept.</span></span><button data-slot="toast-action">Review</button></div>
+<div data-slot="toast" data-type="success" role="status" style="flex-direction: column; gap: 8px"><span class="b-row" style="width: 100%"><span class="b-toast-icon"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3" r="1.4"/><circle cx="3.5" cy="11" r="1.4"/><circle cx="10.5" cy="7" r="1.4"/><path d="M3.5 4.4v5.2M3.5 4.5c0 2.5 2.5 2.5 5.6 2.5"/></g></svg></span><span class="b-toast-text"><span data-slot="toast-title">#1273 merged</span><span data-slot="toast-description">Batch 1 landed on main</span></span></span><div data-slot="toast-progress" style="width: 64%"></div></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

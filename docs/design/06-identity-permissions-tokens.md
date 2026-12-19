@@ -1,0 +1,79 @@
+# Identity, permissions and tokens
+
+Every request, git command and background effect carries an `Actor`, and every permission decision is one call to `authz::decide(actor, action, resource)`, which is default deny.
+
+## People, owners and roles
+
+An instance is one workspace. Repositories belong to an owner, which is a user or an organization. Organizations are minimal: a name and members who are `owner` or `member`. There are no teams in 1.0 (D22).
+
+| Role | Scope | Can |
+| --- | --- | --- |
+| Instance admin | Instance | Manage users, runners, agents’ API keys and instance settings. Use the emergency merge. |
+| Maintainer | Repository | Everything a member can, plus save settings, manage access and secrets, jump or pause the queue, dismiss reviews, approve runs for untrusted changes, mark landed changes read, release environments. |
+| Member | Repository | Push to branches the branch rules allow, open and review pull requests, manage issues, start sessions, enable auto-merge. |
+| Reader | Repository | Read code, issues and pull requests. Comment if the repository allows it. |
+| Anonymous | Public repositories | Read and clone, only if the instance allows anonymous access. It is off by default (OP-1). |
+
+A repository’s baseline (“everyone signed in can read”) is a setting stored in the database, not in the repo.
+
+## Actors
+
+```rust
+enum Actor {
+  User    { user },
+  Token   { user, token, scopes },
+  Session { session, agent, principal: user, grants },
+  Reviewer { session, agent, repo },   // review session started by Braid
+  Job     { job, trust_tier, repo, permissions },
+  DeployKey { key, repo, write: bool },
+  Braid   { component },   // queue, restack, gc, settings
+  Anonymous,
+}
+```
+
+The decision is always the intersection of what the principal’s role allows, what the credential’s scopes allow, and what the context grants (a session’s branch scope, a job’s declared permissions). Nothing an actor holds can exceed its principal (WA-15, CI-12). Effects caused by an event run as the actor who caused it, so a merge’s side effects run as the merger (MQ-14).
+
+## The decision table
+
+`braid-authz` defines a closed `Action` enum (about 120 variants, for example `RefUpdate`, `PullApprove`, `QueueJump`, `SessionStart`, `SecretWrite`) and one table from `(role, action)` to allow or deny. Scopes and grants then narrow it. Three build-time checks keep it honest:
+
+- Every HTTP route is declared through one macro that requires an `Action` and a resource loader. A route without them does not compile (CI-11, WA-3).
+- Every git and LFS verb maps to an `Action` in one match with no wildcard arm.
+- A table test asserts every cell of `(actor kind x role x scope x action)` against a reference model, and replays every route with every token scope over every transport (WA-2).
+
+Aggregate views (inbox, search, feeds, the pull request list across repositories, fork lists) filter each item through `authz::decide` at read time (WA-14, AD-1).
+
+## Sign-in
+
+| Method | Details |
+| --- | --- |
+| Password | Argon2id. Lockout after repeated failures (the canvas shows “4 tries left before a 15-minute pause”). A password never authenticates git, LFS or the API (WA-4). |
+| Two-factor | TOTP with single-use steps, and recovery codes. “Trust this browser for 30 days” is a separate device cookie. |
+| Passkeys | WebAuthn, usable as the only factor. |
+| Identity provider | OpenID Connect only. Discovery and token calls go through the filtered outbound client. Signing in never changes an account’s enabled state (AD-6). |
+| Device approval | The CLI and attached agents show a code, and the person approves it at `/login/device` after seeing client, device, address and requested scopes. |
+| Invites | Sign-up is closed by default. Admins issue single-use invite links. |
+
+Web sessions last 30 days, are bound to a cookie with `HttpOnly`, `Secure` and `SameSite=Lax`, and are listed and revocable under account security. State-changing routes require a CSRF token. Request bodies are parsed into exact types, so a scalar field rejects an array (WA-7).
+
+## Credentials
+
+| Credential | Format and lifetime | Scope |
+| --- | --- | --- |
+| Access token | `brd_pat_` plus 256 random bits. Stored as a hash. Optional expiry. | A set of scopes such as `repo:read`, `repo:write`, `queue`, `sessions:start`, `sessions:attach`, `inbox:read`, `checks:write`, `admin`. Optionally limited to named repositories. |
+| SSH key | Ed25519 or ECDSA. RSA below 3072 bits is refused. | Git only. Marked for auth, signing or both. |
+| Deploy key | SSH key bound to one repository | Read, or read and write. |
+| Session credential | Minted when a session starts, dies when it ends | The session’s grants: repository, branch scope, push rule. |
+| Job token | Minted per job, a lease | Policy allowlist, intersected with the job’s declared permissions and the trigger’s trust tier. |
+| Runner credential | Issued at registration, rotatable | Runner protocol only. |
+| LFS and download tokens | Seconds to minutes, one object and one verb | Re-checked against live permissions on use. |
+
+Every credential type has a purpose tag checked on use, at least 128 bits of entropy, a row the owner can see and revoke, and constant-time comparison (WA-6, RS-1). Secrets are write-only everywhere: the API reports that a secret is set and never returns it (WH-6).
+
+## Commit identity and signing
+
+Braid verifies SSH signatures on commits against registered signing keys and shows “Verified”. GPG signatures are shown as unverified in 1.0 (D24).
+
+Braid holds an instance signing key in its keyring. It signs every commit Braid itself creates: web edits, squash and rebase commits made by the queue, restacks and reverts. For pushes by sessions, Braid records a signed attestation in the ref log entry (repository, ref, old and new OID, session, principal). The UI line “Signed by Braid for session s-2291” reads that attestation. A branch rule that requires signed commits accepts a verified user signature, a Braid signature or a Braid attestation.
+
+Web commits use the account’s commit email, which defaults to a no-reply address of the form `name@users.<instance host>`.

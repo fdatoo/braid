@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Two-factor</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="b-center mid" style="min-height: 800px">
+<div class="b-stack" style="width: 380px; gap: 18px; align-items: center; text-align: center">
+<div class="b-empty-art" style="width: 48px; height: 48px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--b-panel); border: 1px solid var(--b-line)"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.5-2.3 5.8-5 7-2.7-1.2-5-3.5-5-7v-4z"/></svg></div>
+<h1 class="b-h2">Enter your code</h1>
+<p class="b-muted">From your authenticator app for jonas.</p>
+<div data-slot="otp-input" class="b-row" style="gap: 8px"><input aria-label="Six digit code" value="4810" style="position: absolute; opacity: 0; width: 1px; height: 1px">
+<span data-slot="otp-input-slot" aria-hidden="true">4</span>
+<span data-slot="otp-input-slot" aria-hidden="true">8</span>
+<span data-slot="otp-input-slot" aria-hidden="true">1</span>
+<span data-slot="otp-input-separator" class="b-faint">–</span>
+<span data-slot="otp-input-slot" aria-hidden="true">0</span>
+<span data-slot="otp-input-slot" data-active="" aria-hidden="true"></span>
+<span data-slot="otp-input-slot" aria-hidden="true"></span>
+</div>
+<span class="ds-tag">OTPInput · data-active · submits itself on the sixth digit</span>
+<label class="b-choice" style="text-align: left"><button data-slot="checkbox" role="checkbox" aria-checked="true" data-checked=""><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></button><span>Trust this browser for 30 days</span></label>
+<div class="b-row b-faint" style="gap: 16px; font-size: 12px"><a href="#">Use a recovery code</a><a href="SignIn.dc.html">Back</a></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 800}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

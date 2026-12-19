@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sign in</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="b-center mid" style="min-height: 800px">
+<div class="b-stack" style="width: 360px; gap: 20px">
+<div class="b-row" style="gap: 10px; justify-content: center"><svg viewBox="0 0 20 20" width="28" height="28" aria-hidden="true"><path d="M6 2c0 5 8 5 8 8s-8 3-8 8M14 2c0 5-8 5-8 8s8 3 8 8" fill="none" stroke="var(--b-accent)" stroke-width="2" stroke-linecap="round"/></svg><span class="b-h2">braid.local</span></div>
+<div class="b-banner" data-tone="danger" role="alert"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg><span>That username and password don't match. <span class="b-muted">4 tries left before a 15-minute pause.</span></span></div>
+<form class="b-stack" style="gap: 14px" aria-label="Sign in">
+<div data-slot="field" data-invalid=""><label data-slot="field-label" for="lu">Username or email</label><input data-slot="input" id="lu" value="jonas" autocomplete="username"></div>
+<div data-slot="field" data-invalid=""><div class="b-row"><label data-slot="field-label" for="lp">Password</label><a class="b-spacer b-faint" href="#" style="font-size: 12px">Forgot?</a></div><div data-slot="input-group"><input data-slot="input" id="lp" type="password" value="hunter22" autocomplete="current-password"><button type="button" data-slot="button" data-size="sm" data-variant="ghost" data-icon="" aria-label="Show password"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/></svg></button></div><span data-slot="field-error"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg> Caps Lock is on</span></div>
+<a data-slot="button" data-variant="solid" data-size="lg" href="TwoFactor.dc.html" style="width: 100%">Sign in</a>
+</form>
+<div class="b-row b-faint" style="gap: 10px"><span class="b-sep" style="flex: 1"></span>or<span class="b-sep" style="flex: 1"></span></div>
+<div class="b-stack" style="gap: 8px"><button data-slot="button" data-size="lg" style="width: 100%"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="11" r="2.5"/><path d="M6.8 9.2L13 3M11 5l1.5 1.5M9.5 6.5L11 8"/></svg> Sign in with a passkey</button><button data-slot="button" data-size="lg" style="width: 100%"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"/></svg> Sign in with your identity provider</button></div>
+<p class="b-faint" style="text-align: center; font-size: 12px">This instance doesn't allow sign-ups. Ask an admin for an invite.</p>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 800}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

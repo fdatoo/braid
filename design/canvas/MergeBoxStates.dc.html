@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Merge box states</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="ds">
+<header class="b-stack" style="gap: 8px"><span class="b-eyebrow">features/pull/merge-box.tsx · state comes from the queue, not the page</span><h1 class="b-h1" style="font-size: 28px">Merge box, every state</h1><p class="b-muted" style="max-width: 760px">One component, driven by a single <code>mergeState</code> from the server. The primary button always does the safest useful thing; anything riskier lives in the menu beside it.</p></header>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start">
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">blocked · review</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon bad"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">Changes requested</b><span class="b-muted">jonas · 1 approval required</span></span></div><div class="b-mb-row"><span class="b-mb-icon ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span><b style="font-weight: 500">6 of 6 checks passed</b></div><div class="b-mb-foot"><button data-slot="button" data-variant="solid"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg> Merge when ready</button><span class="b-faint">Waits for review</span></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">blocked · checks running</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span><b style="font-weight: 500">Approved by aiko</b></div><div class="b-mb-row"><span class="b-mb-icon"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">5 of 6 checks passed</b><span class="b-muted">e2e-queue · 4m</span></span></div><div class="b-mb-foot"><button data-slot="button" data-variant="solid"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg> Merge when ready</button><span class="b-faint">Joins after e2e-queue</span></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">failing checks</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span><b style="font-weight: 500">Approved by aiko</b></div><div class="b-mb-row"><span class="b-mb-icon"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg></span><span class="b-stack" style="gap: 2px; flex: 1"><b style="font-weight: 500">lint failed</b><span class="b-muted">3 errors in queue/batcher.go</span></span><button data-slot="button" data-size="sm"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 2.5V5M6 9h.1M10 9h.1M6 11h4"/></svg> Fix with agent</button></div><div class="b-mb-foot"><button data-slot="button" data-variant="solid" data-disabled="" disabled>Merge when ready</button><button data-slot="button" data-size="sm" data-variant="ghost">Re-run failed</button></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">ready</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span><b style="font-weight: 500">Approved · 6 of 6 checks passed</b></div><div class="b-mb-foot"><button data-slot="button" data-variant="solid"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg> Add to merge queue</button><button data-slot="button" data-icon="" aria-label="Merge options"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button><span class="b-faint">Squash into main</span></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">queued</span>
+<div class="b-mergebox" style="border-color: color-mix(in srgb, var(--b-accent) 45%, transparent)"><div class="b-mb-row"><span class="b-mb-icon acc"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><path d="M2 3.5h7M2 7h7M2 10.5h4.5"/><circle cx="10.5" cy="10" r="2.5"/><path d="M10.5 8.8V10l.8.6"/></g></svg></span><span class="b-stack" style="gap: 6px; flex: 1"><b style="font-weight: 500">3rd in the merge queue</b><span class="b-muted">Waiting for batch 1 · then batch 2 with #1279</span><div data-slot="progress-track"><div data-slot="progress-indicator" style="--progress-value: 35%"></div></div></span></div><div class="b-mb-foot"><a data-slot="button" href="MergeQueue.dc.html">Open queue</a><button data-slot="button" data-variant="ghost">Remove from queue</button></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">queued · dry run</span>
+<div class="b-mergebox"><div class="b-banner flat" data-tone="warning"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg><span>Dry run is on: this will be tested but never merged.</span></div><div class="b-mb-row"><span class="b-mb-icon acc"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><path d="M2 3.5h7M2 7h7M2 10.5h4.5"/><circle cx="10.5" cy="10" r="2.5"/><path d="M10.5 8.8V10l.8.6"/></g></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">Testing in batch 2</b><span class="b-muted">Result will be reported here</span></span></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">ejected</span>
+<div class="b-mergebox" style="border-color: color-mix(in srgb, var(--b-danger) 45%, transparent)"><div class="b-mb-row"><span class="b-mb-icon bad"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 10l5-6.5 5 6.5zM3 13h10"/></svg></span><span class="b-stack" style="gap: 2px; flex: 1"><b style="font-weight: 500">Ejected from the queue</b><span class="b-muted">Bisect found this change broke e2e-queue with #1279 ahead of it.</span></span></div><div class="b-mb-foot"><a data-slot="button" href="PipelineRun.dc.html">See failure</a><button data-slot="button"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 2.5V5M6 9h.1M10 9h.1M6 11h4"/></svg> Start a session to fix</button><button data-slot="button" data-variant="ghost">Requeue</button></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">conflicts</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon bad"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">Conflicts with main</b><span class="b-muted">2 files: queue/store.go, docs/merge-queue.md</span></span></div><div class="b-mb-foot"><a data-slot="button" href="Conflicts.dc.html">Resolve</a><button data-slot="button"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 2.5V5M6 9h.1M10 9h.1M6 11h4"/></svg> Ask an agent</button><span class="b-spacer b-faint b-mono" style="font-size: 12px">braid co 1276 --rebase</span></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">behind · update required</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon warn"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.5M2.5 2.5v3h3M8 5v3l2 1.5"/></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">3 commits behind main</b><span class="b-muted">The queue tests against main anyway; updating is optional.</span></span></div><div class="b-mb-foot"><button data-slot="button" data-variant="solid"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg> Add to merge queue</button><button data-slot="button">Update branch</button></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">queue paused</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon warn"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">Merge queue is paused</b><span class="b-muted">By mira · "release freeze until Friday"</span></span></div><div class="b-mb-foot"><button data-slot="button" data-variant="solid">Queue anyway</button><span class="b-faint">Tests now, merges on resume</span></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">merged</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon acc"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3" r="1.4"/><circle cx="3.5" cy="11" r="1.4"/><circle cx="10.5" cy="7" r="1.4"/><path d="M3.5 4.4v5.2M3.5 4.5c0 2.5 2.5 2.5 5.6 2.5"/></g></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">Merged in batch 41</b><span class="b-muted">With #1262 · 3e8a1f0 on main · 1d</span></span></div><div class="b-mb-foot"><button data-slot="button"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/></svg> Delete branch</button><button data-slot="button" data-variant="ghost">Revert</button></div></div></div>
+
+<div class="b-stack" style="gap: 6px"><span class="ds-tag">closed</span>
+<div class="b-mergebox"><div class="b-mb-row"><span class="b-mb-icon bad"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-danger)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M9 3l3 3M12 3L9 6"/></g></svg></span><span class="b-stack" style="gap: 2px"><b style="font-weight: 500">Closed without merging</b><span class="b-muted">By lea · 3 months ago</span></span></div><div class="b-mb-foot"><button data-slot="button">Reopen</button><button data-slot="button" data-variant="ghost">Restore branch</button></div></div></div>
+</div>
+<section class="ds-cell"><b style="font-weight: 500">Merge options menu</b>
+<div data-slot="menu-content" role="menu" style="width: 320px">
+<div data-slot="menu-radio-item" role="menuitemradio" aria-checked="true" data-checked="" data-highlighted="">Squash and merge<span data-slot="menu-item-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span></div>
+<div data-slot="menu-radio-item" role="menuitemradio" aria-checked="false">Rebase and merge</div>
+<div data-slot="menu-separator" role="separator"></div>
+<div data-slot="menu-item" role="menuitem"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z"/></svg> Jump the queue…<span data-slot="menu-shortcut">maintainers</span></div>
+<div data-slot="menu-item" role="menuitem" data-destructive=""><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg> Merge now, bypass the queue…</div>
+</div></section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 1500}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

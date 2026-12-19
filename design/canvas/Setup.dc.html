@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>First-run setup</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="b-center" style="min-height: 900px; padding-top: 64px">
+<div class="b-stack" style="width: 640px; gap: 24px">
+<div class="b-row" style="gap: 10px"><svg viewBox="0 0 20 20" width="24" height="24" aria-hidden="true"><path d="M6 2c0 5 8 5 8 8s-8 3-8 8M14 2c0 5-8 5-8 8s8 3 8 8" fill="none" stroke="var(--b-accent)" stroke-width="2" stroke-linecap="round"/></svg><span class="b-h2">Set up Braid</span><span class="b-spacer b-faint">Step 3 of 4</span></div>
+<ol class="b-row" style="list-style: none; margin: 0; padding: 0; gap: 6px" aria-label="Steps">
+<li class="b-grow" style="height: 4px; border-radius: 4px; background: var(--b-accent)"></li><li class="b-grow" style="height: 4px; border-radius: 4px; background: var(--b-accent)"></li><li class="b-grow" style="height: 4px; border-radius: 4px; background: var(--b-accent)"></li><li class="b-grow" style="height: 4px; border-radius: 4px; background: var(--b-line)"></li>
+</ol>
+<div class="b-row b-faint" style="font-size: 12px; justify-content: space-between"><span class="ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg> Admin account</span><span class="ok"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg> Instance URL</span><span style="color: var(--b-text)">Runners</span><span>Agents</span></div>
+<div class="b-stack" style="gap: 6px"><h1 class="b-h1">Where should pipelines and sessions run?</h1><p class="b-muted">Runners execute pipelines, the merge queue and hosted agent sessions in sandboxes. You can add more later.</p></div>
+<div class="b-stack" style="gap: 10px" role="radiogroup" aria-label="Runner">
+<label class="b-choice b-card" style="padding: 14px; border-color: var(--b-accent); background: var(--b-accent-soft)"><button data-slot="radio" role="radio" aria-checked="true" data-checked=""></button><span><b style="font-weight: 500">On this machine</b><span class="b-muted">Uses gVisor sandboxes. Good for one person or a small team.</span></span></label>
+<label class="b-choice b-card" style="padding: 14px"><button data-slot="radio" role="radio" aria-checked="false"></button><span><b style="font-weight: 500">On other machines</b><span class="b-muted">Install <code>braid runner</code> there and register it with a token.</span></span></label>
+<label class="b-choice b-card" style="padding: 14px"><button data-slot="radio" role="radio" aria-checked="false"></button><span><b style="font-weight: 500">Skip for now</b><span class="b-muted">Code review and issues work; pipelines, the queue and sessions wait.</span></span></label>
+</div>
+<div class="b-card"><div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>gVisor runsc found</span><span class="t">0.2026.12</span></div><div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Disk for checkouts</span><span class="t">412 GB free</span></div><div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg><span>Network isolation needs <code>CAP_NET_ADMIN</code></span><a class="b-spacer acc" href="#" style="font-size: 12px">How to fix</a></div></div>
+<div class="b-row"><button data-slot="button" data-variant="ghost">Back</button><button data-slot="button" data-variant="solid" class="b-spacer">Continue</button></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

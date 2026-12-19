@@ -1,0 +1,16 @@
+[workspace]
+members = ["crates/*", "crates/braid-rt/rt-tokio", "crates/braid-rt/rt-sim"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+
+# Pure cores may use braid-types. Keep braid-rt, braid-db-*, braid-blob,
+# braid-net, braid-api and tokio out of their dependency graphs.
+[workspace.dependencies]
+braid-types = { path = "crates/braid-types" }
+
+[workspace.lints.rust]
+missing_docs = "warn"

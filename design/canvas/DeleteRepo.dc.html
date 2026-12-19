@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Delete repository</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="alert-dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center mid">
+<div data-slot="alert-dialog-content" role="alertdialog" aria-modal="true" aria-labelledby="dr" aria-describedby="drd" style="width: min(480px, 100%)">
+<div class="b-dialog-body">
+<div class="b-row"><span class="bad"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/></svg></span><h2 data-slot="alert-dialog-title" id="dr">Delete jonas/braid?</h2></div>
+<p data-slot="alert-dialog-description" id="drd">This removes the code, 418 issues, 1,290 pull requests, 9 releases and every session log. Forks keep their copies. It can't be undone.</p>
+<div class="b-banner" data-tone="warning"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg><span class="b-muted">2 sessions are running and 9 changes are in the merge queue. They stop now.</span></div>
+<div data-slot="field" data-focused=""><label data-slot="field-label" for="dc">Type <span class="b-mono" style="color: var(--b-text)">jonas/braid</span> to confirm</label><input data-slot="input" id="dc" value="jonas/bra"></div>
+</div>
+<div class="b-dialog-foot"><a data-slot="alert-dialog-close" data-variant="ghost" href="RepoSettings.dc.html">Cancel</a><button data-slot="alert-dialog-close" data-variant="destructive" data-disabled="" disabled>Delete repository</button></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

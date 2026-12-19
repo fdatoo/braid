@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Overlays</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="ds">
+<header class="b-stack" style="gap: 8px">
+<span class="b-eyebrow">Design system · popups share one surface: --b-float, line-2, --b-shadow-pop</span>
+<h1 class="b-h1" style="font-size: 28px">Overlays</h1>
+<p class="b-muted" style="max-width: 760px">All popups enter and leave through ui-sdk's <code>data-starting-style</code> and <code>data-ending-style</code>, are placed with <code>--anchor-width</code> and <code>--available-height</code>, and close on Esc and outside click. Shown open here.</p>
+</header>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start">
+<section class="ds-cell">
+<b style="font-weight: 500">Menu</b>
+<div class="b-row"><button data-slot="menu-trigger" data-variant="" class="b-row" style="all: unset; display: inline-flex; gap: 6px; align-items: center; cursor: pointer"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/></svg> <span class="b-muted">Pull request actions</span></button></div>
+<div data-slot="menu-content" role="menu" style="width: 260px">
+<div data-slot="menu-item" role="menuitem" data-highlighted=""><span data-slot="menu-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1 1 0 0 0 10 2.5H3.5a1 1 0 0 0-1 1V10a1 1 0 0 0 1 1H5"/></svg></span>Copy checkout command<span data-slot="menu-shortcut">⌘⇧.</span></div>
+<div data-slot="menu-item" role="menuitem"><span data-slot="menu-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5"/></svg></span>Change target branch</div>
+<div data-slot="menu-item" role="menuitem"><span data-slot="menu-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg></span>Start a session…<span data-slot="menu-item-indicator" style="color: var(--b-text-3)"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span></div>
+<div data-slot="menu-separator" role="separator"></div>
+<div data-slot="menu-group-label">Notifications</div>
+<div data-slot="menu-checkbox-item" role="menuitemcheckbox" aria-checked="true" data-checked="">Subscribed<span data-slot="menu-item-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span></div>
+<div data-slot="menu-separator" role="separator"></div>
+<div data-slot="menu-item" role="menuitem" data-destructive=""><span data-slot="menu-item-icon" style="color: inherit"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span>Close pull request</div>
+</div>
+<span class="ds-tag">Menu · MenuItem[data-highlighted | data-destructive] · MenuCheckboxItem · MenuSub · MenuShortcut</span>
+</section>
+
+<section class="ds-cell">
+<b style="font-weight: 500">Select</b>
+<button data-slot="select-trigger" aria-haspopup="listbox" aria-expanded="true" style="width: 220px; border-color: var(--b-accent)"><span data-slot="select-value">Bisect the batch</span><span data-slot="select-arrow"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></span></button>
+<div data-slot="select-content" role="listbox" style="width: 260px">
+<div data-slot="select-item" role="option" aria-selected="true" data-selected="" data-highlighted="">Bisect the batch<span data-slot="select-item-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span></div>
+<div data-slot="select-item" role="option">Eject the whole batch</div>
+<div data-slot="select-item" role="option">Retest each change alone</div>
+</div>
+<span class="ds-tag">Select · SelectTrigger · SelectContent · SelectItem · SelectItemIndicator</span>
+<b style="font-weight: 500; padding-top: 8px">Tooltip</b>
+<div class="b-row" style="gap: 12px"><button data-slot="button" data-icon="" aria-label="Copy"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1 1 0 0 0 10 2.5H3.5a1 1 0 0 0-1 1V10a1 1 0 0 0 1 1H5"/></svg></button><span data-slot="tooltip-content" role="tooltip">Copy SHA <kbd>C</kbd></span></div>
+<span class="ds-tag">Tooltip · TooltipContent · TooltipShortcut · 500ms delay, instant once one is open</span>
+</section>
+
+<section class="ds-cell">
+<b style="font-weight: 500">Combobox <span class="b-faint" style="font-weight: 400">assignee, label and reviewer pickers</span></b>
+<div data-slot="combobox-content" role="dialog" style="width: 280px; padding: 0 4px 4px">
+<input data-slot="combobox-input" aria-label="Assign to" placeholder="Assign to…" value="cl">
+<div data-slot="combobox-group-label">Agents</div>
+<div data-slot="combobox-item" role="option" data-highlighted=""><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span>Claude Code<span class="b-faint" style="margin-left: auto; font-size: 12px">hosted</span></div>
+<div data-slot="combobox-group-label">People</div>
+<div data-slot="combobox-item" role="option" aria-selected="true" data-selected=""><span data-slot="avatar" style="background: var(--b-p5)" title="lea"><span data-slot="avatar-fallback">L</span></span><span>c<b style="font-weight: 600">l</b>…lea</span><span data-slot="combobox-item-indicator"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span></div>
+<div data-slot="combobox-create" class="b-row b-faint" style="min-height: 30px; padding: 0 8px"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg> Invite “cl”</div>
+</div>
+<span class="ds-tag">Combobox · ComboboxInput · ComboboxGroup · ComboboxItem · ComboboxCreate · text-match highlights</span>
+</section>
+
+<section class="ds-cell">
+<b style="font-weight: 500">Popover</b>
+<div data-slot="popover-content" role="dialog" style="width: 300px; display: flex; flex-direction: column; gap: 10px">
+<span data-slot="popover-title" class="b-h3">Display</span>
+<div class="b-prop"><span>Grouping</span><button data-slot="select-trigger" style="width: 130px; min-height: 26px"><span data-slot="select-value">Status</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-prop"><span>Ordering</span><button data-slot="select-trigger" style="width: 130px; min-height: 26px"><span data-slot="select-value">Priority</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+<div class="b-prop"><span>Show empty groups</span><button data-slot="switch" role="switch" aria-checked="false" aria-label="Show empty groups"><span data-slot="switch-thumb"></span></button></div>
+</div>
+<span class="ds-tag">Popover · PopoverTitle · non-modal, focus moves in</span>
+</section>
+
+<section class="ds-cell">
+<b style="font-weight: 500">Hover card</b>
+<div data-slot="hover-card-content" style="width: 300px; display: flex; flex-direction: column; gap: 8px">
+<div class="b-row"><span data-slot="avatar" data-size="lg" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span><span class="b-stack" style="gap: 0"><b style="font-weight: 500">mira</b><span class="b-faint">Maintainer · braid</span></span></div>
+<span class="b-muted">3 open pull requests · 1 session running</span>
+<span class="b-faint" style="font-size: 12px">Local time 14:20</span>
+</div>
+<span class="ds-tag">HoverCard · on @mentions, avatars, #refs and BRD- ids</span>
+</section>
+
+<section class="ds-cell">
+<b style="font-weight: 500">Toast</b>
+<div data-slot="toast-region" style="width: 100%">
+<div data-slot="toast" data-type="success" role="status"><span class="b-toast-icon"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="b-toast-text"><span data-slot="toast-title">#1284 added to the merge queue</span><span data-slot="toast-description">Position 3 · batch 2</span></span><button data-slot="toast-action">Undo <kbd>Z</kbd></button></div>
+<div data-slot="toast" data-type="error" role="alert"><span class="b-toast-icon"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg></span><span class="b-toast-text"><span data-slot="toast-title">Couldn't save settings</span><span data-slot="toast-description">main moved since you opened the page.</span></span><button data-slot="toast-action">Review</button></div>
+<div data-slot="toast" data-type="loading" role="status"><span class="b-toast-icon"><span data-slot="spinner" style="display: inline-block"></span></span><span class="b-toast-text"><span data-slot="toast-title">Starting Claude Code…</span><span data-slot="toast-description">Checking out BRD-425 on a runner</span></span></div>
+</div>
+<span class="ds-tag">ToastRegion bottom-right · Toast[data-type] · ToastAction · toast() from anywhere</span>
+</section>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start">
+<section class="ds-cell" style="gap: 14px">
+<b style="font-weight: 500">Dialog</b>
+<div style="position: relative; padding: 28px; border-radius: 8px; overflow: hidden; display: flex; justify-content: center">
+<div data-slot="dialog-backdrop" aria-hidden="true"></div>
+<div data-slot="dialog-content" role="dialog" aria-modal="true" aria-labelledby="d1" style="width: 100%">
+<div class="b-dialog-head"><span class="b-mono b-faint" style="font-size: 12px">braid</span><span class="b-faint">›</span><h2 data-slot="dialog-title" id="d1">New issue</h2><button data-slot="dialog-close" class="b-spacer" style="all: unset; cursor: pointer; color: var(--b-text-3); margin-left: auto" aria-label="Close"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+<div class="b-dialog-body"><input data-slot="input" aria-label="Title" placeholder="Issue title" style="border: 0; padding: 0; font-size: 16px; background: none"><span class="b-muted">Add description…</span></div>
+<div class="b-dialog-foot"><span class="b-faint b-spacer" style="margin-left: 0; margin-right: auto">Create more</span><button data-slot="button" data-variant="solid">Create issue <kbd style="background: transparent; color: inherit; border-color: currentColor">⌘⏎</kbd></button></div>
+</div>
+</div>
+<span class="ds-tag">Dialog · DialogBackdrop · DialogContent · DialogTitle · DialogClose · focus trapped, Esc closes</span>
+</section>
+<section class="ds-cell" style="gap: 14px">
+<b style="font-weight: 500">Alert dialog</b>
+<div style="position: relative; padding: 28px; border-radius: 8px; overflow: hidden; display: flex; justify-content: center">
+<div data-slot="alert-dialog-backdrop" aria-hidden="true"></div>
+<div data-slot="alert-dialog-content" role="alertdialog" aria-modal="true" aria-labelledby="d2">
+<div class="b-dialog-body">
+<h2 data-slot="alert-dialog-title" id="d2">Stop this session?</h2>
+<p data-slot="alert-dialog-description">Claude Code loses anything it hasn't pushed. The branch and its 2 commits stay.</p>
+</div>
+<div class="b-dialog-foot"><button data-slot="alert-dialog-close" data-variant="ghost">Keep running</button><button data-slot="alert-dialog-close" data-variant="destructive">Stop session</button></div>
+</div>
+</div>
+<span class="ds-tag">AlertDialog · or await confirm() from @ui-sdk/solid/alert-dialog · the safe action gets focus</span>
+</section>
+</div>
+
+<section class="ds-cell" style="gap: 14px">
+<b style="font-weight: 500">Command <span class="b-faint" style="font-weight: 400">⌘K, everywhere · src/features/command/</span></b>
+<div data-slot="command" style="max-width: none">
+<div class="b-row" style="border-bottom: 1px solid var(--b-line); padding-left: 14px"><span class="b-badge b-mono">#1284</span><input data-slot="command-input" aria-label="Command" value="mer" style="border: 0"></div>
+<div data-slot="command-list" role="listbox">
+<div data-slot="command-group-label">This pull request</div>
+<div data-slot="command-item" role="option" data-highlighted=""><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="8" r="1.5"/><path d="M4 5v6M4 5c0 3 3 3 6.5 3"/></svg></span><span><b style="font-weight: 600">Mer</b>ge when ready</span><span data-slot="command-shortcut">⇧M</span></div>
+<div data-slot="command-item" role="option" data-disabled="" style="opacity: 1"><span data-slot="command-item-icon"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg></span><span class="b-muted">Add to <b style="font-weight: 600">mer</b>ge queue now</span><span data-slot="command-shortcut" style="font-family: var(--b-font)">Blocked by 1 review</span></div>
+</div>
+<div data-slot="command-status"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>⏎</kbd> run</span><span class="b-spacer"><kbd>Tab</kbd> ask instead</span></div>
+</div>
+<span class="ds-tag">Command · CommandInput · CommandList · CommandGroupLabel · CommandItem · CommandShortcut · CommandStatus · CommandPage for nested pickers</span>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 1640}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

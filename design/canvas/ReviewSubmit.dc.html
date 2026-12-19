@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Submit review</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="b-stage" style="min-height: 760px">
+<div class="b-ghost" aria-hidden="true" style="opacity: .45"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div></div></div>
+<div class="b-row" style="position: absolute; right: 20px; top: 10px"><button data-slot="popover-trigger" data-variant="solid" aria-expanded="true">Finish review <span class="b-badge" style="background: rgb(0 0 0 / .15); color: inherit">2</span></button></div>
+<div data-slot="popover-content" role="dialog" aria-labelledby="rv" style="position: absolute; right: 20px; top: 52px; width: 440px; padding: 0">
+<div class="b-dialog-body" style="gap: 12px">
+<h2 data-slot="popover-title" id="rv" class="b-h3">Review #1284</h2>
+<textarea data-slot="textarea" aria-label="Summary" style="min-height: 96px">Batching looks right. Two small things inline; the order fix Claude Code suggested should go in before this queues.</textarea>
+<div class="b-stack" style="gap: 6px" role="radiogroup" aria-label="Verdict">
+<label class="b-choice b-card" style="padding: 10px"><button data-slot="radio" role="radio" aria-checked="false"></button><span><b style="font-weight: 500">Comment</b><span class="b-muted">Feedback without a verdict.</span></span></label>
+<label class="b-choice b-card" style="padding: 10px"><button data-slot="radio" role="radio" aria-checked="false"></button><span><b style="font-weight: 500">Approve</b><span class="b-muted">Counts toward the 1 required approval.</span></span></label>
+<label class="b-choice b-card" style="padding: 10px; border-color: var(--b-accent)"><button data-slot="radio" role="radio" aria-checked="true" data-checked=""></button><span><b style="font-weight: 500">Request changes</b><span class="b-muted">Blocks merging until you approve or dismiss.</span></span></label>
+</div>
+<div class="b-row b-faint" style="font-size: 12px"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg> 2 pending comments will be posted</div>
+</div>
+<div class="b-dialog-foot"><button data-slot="button" data-variant="ghost">Discard review</button><button data-slot="button" data-variant="solid">Submit review <kbd style="background: transparent; color: inherit; border-color: currentColor">⌘⏎</kbd></button></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

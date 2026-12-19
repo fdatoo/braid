@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Data display</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="ds">
+<header class="b-stack" style="gap: 8px">
+<span class="b-eyebrow">Design system · src/components/</span>
+<h1 class="b-h1" style="font-size: 28px">Data display and feedback</h1>
+<p class="b-muted" style="max-width: 760px">Braid's own components. They use ui-sdk where there is behaviour (Avatar, Timeline, Progress, Listbox for keyboard rows) and plain markup with <code>b-*</code> classes where there isn't.</p>
+</header>
+
+<section class="ds-sec">
+<h2>List rows <small>components/list-row.tsx · keyboard via @ui-sdk/solid/listbox</small></h2>
+<div class="b-card" style="overflow: hidden">
+<div class="b-group"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-info)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5H7z" fill="var(--b-info)"/></svg> In review <span class="b-count">2</span><span class="b-spacer b-faint" style="font-weight: 400">group header · components/list-group.tsx</span></div>
+<div class="b-item" data-highlighted=""><span class="b-st"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="var(--b-text-2)"><rect x="1.5" y="8" width="2.6" height="4.5" rx=".6"/><rect x="5.7" y="5" width="2.6" height="7.5" rx=".6"/><rect x="9.9" y="2" width="2.6" height="10.5" rx=".6"/></g></svg></span><span class="b-id">BRD-412</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-info)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 1 1-3.5 3.5H7z" fill="var(--b-info)"/></svg><span class="b-title">Batch compatible changes in the merge queue</span><span class="b-meta"><span class="b-pill">merge-queue</span><span class="b-mono">#1284</span><span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span><span>38m</span></span></div>
+<div class="b-item" data-selected=""><span class="b-st"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="1" width="12" height="12" rx="3" fill="var(--b-danger)"/><path d="M7 3.8v4M7 10v.1" stroke="#1E0C0A" stroke-width="1.6" stroke-linecap="round"/></svg></span><span class="b-id">BRD-421</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5"/><path d="M7 3.5a3.5 3.5 0 0 1 0 7z" fill="var(--b-warning)"/></svg><span class="b-title">Restack stacked pull requests when the parent merges</span><span class="b-meta"><span class="b-badge" data-tone="accent"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg> live</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span>12m</span></span></div>
+<div class="b-item"><span class="b-id" style="width: 52px">#1279</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-success)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M10.5 9V6a1.8 1.8 0 0 0-1.8-1.8H7"/></g></svg><span class="b-title">Stream pipeline logs instead of polling</span><span class="b-meta"><span class="b-mono">aiko/log-stream</span><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-mono"><span class="ok">+212</span> <span class="bad">−140</span></span><span data-slot="avatar" style="background: var(--b-p3)" title="aiko"><span data-slot="avatar-fallback">A</span></span><span>5h</span></span></div>
+<div class="b-item"><span class="b-id" style="width: 52px">s-2304</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-title">Restack stacked pull requests · BRD-421</span><span class="b-meta"><span class="b-badge" data-tone="warning">Waiting on you</span><span>hosted</span><span>12m</span></span></div>
+</div>
+<span class="ds-tag">.b-item[data-highlighted] keyboard focus · [data-selected] multi-select (X) · 40px rows</span>
+</section>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start">
+<section class="ds-cell">
+<b style="font-weight: 500">Avatar</b>
+<div class="b-row" style="gap: 12px"><span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span><span data-slot="avatar" data-size="lg" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><span data-slot="avatar" data-size="xl" style="background: var(--b-p3)" title="aiko"><span data-slot="avatar-fallback">A</span></span><span data-slot="avatar" data-agent="" data-size="lg" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-avstack"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><span data-slot="avatar" style="background: var(--b-p3)" title="aiko"><span data-slot="avatar-fallback">A</span></span><span data-slot="avatar" style="background: var(--b-p5)" title="lea"><span data-slot="avatar-fallback">L</span></span></span></div>
+<span class="b-muted">People are round, agents are square. An agent acting for someone shows both: <span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span> <span class="b-faint">on behalf of</span> <span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span></span>
+<span class="ds-tag">Avatar · AvatarImage · AvatarFallback · data-size sm | lg | xl · data-agent</span>
+</section>
+<section class="ds-cell">
+<b style="font-weight: 500">Badge, pill, label</b>
+<div class="b-row b-wrap"><span class="b-badge" data-tone="success"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-success)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M10.5 9V6a1.8 1.8 0 0 0-1.8-1.8H7"/></g></svg> Open</span><span class="b-badge"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-text-3)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M10.5 7.5v1M10.5 4v1"/></g></svg> Draft</span><span class="b-badge" data-tone="accent"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3" r="1.4"/><circle cx="3.5" cy="11" r="1.4"/><circle cx="10.5" cy="7" r="1.4"/><path d="M3.5 4.4v5.2M3.5 4.5c0 2.5 2.5 2.5 5.6 2.5"/></g></svg> Merged</span><span class="b-badge" data-tone="danger"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-danger)" stroke-width="1.4" stroke-linecap="round"><circle cx="3.5" cy="3.5" r="1.4"/><circle cx="3.5" cy="10.5" r="1.4"/><circle cx="10.5" cy="10.5" r="1.4"/><path d="M3.5 5v4M9 3l3 3M12 3L9 6"/></g></svg> Closed</span><span class="b-badge" data-tone="accent"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><path d="M2 3.5h7M2 7h7M2 10.5h4.5"/><circle cx="10.5" cy="10" r="2.5"/><path d="M10.5 8.8V10l.8.6"/></g></svg> Queued · 3</span></div>
+<div class="b-row b-wrap"><span class="b-pill"><span class="b-dot" style="background: var(--b-accent)"></span>merge-queue</span><span class="b-pill"><span class="b-dot" style="background: var(--b-danger)"></span>bug</span><span class="b-pill"><span class="b-dot" style="background: var(--b-info)"></span>perf</span><span class="b-pill">Cycle 24</span></div>
+<span class="ds-tag">.b-badge[data-tone] states · .b-pill labels and properties</span>
+</section>
+<section class="ds-cell">
+<b style="font-weight: 500">Progress and meter</b>
+<div data-slot="progress" class="b-stack" style="gap: 6px"><div class="b-row"><span data-slot="progress-label">Bisecting batch 2</span><span data-slot="progress-value" class="b-spacer b-faint b-mono">1 of 2</span></div><div data-slot="progress-track"><div data-slot="progress-indicator" style="--progress-value: 50%"></div></div></div>
+<div data-slot="progress" data-indeterminate="" class="b-stack" style="gap: 6px"><span data-slot="progress-label">Cloning repository</span><div data-slot="progress-track"><div data-slot="progress-indicator"></div></div></div>
+<div class="b-stack" style="gap: 6px"><div class="b-row"><span>Session context</span><span class="b-spacer b-faint b-mono">62%</span></div><div data-slot="meter-track"><div data-slot="meter-indicator" style="--meter-value: 62%; background: var(--b-warning)"></div></div></div>
+<span class="ds-tag">Progress · Meter · --progress-value, --meter-value</span>
+</section>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start">
+<section class="ds-cell">
+<b style="font-weight: 500">Diff and review thread</b>
+<div class="b-diff">
+<div class="b-diff-file"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg><span>queue/batcher.go</span><span class="b-spacer"><span class="ok">+15</span> <span class="bad">−4</span></span><label class="b-row b-faint" style="gap: 6px; font-family: var(--b-font)"><button data-slot="checkbox" role="checkbox" aria-checked="false" aria-label="Viewed"></button>Viewed</label></div>
+<div class="b-hunk">@@ -44,3 +44,5 @@ func (q *Queue) NextBatch</div>
+<div class="b-ln d"><span class="n">44</span><span class="s">−</span><span>    return &amp;Batch{Changes: <del>pending[:1]</del>}, nil</span></div>
+<div class="b-ln a"><span class="n">44</span><span class="s">+</span><span>    batch := <ins>&amp;Batch{}</ins></span></div>
+<div class="b-ln a" style="box-shadow: inset 2px 0 var(--b-accent)"><span class="n">45</span><span class="s">+</span><span>    touched := map[string]struct{}{}</span></div>
+<div class="b-thread"><div class="b-comment"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><div class="b-comment-body"><span><b style="font-weight: 500">jonas</b> <span class="b-faint">· 38m</span></span><span>Does order hold for changes touching the same file?</span></div></div></div>
+<div class="b-ln"><span class="n">46</span><span class="s"></span><span>    for _, c := range pending {</span></div>
+</div>
+<span class="ds-tag">components/diff/ · .b-ln.a/.d · ins/del word diff · .b-thread under the line</span>
+</section>
+<section class="ds-cell">
+<b style="font-weight: 500">Checks</b>
+<div class="b-card">
+<div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-mono">build</span><span class="t">1m 12s</span></div>
+<div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="b-mono">unit</span><span class="t">48s</span></div>
+<div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-mono">e2e-queue</span><span class="b-faint">running on runner-2</span><span class="t">4m 02s</span></div>
+<div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-mono">lint</span><a class="b-faint" href="#" style="text-decoration: underline">3 errors</a><span class="t">22s</span></div>
+<div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-3)" stroke-width="1.5"/><circle cx="7" cy="7" r="1.6" fill="var(--b-text-3)"/></svg><span class="b-mono">integration</span><span class="b-faint">queue only</span><span class="t">–</span></div>
+<div class="b-check"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-text-3)" stroke-width="1.5"/><path d="M4.5 7h5" stroke="var(--b-text-3)" stroke-width="1.5" stroke-linecap="round"/></svg><span class="b-mono">docs-preview</span><span class="b-faint">no docs changed</span><span class="t">–</span></div>
+</div>
+<span class="ds-tag">components/checks.tsx · one row per job, links to the run</span>
+<b style="font-weight: 500; padding-top: 6px">Timeline</b>
+<ol data-slot="timeline">
+<li data-slot="timeline-item"><span data-slot="timeline-marker"><span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span></span><span data-slot="timeline-title"><b>mira</b> opened this · yesterday</span><span data-slot="timeline-connector"></span></li>
+<li data-slot="timeline-item"><span data-slot="timeline-marker"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/></svg></span><span data-slot="timeline-title">4 commits pushed</span><span data-slot="timeline-connector"></span></li>
+<li data-slot="timeline-item" data-last="" data-current=""><span data-slot="timeline-marker"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><g fill="none" stroke="var(--b-accent)" stroke-width="1.4" stroke-linecap="round"><path d="M2 3.5h7M2 7h7M2 10.5h4.5"/><circle cx="10.5" cy="10" r="2.5"/><path d="M10.5 8.8V10l.8.6"/></g></svg></span><span data-slot="timeline-title"><b>jonas</b> added this to the merge queue · 2m</span><span data-slot="timeline-connector"></span></li>
+</ol>
+<span class="ds-tag">Timeline · TimelineItem[data-current | data-last] · TimelineMarker · TimelineConnector</span>
+</section>
+</div>
+
+<section class="ds-sec">
+<h2>Feedback <small>banners, empty states, skeletons</small></h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px">
+<div class="ds-cell">
+<div class="b-banner" data-tone="warning" role="status"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg><span><b style="font-weight: 500">The queue is paused.</b> <span class="b-muted">Changes keep testing but nothing merges.</span></span><button data-slot="button" data-size="sm" class="b-spacer">Resume</button></div>
+<div class="b-banner" data-tone="danger" role="alert"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.1"/></svg><span><b style="font-weight: 500">main is failing.</b> <span class="b-muted">e2e-queue broke after #1265.</span></span><a data-slot="button" data-size="sm" class="b-spacer" href="PipelineRun.dc.html">Open run</a></div>
+<div class="b-banner" data-tone="info" role="status"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5v.1"/></svg><span class="b-muted">This branch is 3 commits behind main.</span><button data-slot="button" data-size="sm" class="b-spacer">Update branch</button></div>
+<div class="b-banner" data-tone="accent" role="status"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 2.5V5M6 9h.1M10 9h.1M6 11h4"/></svg><span class="b-muted">Claude Code is working on this issue in <a class="acc" href="Session.dc.html">s-2304</a>.</span></div>
+<span class="ds-tag">components/banner.tsx · data-tone · .flat for full-width page banners</span>
+</div>
+<div class="ds-cell" style="gap: 0">
+<div class="b-empty" style="padding: 24px">
+<div class="b-empty-art"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5l1 2h3l1-2H14"/></svg></div>
+<h2>Inbox zero</h2>
+<p>Reviews, mentions and agent requests land here.</p>
+<div class="b-row"><button data-slot="button">See everything <kbd>⇧A</kbd></button></div>
+</div>
+<div class="b-stack" style="gap: 10px; padding: 12px 0 4px">
+<div class="b-row" style="gap: 12px"><div class="b-skel" style="width: 56px"></div><div class="b-skel" style="width: 14px; height: 14px; border-radius: 50%"></div><div class="b-skel" style="flex: 1"></div><div class="b-skel" style="width: 40px"></div></div>
+<div class="b-row" style="gap: 12px"><div class="b-skel" style="width: 56px"></div><div class="b-skel" style="width: 14px; height: 14px; border-radius: 50%"></div><div class="b-skel" style="flex: .7"></div><div class="b-skel" style="width: 40px"></div></div>
+</div>
+<span class="ds-tag">components/empty-state.tsx · .b-skel rows match the real row's layout</span>
+</div>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 1620}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

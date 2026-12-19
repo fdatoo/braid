@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jump the queue</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-stage" data-theme="{{theme}}" style="">
+<div class="b-ghost" aria-hidden="true"><div class="g-side"></div><div class="g-main"><div class="g-bar" style="width: 30%"></div><div class="g-bar" style="width: 72%"></div><div class="g-bar" style="width: 64%"></div><div class="g-bar" style="width: 80%"></div><div class="g-bar" style="width: 58%"></div><div class="g-bar" style="width: 70%"></div><div class="g-bar" style="width: 44%"></div><div class="g-bar" style="width: 76%"></div></div></div>
+<div data-slot="alert-dialog-backdrop" aria-hidden="true"></div>
+<div class="b-center mid">
+<div data-slot="alert-dialog-content" role="alertdialog" aria-modal="true" aria-labelledby="jq" aria-describedby="jqd" style="width: min(480px, 100%)">
+<div class="b-dialog-body">
+<div class="b-row"><span class="warn"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z"/></svg></span><h2 data-slot="alert-dialog-title" id="jq">Jump #1290 to the front?</h2></div>
+<p data-slot="alert-dialog-description" id="jqd">Batch 1 is cancelled and restarted with #1290 first. 4 changes behind it are retested, which adds about 12 minutes to each.</p>
+<div data-slot="field"><label data-slot="field-label" for="jr">Reason <span class="b-faint" style="font-weight: 400">shown in the queue and the audit log</span></label><input data-slot="input" id="jr" value="Hotfix: sessions leak runner tokens in logs"></div>
+</div>
+<div class="b-dialog-foot"><a data-slot="alert-dialog-close" data-variant="ghost" href="MergeQueue.dc.html">Cancel</a><a data-slot="alert-dialog-close" data-variant="solid" href="MergeQueue.dc.html">Jump the queue</a></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1200, "height": 760}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

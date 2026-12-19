@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sessions</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app b-shell" data-theme="{{theme}}" style="">
+<nav class="b-sidebar" aria-label="Workspace">
+<div class="b-ws"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M6 2c0 5 8 5 8 8s-8 3-8 8M14 2c0 5-8 5-8 8s8 3 8 8" fill="none" stroke="var(--b-accent)" stroke-width="2" stroke-linecap="round"/></svg><strong>braid</strong><a href="Palette.dc.html" data-slot="button" data-variant="ghost" data-size="sm" data-icon="" aria-label="Search" style="margin-left: auto"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></a><a href="NewIssue.dc.html" data-slot="button" data-variant="ghost" data-size="sm" data-icon="" aria-label="New issue"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg></a></div>
+<a class="b-nav" href="Inbox.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9l2-6h8l2 6v4H2zM2 9h3.5l1 2h3l1-2H14"/></svg>Inbox<span class="b-count hot">4</span></a>
+<a class="b-nav" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/></svg>My reviews<span class="b-count">2</span></a>
+<a class="b-nav" href="Issues.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></svg>My issues</a>
+<a class="b-nav" href="Sessions.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg>Sessions<span class="b-count">1</span></a>
+<div class="b-navsec"><span>Repositories</span><a href="NewRepo.dc.html" aria-label="New repository" class="b-faint"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></a></div>
+<a class="b-nav" href="Code.dc.html"><span class="b-repo-chip" style="background: var(--b-accent)" aria-hidden="true"></span><span style="color: var(--b-text)">braid</span><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true" style="margin-left: auto"><path d="M3.5 6L8 10.5 12.5 6"/></svg></a>
+<a class="b-nav sub" href="Code.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg>Code</a>
+<a class="b-nav sub" href="Issues.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>Issues<span class="b-count">18</span></a>
+<a class="b-nav sub" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.5"/><circle cx="4" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M4 5.5v5M12 10.5V7a2 2 0 0 0-2-2H8M9.5 3.5L8 5l1.5 1.5"/></svg>Pull requests<span class="b-count">7</span></a>
+<a class="b-nav sub" href="MergeQueue.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/><path d="M12 11v3M10.5 12.5h3"/></svg>Merge queue<span class="b-count">9</span></a>
+<a class="b-nav sub" href="Sessions.dc.html" aria-current="page"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M9 10h2"/></svg>Sessions</a>
+<a class="b-nav sub" href="Pipelines.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3M11 8h3"/><rect x="5" y="5.5" width="6" height="5" rx="1"/></svg>Pipelines</a>
+<a class="b-nav sub" href="Releases.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z"/><circle cx="5.5" cy="5.5" r=".8" fill="currentColor"/></svg>Releases</a>
+<a class="b-nav sub" href="RepoSettings.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg>Settings</a>
+<a class="b-nav" href="EmptyRepo.dc.html"><span class="b-repo-chip" style="background: var(--b-p2)" aria-hidden="true"></span>braid-cli</a>
+<a class="b-nav" href="Code.dc.html"><span class="b-repo-chip" style="background: var(--b-p3)" aria-hidden="true"></span>docs</a>
+<div class="b-navsec"><span>Views</span></div>
+<a class="b-nav" href="PullRequests.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>Stale reviews</a>
+<a class="b-nav" href="Pipelines.dc.html"><svg class="b-i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>Failing on main</a>
+<a class="b-me" href="AccountSettings.dc.html"><span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span><span>jonas</span><span class="b-spacer b-faint" style="display: inline-flex"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7"/><circle cx="10.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg></span></a>
+</nav>
+<div class="b-main">
+<header class="b-header">
+<div class="b-crumbs"><a href="Code.dc.html">braid</a><span class="s">/</span><b>Sessions</b></div>
+<div class="b-spacer b-row"><span class="b-faint">2 of 3 runner slots in use</span><a data-slot="button" data-variant="solid" href="StartSession.dc.html"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg> Start session <kbd style="background: transparent; color: inherit; border-color: currentColor">⇧S</kbd></a></div>
+</header>
+<div class="b-subbar"><div data-slot="tabs-list" role="tablist" style="border: 0"><button data-slot="tabs-tab" role="tab" aria-selected="true" data-selected="">Active <span class="b-count">3</span></button><button data-slot="tabs-tab" role="tab" aria-selected="false">Mine</button><button data-slot="tabs-tab" role="tab" aria-selected="false">Finished</button><button data-slot="tabs-tab" role="tab" aria-selected="false">Failed <span class="b-count">1</span></button></div><div class="b-spacer"><button data-slot="button" data-size="sm"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="2"/><path d="M8 2.5V5M6 9h.1M10 9h.1M6 11h4"/></svg> Any agent <svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button></div></div>
+<div class="b-list">
+<div class="b-group">Waiting on someone <span class="b-count">1</span></div>
+<a class="b-item" href="Session.dc.html" data-highlighted=""><span class="b-id" style="width: 56px">s-2304</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-title">Restack stacked pull requests when the parent merges <span class="b-faint">· BRD-421</span></span><span class="b-meta"><span class="b-badge" data-tone="accent"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5 2v4c0 3.5-2.3 5.8-5 7-2.7-1.2-5-3.5-5-7v-4z"/></svg> Push needs you</span><span>for <span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span></span><span>hosted · runner-1</span><span style="width: 32px">12m</span></span></a>
+<div class="b-group">Working <span class="b-count">2</span></div>
+<a class="b-item" href="Session.dc.html"><span class="b-id" style="width: 56px">s-2307</span><span data-slot="avatar" data-agent="" title="codex"><span data-slot="avatar-fallback">CX</span></span><span class="b-title">Fix lint errors in queue/batcher.go <span class="b-faint">· #1284</span></span><span class="b-meta"><span class="b-badge" data-tone="warning"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--b-line-2)" stroke-width="1.5"/><path d="M7 1.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="var(--b-warning)" stroke-width="1.5" stroke-linecap="round"/></svg> Running tests</span><span>for <span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span></span><span>hosted · runner-2</span><span style="width: 32px">3m</span></span></a>
+<a class="b-item" href="Session.dc.html"><span class="b-id" style="width: 56px">s-2299</span><span data-slot="avatar" data-agent="" title="tandem"><span data-slot="avatar-fallback">T</span></span><span class="b-title">Draft release notes for v0.9.3</span><span class="b-meta"><span class="b-badge"><svg class="b-i sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg> Writing</span><span>for <span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span></span><span>attached · Tandem</span><span style="width: 32px">1h</span></span></a>
+<div class="b-group">Ended today</div>
+<a class="b-item" href="SessionFailed.dc.html"><span class="b-id" style="width: 56px">s-2302</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-title">Import issues from a GitHub export <span class="b-faint">· BRD-424</span></span><span class="b-meta"><span class="b-badge" data-tone="danger"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-danger)"/><path d="M5 5l4 4M9 5l-4 4" stroke="#1E0C0A" stroke-width="1.5" stroke-linecap="round"/></svg> Runner lost</span><span>for <span data-slot="avatar" style="background: var(--b-p2)" title="jonas"><span data-slot="avatar-fallback">J</span></span></span><span style="width: 32px">2h</span></span></a>
+<a class="b-item" href="Session.dc.html" style="opacity: .8"><span class="b-id" style="width: 56px">s-2291</span><span data-slot="avatar" data-agent="" title="claude"><span data-slot="avatar-fallback">CC</span></span><span class="b-title">Batch compatible changes in the merge queue <span class="b-faint">· BRD-412</span></span><span class="b-meta"><span class="b-badge" data-tone="success"><svg class="b-st" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" fill="var(--b-success)"/><path d="M4.3 7.2l1.8 1.8 3.6-3.6" fill="none" stroke="#0E0E0C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg> Opened #1284</span><span>for <span data-slot="avatar" style="background: var(--b-p1)" title="mira"><span data-slot="avatar-fallback">M</span></span></span><span style="width: 32px">1d</span></span></a>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 800}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

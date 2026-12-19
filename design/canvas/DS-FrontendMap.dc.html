@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Front-end map</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./braid.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0E0E0C}
+a{color:inherit}a:hover{color:#EDECE6}
+</style>
+</helmet>
+<div class="b-app" data-theme="{{theme}}" style="min-height: 100vh; ">
+<div class="ds">
+<header class="b-stack" style="gap: 8px">
+<span class="b-eyebrow">web/ · Solid 2 · Vite · @ui-sdk/solid</span>
+<h1 class="b-h1" style="font-size: 28px">Front-end map</h1>
+<p class="b-muted" style="max-width: 800px">How the canvas turns into code. Every artboard is a route or an overlay, every overlay is a ui-sdk part, and every style comes from <code>braid.css</code>. If a screen here needs a style that isn't in that file, the design system is missing a piece.</p>
+</header>
+
+<div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 16px; align-items: start">
+<section class="ds-cell">
+<b style="font-weight: 500">Stack</b>
+<div class="b-prop"><span>Framework</span><span class="b-mono" style="font-size: 12px">solid-js 2 · @solidjs/web 2</span></div>
+<div class="b-prop"><span>Build</span><span class="b-mono" style="font-size: 12px">vite 8 · @solidjs/vite-plugin</span></div>
+<div class="b-prop"><span>Primitives</span><span class="b-mono" style="font-size: 12px">@ui-sdk/solid + @ui-sdk/core</span></div>
+<div class="b-prop"><span>Routing</span><span class="b-mono" style="font-size: 12px">@solidjs/router</span></div>
+<div class="b-prop"><span>Styles</span><span class="b-mono" style="font-size: 12px">layer.css → web.css → braid.css</span></div>
+<div class="b-prop"><span>Data</span><span class="b-mono" style="font-size: 12px">createAsync + server events</span></div>
+<div class="b-prop"><span>Agents in the UI</span><span class="b-mono" style="font-size: 12px">@ui-sdk/solid/agent</span></div>
+<div class="b-tool" style="margin-top: 8px">// vite.config.ts
+export default defineConfig({
+  plugins: [solid()],
+  optimizeDeps: { exclude: ["@ui-sdk/core"] },
+})</div>
+<span class="b-muted">ui-sdk's docs ask for that exclude: otherwise Vite pre-bundles a second copy of the core and components throw in development.</span>
+</section>
+<section class="ds-cell">
+<b style="font-weight: 500">Source layout</b>
+<div class="b-tool" style="line-height: 1.75">web/src/
+  styles/
+    braid.css            <span class="tk-c"># this canvas's stylesheet, verbatim</span>
+  components/
+    ui/                  <span class="tk-c"># thin wrappers over @ui-sdk/solid: button, field, select,</span>
+                         <span class="tk-c"># menu, dialog, command, toast… (one file per entry)</span>
+    icon.tsx  avatar.tsx  kbd.tsx  status-icon.tsx  badge.tsx
+    list-row.tsx  list-group.tsx  banner.tsx  empty-state.tsx  skeleton.tsx
+    diff/  checks.tsx  timeline.tsx
+  features/
+    shell/      <span class="tk-c"># AppShell, Sidebar, PageHeader, ShortcutsDialog</span>
+    command/    <span class="tk-c"># ⌘K: CommandMenu, AskPage, StartSessionPage</span>
+    pull/       <span class="tk-c"># MergeBox, ReviewSubmit, CompareForm, StackNav, StackActions</span>
+    queue/      <span class="tk-c"># QueueLane, Batch, BatchDrawer, JumpDialog</span>
+    session/    <span class="tk-c"># Transcript, SessionEvent, PermissionRequest</span>
+    issue/  repo/  pipeline/  settings/  auth/
+  routes/       <span class="tk-c"># one file per artboard below</span>
+  app.tsx       <span class="tk-c"># Preferences (theme), ToastRegion, shortcuts</span></div>
+</section>
+</div>
+
+<section class="ds-sec">
+<h2>Routes <small>artboard → route → route component</small></h2>
+<div class="b-card" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; padding: 4px 0">
+<div class="b-set-row"><span>Inbox, Inbox zero</span><span class="b-mono b-muted" style="font-size: 12px">/inbox · routes/inbox.tsx</span></div>
+<div class="b-set-row"><span>Search</span><span class="b-mono b-muted" style="font-size: 12px">/search?q= · routes/search.tsx</span></div>
+<div class="b-set-row"><span>Code, file</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/tree/:ref/* · /:repo/blob/:ref/*</span></div>
+<div class="b-set-row"><span>Commits, commit</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/commits/:ref · /:repo/commit/:sha</span></div>
+<div class="b-set-row"><span>Branches, releases</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/branches · /:repo/releases</span></div>
+<div class="b-set-row"><span>New repository</span><span class="b-mono b-muted" style="font-size: 12px">/new · routes/new-repo.tsx</span></div>
+<div class="b-set-row"><span>Issues, issue</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/issues · /:repo/issues/:id</span></div>
+<div class="b-set-row"><span>Pull requests, pull request</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/pulls · /:repo/pulls/:n/:tab?</span></div>
+<div class="b-set-row"><span>New pull request</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/compare/:base...:head</span></div>
+<div class="b-set-row"><span>Stacked pull request</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/pulls/:n · StackNav when the PR has a parent or child</span></div>
+<div class="b-set-row"><span>Merge queue</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/queue · ?batch= opens the drawer</span></div>
+<div class="b-set-row"><span>Sessions, session</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/sessions · /:repo/sessions/:id</span></div>
+<div class="b-set-row"><span>Pipelines, run</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/pipelines · /:repo/pipelines/:run</span></div>
+<div class="b-set-row"><span>Repository settings</span><span class="b-mono b-muted" style="font-size: 12px">/:repo/settings/:section?</span></div>
+<div class="b-set-row"><span>Account settings</span><span class="b-mono b-muted" style="font-size: 12px">/settings/:section?</span></div>
+<div class="b-set-row"><span>Sign in, two-factor, device</span><span class="b-mono b-muted" style="font-size: 12px">/login · /login/2fa · /login/device</span></div>
+<div class="b-set-row"><span>First-run setup</span><span class="b-mono b-muted" style="font-size: 12px">/setup · only before the first account</span></div>
+<div class="b-set-row"><span>Not found, forbidden, error</span><span class="b-mono b-muted" style="font-size: 12px">routes/[...404].tsx · ErrorBoundary</span></div>
+<div class="b-set-row"><span>Loading states</span><span class="b-mono b-muted" style="font-size: 12px">Suspense fallback per route</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Overlays <small>never routes; opened by shortcut, command or button</small></h2>
+<div class="b-card" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; padding: 4px 0">
+<div class="b-set-row"><span>Command menu, ask, start session</span><span class="b-mono b-muted" style="font-size: 12px">Command in a Dialog · CommandPage per mode</span></div>
+<div class="b-set-row"><span>Keyboard shortcuts</span><span class="b-mono b-muted" style="font-size: 12px">Dialog · opened by ?</span></div>
+<div class="b-set-row"><span>New issue</span><span class="b-mono b-muted" style="font-size: 12px">Dialog · C</span></div>
+<div class="b-set-row"><span>Filter and display</span><span class="b-mono b-muted" style="font-size: 12px">Popover · F</span></div>
+<div class="b-set-row"><span>Assignee, label, reviewer pickers</span><span class="b-mono b-muted" style="font-size: 12px">Combobox in a Popover · A, L, R</span></div>
+<div class="b-set-row"><span>Submit review</span><span class="b-mono b-muted" style="font-size: 12px">Popover from the review button</span></div>
+<div class="b-set-row"><span>Stack actions</span><span class="b-mono b-muted" style="font-size: 12px">Menu · on the stack header</span></div>
+<div class="b-set-row"><span>Batch details</span><span class="b-mono b-muted" style="font-size: 12px">Drawer · side="right"</span></div>
+<div class="b-set-row"><span>Jump the queue, stop session, delete repo</span><span class="b-mono b-muted" style="font-size: 12px">AlertDialog via confirm()</span></div>
+<div class="b-set-row"><span>Token created</span><span class="b-mono b-muted" style="font-size: 12px">Dialog, not dismissible by backdrop</span></div>
+<div class="b-set-row"><span>Session expired</span><span class="b-mono b-muted" style="font-size: 12px">Dialog over the stale page, keeps drafts</span></div>
+<div class="b-set-row"><span>Toasts</span><span class="b-mono b-muted" style="font-size: 12px">toast() → ToastRegion in app.tsx</span></div>
+<div class="b-set-row"><span>Offline</span><span class="b-mono b-muted" style="font-size: 12px">Banner in AppShell, driven by the event stream</span></div>
+</div>
+</section>
+
+<section class="ds-sec">
+<h2>Rules <small>what keeps the canvas and the code in step</small></h2>
+<div class="ds-grid" style="grid-template-columns: repeat(4, minmax(0, 1fr))">
+<div class="ds-cell"><b style="font-weight: 500">Style by slot</b><span class="b-muted">Primitives are styled through <code>[data-slot]</code> and state attributes, never by passing classes for state. Mocks use the same attributes, so a screenshot and the DOM match.</span></div>
+<div class="ds-cell"><b style="font-weight: 500">Tokens only</b><span class="b-muted">No hex values outside § 1 of braid.css. Light mode is the same file: every token is a <code>light-dark()</code> pair.</span></div>
+<div class="ds-cell"><b style="font-weight: 500">Every action has a key</b><span class="b-muted">Register with <code>useShortcut</code>, show with <code>useShortcutHint</code>, list in the shortcuts dialog and the command menu.</span></div>
+<div class="ds-cell"><b style="font-weight: 500">Agents can drive it</b><span class="b-muted">ui-sdk's agent bridge exposes the page's parts by name, so an agent in a session can operate Braid's own UI with the same permissions as its person.</span></div>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme": {"editor": "enum", "options": ["dark", "light"], "default": "dark"}, "$preview": {"width": 1440, "height": 2010}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

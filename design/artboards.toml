@@ -1,0 +1,727 @@
+# Artboard map: one entry per board in design/canvas/canvas.json.
+# route: the route or overlay that implements the board (from docs/design/17-screen-coverage.md).
+# milestone: where the board first ships. note: later additions.
+# status: designed | building | matches (visual test passes within tolerance).
+# canvas_todo: canvas changes the design doc implies, to make before the board is frozen as a baseline.
+# Type option boards (page = type) are a closed decision: Atkinson was chosen.
+
+[[artboard]]
+file = "DS-Foundations.dc.html"
+title = "Foundations · tokens in braid.css"
+page = "system"
+size = [1440, 2440]
+route = "/_gallery"
+kind = "gallery"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "DS-Controls.dc.html"
+title = "Controls · buttons, fields, choices, navigation"
+page = "system"
+size = [1440, 1900]
+route = "/_gallery"
+kind = "gallery"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "DS-Overlays.dc.html"
+title = "Overlays · menus, popovers, dialogs, toasts"
+page = "system"
+size = [1440, 1640]
+route = "/_gallery"
+kind = "gallery"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "DS-Data.dc.html"
+title = "Data display · rows, diffs, checks, feedback"
+page = "system"
+size = [1440, 1620]
+route = "/_gallery"
+kind = "gallery"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "DS-Composites.dc.html"
+title = "Braid composites · merge box, queue, sessions"
+page = "system"
+size = [1440, 1330]
+route = "/_gallery"
+kind = "gallery"
+milestone = "M0"
+note = "Composites arrive with their features: merge box M2, queue M4, sessions M6."
+status = "designed"
+
+[[artboard]]
+file = "DS-FrontendMap.dc.html"
+title = "Front-end map · routes, files, parts"
+page = "system"
+size = [1440, 2010]
+kind = "reference"
+milestone = "M0"
+note = "Source layout for web/src. Not a screen."
+status = "designed"
+
+[[artboard]]
+file = "Inbox.dc.html"
+title = "Inbox · /inbox · routes/inbox.tsx"
+page = "shell"
+size = [1440, 1060]
+route = "/inbox"
+kind = "route"
+milestone = "M2"
+note = "Kinds added through M7."
+status = "designed"
+canvas_todo = ["Add the Landed, unread view with Mark read, Comment and Revert"]
+
+[[artboard]]
+file = "InboxZero.dc.html"
+title = "Inbox · empty"
+page = "shell"
+size = [1440, 820]
+route = "/inbox"
+kind = "state"
+milestone = "M2"
+status = "designed"
+
+[[artboard]]
+file = "Search.dc.html"
+title = "Search · /search?q="
+page = "shell"
+size = [1440, 900]
+route = "/search?q="
+kind = "route"
+milestone = "M5"
+status = "designed"
+
+[[artboard]]
+file = "Palette.dc.html"
+title = "Command menu · ⌘K"
+page = "shell"
+size = [1200, 760]
+route = "command-menu"
+kind = "dialog"
+milestone = "M0"
+note = "Grows each milestone."
+status = "designed"
+canvas_todo = ["Rename Merge when ready to Auto-merge"]
+
+[[artboard]]
+file = "Ask.dc.html"
+title = "Command menu · ask (Tab)"
+page = "shell"
+size = [1200, 760]
+route = "command-menu/ask"
+kind = "dialog"
+milestone = "M6"
+status = "designed"
+
+[[artboard]]
+file = "StartSession.dc.html"
+title = "Command menu · start session"
+page = "shell"
+size = [1200, 760]
+route = "command-menu/start-session"
+kind = "dialog"
+milestone = "M6"
+status = "designed"
+canvas_todo = ["Change push: ask to push: allow"]
+
+[[artboard]]
+file = "Shortcuts.dc.html"
+title = "Keyboard shortcuts · ?"
+page = "shell"
+size = [1200, 800]
+route = "shortcuts"
+kind = "dialog"
+milestone = "M0"
+status = "designed"
+canvas_todo = ["Rename Merge when ready to Auto-merge"]
+
+[[artboard]]
+file = "Toasts.dc.html"
+title = "Toasts · every kind, stacked"
+page = "shell"
+size = [1200, 760]
+route = "ToastRegion"
+kind = "overlay"
+milestone = "M0"
+note = "Kinds added per milestone."
+status = "designed"
+
+[[artboard]]
+file = "Code.dc.html"
+title = "Code · /:repo/tree/:ref"
+page = "repo"
+size = [1440, 1000]
+route = "/:repo/tree/:ref/*"
+kind = "route"
+milestone = "M1"
+status = "designed"
+canvas_todo = ["Change the sample repository from Go to Rust"]
+
+[[artboard]]
+file = "Blob.dc.html"
+title = "File · /:repo/blob/:ref/*"
+page = "repo"
+size = [1440, 960]
+route = "/:repo/blob/:ref/*"
+kind = "route"
+milestone = "M1"
+note = "Start session on a line in M6."
+status = "designed"
+canvas_todo = ["Change the sample repository from Go to Rust"]
+
+[[artboard]]
+file = "Commits.dc.html"
+title = "Commits · /:repo/commits/:ref"
+page = "repo"
+size = [1440, 860]
+route = "/:repo/commits/:ref"
+kind = "route"
+milestone = "M1"
+note = "Batch markers in M4."
+status = "designed"
+
+[[artboard]]
+file = "Commit.dc.html"
+title = "Commit · /:repo/commit/:sha"
+page = "repo"
+size = [1440, 880]
+route = "/:repo/commit/:sha"
+kind = "route"
+milestone = "M1"
+status = "designed"
+
+[[artboard]]
+file = "Branches.dc.html"
+title = "Branches · /:repo/branches"
+page = "repo"
+size = [1440, 820]
+route = "/:repo/branches"
+kind = "route"
+milestone = "M1"
+status = "designed"
+
+[[artboard]]
+file = "Releases.dc.html"
+title = "Releases · /:repo/releases"
+page = "repo"
+size = [1440, 900]
+route = "/:repo/releases"
+kind = "route"
+milestone = "M8"
+status = "designed"
+
+[[artboard]]
+file = "EmptyRepo.dc.html"
+title = "Code · empty repository"
+page = "repo"
+size = [1440, 900]
+route = "/:repo"
+kind = "state"
+milestone = "M1"
+note = "Import in M8, agent in M6."
+status = "designed"
+
+[[artboard]]
+file = "NewRepo.dc.html"
+title = "New repository · /new"
+page = "repo"
+size = [1440, 1000]
+route = "/new"
+kind = "route"
+milestone = "M1"
+status = "designed"
+
+[[artboard]]
+file = "Issues.dc.html"
+title = "Issues · /:repo/issues"
+page = "issues"
+size = [1440, 940]
+route = "/:repo/issues"
+kind = "route"
+milestone = "M5"
+status = "designed"
+
+[[artboard]]
+file = "Issue.dc.html"
+title = "Issue · /:repo/issues/:id"
+page = "issues"
+size = [1440, 1000]
+route = "/:repo/issues/:id"
+kind = "route"
+milestone = "M5"
+note = "Agent line in M6."
+status = "designed"
+
+[[artboard]]
+file = "NewIssue.dc.html"
+title = "New issue · dialog (C)"
+page = "issues"
+size = [1200, 760]
+route = "new-issue"
+kind = "dialog"
+milestone = "M5"
+status = "designed"
+
+[[artboard]]
+file = "IssueFilter.dc.html"
+title = "Issues · filter and display popovers"
+page = "issues"
+size = [1200, 760]
+route = "issue-filter"
+kind = "popover"
+milestone = "M5"
+status = "designed"
+
+[[artboard]]
+file = "AssigneePicker.dc.html"
+title = "Assign picker · people and agents (A)"
+page = "issues"
+size = [1200, 760]
+route = "assign-picker"
+kind = "combobox"
+milestone = "M5"
+note = "Agents in M6."
+status = "designed"
+
+[[artboard]]
+file = "IssuesEmpty.dc.html"
+title = "Issues · no results · no issues"
+page = "issues"
+size = [1440, 760]
+route = "/:repo/issues"
+kind = "state"
+milestone = "M5"
+status = "designed"
+
+[[artboard]]
+file = "PullRequests.dc.html"
+title = "Pull requests · /:repo/pulls"
+page = "pulls"
+size = [1440, 960]
+route = "/:repo/pulls"
+kind = "route"
+milestone = "M2"
+note = "Queue rows in M4, stacks in M7."
+status = "designed"
+
+[[artboard]]
+file = "PullRequest.dc.html"
+title = "Pull request · /:repo/pulls/:n"
+page = "pulls"
+size = [1440, 1240]
+route = "/:repo/pulls/:n"
+kind = "route"
+milestone = "M2"
+note = "Agent replies in M6."
+status = "designed"
+canvas_todo = ["Rename Merge when ready to Auto-merge", "List matched rules and missing evidence in the merge box", "Add the Landed by rule line", "Show review sessions"]
+
+[[artboard]]
+file = "PullRequestFiles.dc.html"
+title = "Pull request · files tab · split view"
+page = "pulls"
+size = [1440, 1000]
+route = "/:repo/pulls/:n/files"
+kind = "route"
+milestone = "M2"
+status = "designed"
+
+[[artboard]]
+file = "ReviewSubmit.dc.html"
+title = "Submit review · popover"
+page = "pulls"
+size = [1200, 760]
+route = "submit-review"
+kind = "popover"
+milestone = "M2"
+status = "designed"
+
+[[artboard]]
+file = "NewPullRequest.dc.html"
+title = "New pull request · /:repo/compare"
+page = "pulls"
+size = [1440, 1000]
+route = "/:repo/compare/:base...:head"
+kind = "route"
+milestone = "M2"
+note = "Stack line in M7, write from commits in M6."
+status = "designed"
+
+[[artboard]]
+file = "MergeBoxStates.dc.html"
+title = "Merge box · every state"
+page = "pulls"
+size = [1440, 1500]
+route = "MergeBox"
+kind = "component"
+milestone = "M2"
+note = "Review states M2, queue states M4."
+status = "designed"
+canvas_todo = ["Rename Merge when ready to Auto-merge", "List matched rules and missing evidence"]
+
+[[artboard]]
+file = "Conflicts.dc.html"
+title = "Pull request · resolve conflicts"
+page = "pulls"
+size = [1440, 900]
+route = "/:repo/pulls/:n/conflicts"
+kind = "route"
+milestone = "M2"
+status = "designed"
+
+[[artboard]]
+file = "StackPR.dc.html"
+title = "Stacked pull request · /:repo/pulls/:n (layer 2 of 3)"
+page = "stacks"
+size = [1440, 1180]
+route = "/:repo/pulls/:n"
+kind = "state"
+milestone = "M7"
+status = "designed"
+
+[[artboard]]
+file = "StackActions.dc.html"
+title = "Stack actions · Menu from the stack header"
+page = "stacks"
+size = [1440, 1180]
+route = "stack-actions"
+kind = "menu"
+milestone = "M7"
+status = "designed"
+
+[[artboard]]
+file = "StackRestack.dc.html"
+title = "Restack conflict · parent merged, child needs a hand"
+page = "stacks"
+size = [1440, 1000]
+route = "/:repo/pulls/:n"
+kind = "state"
+milestone = "M7"
+status = "designed"
+
+[[artboard]]
+file = "StackQueue.dc.html"
+title = "Merge queue · a stack lands as one unit"
+page = "stacks"
+size = [1440, 1180]
+route = "/:repo/queue"
+kind = "state"
+milestone = "M7"
+status = "designed"
+
+[[artboard]]
+file = "MergeQueue.dc.html"
+title = "Merge queue · /:repo/queue"
+page = "queue"
+size = [1440, 1020]
+route = "/:repo/queue"
+kind = "route"
+milestone = "M4"
+status = "designed"
+
+[[artboard]]
+file = "MergeQueuePaused.dc.html"
+title = "Merge queue · paused, dry run, main failing, empty"
+page = "queue"
+size = [1440, 860]
+route = "/:repo/queue"
+kind = "state"
+milestone = "M4"
+status = "designed"
+
+[[artboard]]
+file = "BatchDrawer.dc.html"
+title = "Merge queue · batch drawer"
+page = "queue"
+size = [1200, 800]
+route = "/:repo/queue?batch="
+kind = "drawer"
+milestone = "M4"
+note = "Failure explanation in M6."
+status = "designed"
+
+[[artboard]]
+file = "JumpQueue.dc.html"
+title = "Merge queue · jump confirm"
+page = "queue"
+size = [1200, 760]
+route = "jump-confirm"
+kind = "alert-dialog"
+milestone = "M4"
+status = "designed"
+
+[[artboard]]
+file = "Sessions.dc.html"
+title = "Sessions · /:repo/sessions"
+page = "sessions"
+size = [1440, 800]
+route = "/:repo/sessions"
+kind = "route"
+milestone = "M6"
+status = "designed"
+canvas_todo = ["Show review sessions in the list"]
+
+[[artboard]]
+file = "Session.dc.html"
+title = "Session · live, waiting on a push"
+page = "sessions"
+size = [1440, 1180]
+route = "/:repo/sessions/:id"
+kind = "route"
+milestone = "M6"
+status = "designed"
+canvas_todo = ["Change Merge: never to Merge: by rule only"]
+
+[[artboard]]
+file = "SessionFailed.dc.html"
+title = "Session · failed, runner lost"
+page = "sessions"
+size = [1440, 820]
+route = "/:repo/sessions/:id"
+kind = "state"
+milestone = "M6"
+status = "designed"
+
+[[artboard]]
+file = "StopSession.dc.html"
+title = "Session · stop confirm"
+page = "sessions"
+size = [1200, 760]
+route = "stop-session"
+kind = "alert-dialog"
+milestone = "M6"
+status = "designed"
+
+[[artboard]]
+file = "Pipelines.dc.html"
+title = "Pipelines · /:repo/pipelines"
+page = "pipelines"
+size = [1440, 820]
+route = "/:repo/pipelines"
+kind = "route"
+milestone = "M3"
+status = "designed"
+
+[[artboard]]
+file = "PipelineRun.dc.html"
+title = "Pipeline run · failed job log"
+page = "pipelines"
+size = [1440, 940]
+route = "/:repo/pipelines/:run"
+kind = "route"
+milestone = "M3"
+note = "Fix with agent in M6."
+status = "designed"
+
+[[artboard]]
+file = "RepoSettings.dc.html"
+title = "Repository settings · /:repo/settings"
+page = "settings"
+size = [1440, 4720]
+route = "/:repo/settings/:section"
+kind = "route"
+milestone = "M1"
+note = "General, Branches, Access, Danger zone in M1. Other sections with their milestone."
+status = "designed"
+canvas_todo = ["Remove the Wiki switch from General", "Add the path lanes trade-off line to Merge queue lanes", "Replace required approvals with the landing rule editor and presets", "Add environments and release rules to Pipelines"]
+
+[[artboard]]
+file = "AccountSettings.dc.html"
+title = "Account settings · /settings"
+page = "settings"
+size = [1440, 1500]
+route = "/settings/:section"
+kind = "route"
+milestone = "M1"
+note = "Notification matrix in M2, connected agents in M6."
+status = "designed"
+canvas_todo = ["Label the notification matrix's third column with the connected app's name"]
+
+[[artboard]]
+file = "TokenCreated.dc.html"
+title = "Settings · new token, shown once"
+page = "settings"
+size = [1200, 760]
+route = "new-token"
+kind = "dialog"
+milestone = "M1"
+status = "designed"
+
+[[artboard]]
+file = "DeleteRepo.dc.html"
+title = "Settings · delete repository confirm"
+page = "settings"
+size = [1200, 760]
+route = "delete-repo"
+kind = "alert-dialog"
+milestone = "M1"
+status = "designed"
+
+[[artboard]]
+file = "SignIn.dc.html"
+title = "Sign in · /login · with error"
+page = "auth"
+size = [1200, 800]
+route = "/login"
+kind = "route"
+milestone = "M0"
+note = "OIDC button in M8."
+status = "designed"
+
+[[artboard]]
+file = "TwoFactor.dc.html"
+title = "Sign in · two-factor code"
+page = "auth"
+size = [1200, 800]
+route = "/login/2fa"
+kind = "route"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "DeviceLogin.dc.html"
+title = "Sign in · approve CLI or agent"
+page = "auth"
+size = [1200, 800]
+route = "/login/device"
+kind = "route"
+milestone = "M1"
+status = "designed"
+
+[[artboard]]
+file = "Setup.dc.html"
+title = "First-run setup · /setup"
+page = "auth"
+size = [1200, 900]
+route = "/setup"
+kind = "route"
+milestone = "M0"
+note = "Steps 1 and 2 in M0, runners in M3, agents in M6."
+status = "designed"
+
+[[artboard]]
+file = "NotFound.dc.html"
+title = "404 · not found or no access"
+page = "states"
+size = [1440, 760]
+route = "*"
+kind = "route"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "Forbidden.dc.html"
+title = "403 · you can see it but not do it"
+page = "states"
+size = [1440, 760]
+route = "403"
+kind = "in-place"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "ServerError.dc.html"
+title = "500 · error boundary"
+page = "states"
+size = [1440, 760]
+route = "ErrorBoundary"
+kind = "in-place"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "Offline.dc.html"
+title = "Offline · reconnecting, drafts kept"
+page = "states"
+size = [1440, 820]
+route = "OfflineBanner"
+kind = "banner"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "LoadingList.dc.html"
+title = "Loading · list skeleton"
+page = "states"
+size = [1440, 760]
+route = "Suspense"
+kind = "fallback"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "LoadingPR.dc.html"
+title = "Loading · pull request, diff streaming in"
+page = "states"
+size = [1440, 860]
+route = "Suspense"
+kind = "fallback"
+milestone = "M2"
+status = "designed"
+
+[[artboard]]
+file = "SessionExpired.dc.html"
+title = "Signed out · sign in again over the page"
+page = "states"
+size = [1200, 760]
+route = "signed-out"
+kind = "dialog"
+milestone = "M0"
+status = "designed"
+
+[[artboard]]
+file = "RunnerUnavailable.dc.html"
+title = "Start session · no runner, agent offline, limit hit"
+page = "states"
+size = [1200, 760]
+route = "start-session-unavailable"
+kind = "dialog"
+milestone = "M6"
+status = "designed"
+
+[[artboard]]
+file = "Type-Atkinson.dc.html"
+title = "A · Atkinson Hyperlegible Next + Atkinson Hyperlegible Mono"
+page = "type"
+size = [1440, 1290]
+kind = "decision"
+status = "closed"
+
+[[artboard]]
+file = "Type-Instrument.dc.html"
+title = "B · Instrument Sans + Fragment Mono"
+page = "type"
+size = [1440, 1290]
+kind = "decision"
+status = "closed"
+
+[[artboard]]
+file = "Type-Recursive.dc.html"
+title = "C · Recursive"
+page = "type"
+size = [1440, 1290]
+kind = "decision"
+status = "closed"
+
+[[artboard]]
+file = "Type-Schibsted.dc.html"
+title = "D · Schibsted Grotesk + Martian Mono"
+page = "type"
+size = [1440, 1290]
+kind = "decision"
+status = "closed"
+
+[[artboard]]
+file = "Type-Current.dc.html"
+title = "Before · Inter + JetBrains Mono"
+page = "type"
+size = [1440, 1290]
+kind = "decision"
+status = "closed"
