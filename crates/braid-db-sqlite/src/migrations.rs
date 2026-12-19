@@ -25,6 +25,8 @@ mod tests;
 const FILES: [&str; 3] = ["main", "stream", "search"];
 const SNAPSHOT_DIR: &str = ".upgrade";
 const PENDING: &str = "pending";
+// SQLite application ID for the supported meta.db lineage, not its version.
+const SCHEMA_LINEAGE: i32 = 0x4252_4149; // BRAI
 
 /// A migration listed in the startup upgrade plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +50,12 @@ pub(crate) struct Migration {
 pub(crate) static REGISTRY: &[Migration] = &[Migration {
     version: 1,
     name: "initialize M0 schema",
-    apply: |tx| tx.execute_batch(include_str!("meta.sql")).map_err(storage),
+    apply: |tx| {
+        tx.execute_batch(include_str!("meta.sql"))
+            .map_err(storage)?;
+        tx.pragma_update(Some("main"), "application_id", SCHEMA_LINEAGE)
+            .map_err(storage)
+    },
 }];
 
 /// Lists the migrations startup would apply, without creating or changing files.
@@ -261,11 +268,22 @@ async fn inspect(
         return Ok((false, 0));
     }
     let mut mode = probe_mode(rt, &path).await?;
-    let version = loop {
+    let (version, supported_lineage) = loop {
         let probe_path = path.clone();
-        let result = on_thread(move || schema_version(&probe(&probe_path, mode)?)).await;
+        let result = on_thread(move || {
+            let conn = probe(&probe_path, mode)?;
+            let version = schema_version(&conn)?;
+            let supported_lineage = version == 0
+                || version > latest
+                || conn
+                    .pragma_query_value(Some("main"), "application_id", |row| row.get::<_, i32>(0))
+                    .map_err(storage)?
+                    == SCHEMA_LINEAGE;
+            Ok((version, supported_lineage))
+        })
+        .await;
         match result {
-            Ok(version) => break version,
+            Ok(state) => break state,
             Err(error) => {
                 // A dropped handle may still be closing its workers. Retry
                 // if its final SQLite close removed the sidecars we probed.
@@ -280,6 +298,12 @@ async fn inspect(
     if version > latest {
         return Err(problem(format!(
             "meta.db schema version {version} is newer than this binary supports ({latest})"
+        )));
+    }
+    if !supported_lineage {
+        return Err(problem(format!(
+            "meta.db schema version {version} has no supported Braid schema lineage; \
+             pre-migration development databases are unsupported, use a fresh data directory"
         )));
     }
     Ok((interrupted, version))

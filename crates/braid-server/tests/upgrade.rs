@@ -118,7 +118,11 @@ fn make_database(root: &Path, newer: bool) -> PathBuf {
     )
     .unwrap();
     if newer {
+        // Even without a lineage marker, a newer version takes precedence.
         conn.execute("INSERT INTO schema_migrations VALUES (2, 0)", [])
+            .unwrap();
+    } else {
+        conn.pragma_update(None, "application_id", 0x4252_4149_i32)
             .unwrap();
     }
     conn.close().unwrap();

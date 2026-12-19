@@ -310,6 +310,64 @@ fn up_3_rejects_non_contiguous_history_without_mutating_database() {
     });
 }
 
+#[test]
+fn up_1_unmarked_development_version_one_is_refused_without_writes() {
+    let (executor, rt, dir) = fixture();
+    executor.block_on(async {
+        let directory = dir.path().join("db");
+        rt.create_dir_all(&directory).await.unwrap();
+        let meta = directory.join("meta.db");
+        let conn = Connection::open(&meta).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY CHECK (version > 0),
+                 applied_at INTEGER NOT NULL
+             ) STRICT;
+             INSERT INTO schema_migrations VALUES (1, 0);
+             CREATE TABLE recovery_codes (
+                 user_id BLOB NOT NULL,
+                 ordinal INTEGER NOT NULL,
+                 digest BLOB NOT NULL,
+                 spent_at INTEGER,
+                 PRIMARY KEY (user_id, ordinal)
+             ) STRICT, WITHOUT ROWID;",
+        )
+        .unwrap();
+        conn.close().unwrap();
+        let original = file_bytes(&rt, &meta).await;
+
+        let error = plan(&rt, dir.path()).await.unwrap_err();
+        assert!(causes(&error).contains("development databases are unsupported"));
+        let Err(error) = crate::SqliteDb::open(&rt, dir.path()).await else {
+            panic!("startup accepted an unmarked development database");
+        };
+        assert!(causes(&error).contains("development databases are unsupported"));
+        assert_eq!(file_bytes(&rt, &meta).await, original);
+        for name in [
+            SNAPSHOT_DIR,
+            "stream.db",
+            "search.db",
+            "meta.db-wal",
+            "meta.db-shm",
+            "meta.db-journal",
+        ] {
+            assert!(!exists(&rt, &directory.join(name)).await.unwrap(), "{name}");
+        }
+    });
+}
+
+#[test]
+fn up_1_supported_version_one_reopens_without_pending_migrations() {
+    let (executor, rt, dir) = fixture();
+    executor.block_on(async {
+        start(&rt, dir.path(), REGISTRY).await.unwrap();
+        let db = crate::SqliteDb::open(&rt, dir.path()).await.unwrap();
+        assert_eq!(db.schema_version().await.unwrap(), 1);
+        assert!(plan(&rt, dir.path()).await.unwrap().is_empty());
+        assert!(!db.is_claimed().await.unwrap());
+    });
+}
+
 fn causes(error: &DbError) -> String {
     let mut chain = error.to_string();
     let mut cause = error.source();

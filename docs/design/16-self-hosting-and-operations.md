@@ -32,6 +32,9 @@ M0 is the first baseline. No earlier Braid binary has shipped. Schema version 1
 is the first supported bootstrap with the recovery protocol. Databases made by
 pre-migration development builds are unsupported, even if they recorded version
 1. Start with a fresh data directory rather than upgrading one of those snapshots.
+Migration 1 records a fixed Braid lineage in SQLite's `application_id`. Startup
+and upgrade planning check it without changing the database. It does not change
+with later schema versions.
 
 - **Any supported version upgrades straight to the latest** (UP-3). Migrations are ordered, each checks its own preconditions, and all complete before the new code serves a request. There are no background migrations that later code assumes have finished.
 - **An upgrade either completes or leaves the old version runnable** (UP-1). On start, a newer binary snapshots the three database files, verifies the snapshot opens, runs migrations, and on any failure restores the snapshot and exits with the reason. Blobs are immutable and are never migrated in place.
