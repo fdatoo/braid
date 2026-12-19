@@ -15,6 +15,8 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["backup"
 serde.workspace = true
 
 [dev-dependencies]
+braid-db = { path = "../braid-db", features = ["conformance"] }
+braid-db-mem = { path = "../braid-db-mem" }
 rt-tokio = { path = "../braid-rt/rt-tokio" }
 tempfile.workspace = true
 
