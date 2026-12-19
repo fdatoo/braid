@@ -189,7 +189,8 @@ pub enum Action {
     QueueRetry,
     /// Eject an entry or batch (§17 Batch drawer).
     QueueEject,
-    /// Fast-forward outside the queue using the emergency control (§8 Controls).
+    /// Fast-forward outside the queue as an instance admin with live repository
+    /// maintainer access (§8 Controls).
     EmergencyMerge,
     /// Read runs and job state (§17 Pipelines).
     PipelineRead,

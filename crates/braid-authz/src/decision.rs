@@ -112,6 +112,24 @@ fn permit(allowed: bool, token_scope: Option<TokenScope>) -> Option<Permission> 
     allowed.then_some(Permission { token_scope })
 }
 
+// This pattern deliberately needs updating when a role or system component is added.
+macro_rules! supported_roles {
+    () => {
+        Role::Anonymous
+            | Role::Person(_)
+            | Role::Job(_)
+            | Role::DeployKey { .. }
+            | Role::Reviewer
+            | Role::System(
+                BraidComponent::Queue
+                    | BraidComponent::Restack
+                    | BraidComponent::Gc
+                    | BraidComponent::Settings,
+                _,
+            )
+    };
+}
+
 fn role_permission(role: Role, action: Action, target: Target) -> Option<Permission> {
     use Action::*;
     use RepositoryRole::{Maintainer, Member, Reader};
@@ -154,9 +172,9 @@ fn role_permission(role: Role, action: Action, target: Target) -> Option<Permiss
     let manage_repo = |allowed| permit(writable && maintainer && allowed, Some(TokenScope::Admin));
     let queue_write = |allowed| permit(writable && allowed, Some(TokenScope::Queue));
 
-    // Every action must appear explicitly, including closed cells.
+    // Name every role and action, including closed cells.
     match (role, action) {
-        (role, HealthRead) => permit(
+        (supported_roles!(), HealthRead) => permit(
             instance && matches!(role, Role::Person(_) | Role::Anonymous),
             None,
         ),
@@ -185,12 +203,12 @@ fn role_permission(role: Role, action: Action, target: Target) -> Option<Permiss
             SetupRead | SetupComplete | LoginPassword | LoginSecondFactor | LoginPasskey
             | LoginOidc | InviteAccept | DeviceRequest | DevicePoll,
         ) => None,
-        (_, DeviceApprove) => permit(
+        (supported_roles!(), DeviceApprove) => permit(
             matches!(target, Target::SignIn(SignIn::DeviceApproval(user)) if subject(user)),
             None,
         ),
         (
-            _,
+            supported_roles!(),
             AccountRead
             | ProfileWrite
             | PasswordChange
@@ -205,18 +223,20 @@ fn role_permission(role: Role, action: Action, target: Target) -> Option<Permiss
             | InboxUpdate
             | SavedViewWrite,
         ) => permit(own_account, None),
-        (_, InboxRead | EventsRead) => permit(own_account, Some(TokenScope::InboxRead)),
-        (_, Search) => permit(instance && person, Some(TokenScope::RepoRead)),
-        (_, OrgRead) => permit(
+        (supported_roles!(), InboxRead | EventsRead) => {
+            permit(own_account, Some(TokenScope::InboxRead))
+        }
+        (supported_roles!(), Search) => permit(instance && person, Some(TokenScope::RepoRead)),
+        (supported_roles!(), OrgRead) => permit(
             matches!(target, Target::Organization(org) if org.membership.is_some_and(|(user, _)| subject(user))),
             None,
         ),
-        (_, OrgWrite) => permit(
+        (supported_roles!(), OrgWrite) => permit(
             matches!(target, Target::Organization(org) if owner(Owner::Organization(org))),
             None,
         ),
         (
-            _,
+            supported_roles!(),
             UserManage
             | InviteIssue
             | InstanceSettingsRead
@@ -226,25 +246,28 @@ fn role_permission(role: Role, action: Action, target: Target) -> Option<Permiss
             | AuditRead,
         ) => permit(instance && admin, Some(TokenScope::Admin)),
         // No live runner actor or organization creation policy is defined by §6.
-        (_, OrgCreate | RunnerRegister | RunnerLease | RunnerReport) => None,
-        (_, RepositoryCreate | RepositoryImport) => permit(
+        (supported_roles!(), OrgCreate | RunnerRegister | RunnerLease | RunnerReport) => None,
+        (supported_roles!(), RepositoryCreate | RepositoryImport) => permit(
             matches!(target, Target::Namespace(destination) if owner(destination)),
             None,
         ),
-        (_, RepositoryFork) => permit(
+        (supported_roles!(), RepositoryFork) => permit(
             reader && matches!(child, Some(Child::Destination(destination)) if owner(destination)),
             None,
         ),
-        (_, RepositoryTransfer) => manage_repo(
+        (supported_roles!(), RepositoryTransfer) => manage_repo(
             matches!(child, Some(Child::Destination(destination)) if owner(destination)),
         ),
-        (_, RepositoryRead | RefFetch | LfsDownload | PullRead | IssueRead | StackRead) => {
-            repo_read(reader)
-        }
-        (_, RepositoryStar) => repo_write(reader && person),
-        (_, RepositorySettingsRead | WebhookRead) => permit(maintainer, Some(TokenScope::Admin)),
         (
-            _,
+            supported_roles!(),
+            RepositoryRead | RefFetch | LfsDownload | PullRead | IssueRead | StackRead,
+        ) => repo_read(reader),
+        (supported_roles!(), RepositoryStar) => repo_write(reader && person),
+        (supported_roles!(), RepositorySettingsRead | WebhookRead) => {
+            permit(maintainer, Some(TokenScope::Admin))
+        }
+        (
+            supported_roles!(),
             RepositorySettingsWrite
             | RepositoryAccessWrite
             | DeployKeyWrite
@@ -254,35 +277,35 @@ fn role_permission(role: Role, action: Action, target: Target) -> Option<Permiss
             | RepositoryDelete
             | IssueMetadataWrite,
         ) => manage_repo(true),
-        (_, RepositoryUnarchive) => permit(maintainer, Some(TokenScope::Admin)),
+        (supported_roles!(), RepositoryUnarchive) => permit(maintainer, Some(TokenScope::Admin)),
         (
-            _,
+            supported_roles!(),
             RefCreate | RefUpdate | RefDelete | RefHold | WebCommit | PullApplySuggestion
             | PullResolveConflicts | PullUpdateBranch,
         ) => repo_write(member && ref_allowed),
         (
-            _,
+            supported_roles!(),
             LfsUpload | LfsLock | PullCreate | StackCreate | StackEdit | StackRestack | IssueCreate
             | IssueEdit | IssueAttachmentWrite,
         ) => repo_write(member),
-        (_, LfsUnlock | CommentManage) => repo_write(
+        (supported_roles!(), LfsUnlock | CommentManage) => repo_write(
             matches!(child, Some(Child::Owned(_))) && (maintainer || (member && own_child)),
         ),
-        (_, PullEdit) => repo_write(matches!(child, Some(Child::Pull(pull))
+        (supported_roles!(), PullEdit) => repo_write(matches!(child, Some(Child::Pull(pull))
             if maintainer || (member && pull.author.is_some() && pull.author == role.user()))),
-        (_, PullApprove) => repo_write(
+        (supported_roles!(), PullApprove) => repo_write(
             member
                 && matches!(child, Some(Child::Pull(pull))
             if pull.authoring_session.is_some() || pull.author != role.user()),
         ),
         (
-            _,
+            supported_roles!(),
             PullAutoMerge | PullRequestReview | PullRequestChanges | ReviewDraftWrite
             | ThreadResolve | StackAutoMerge,
         ) => repo_write(member && pull),
-        (_, PullViewed) => repo_write(reader && person && pull),
-        (_, CommentCreate) => repo_write(can_comment),
-        (_, CommentPostAskReply) => permit(
+        (supported_roles!(), PullViewed) => repo_write(reader && person && pull),
+        (supported_roles!(), CommentCreate) => repo_write(can_comment),
+        (supported_roles!(), CommentPostAskReply) => permit(
             writable && can_comment && matches!(child, Some(Child::AskThread(_))),
             None,
         ),
@@ -295,12 +318,16 @@ fn role_permission(role: Role, action: Action, target: Target) -> Option<Permiss
             | Role::System(..),
             ReviewSubmitAgent,
         ) => None,
-        (_, ReviewDismiss | PullMarkRead | PullRevert | RunApprove) => manage_repo(pull),
-        (_, QueueRead) => repo_read(reader && role != Role::Anonymous),
-        (_, QueueEnqueue) => queue_write(member && pull),
-        (_, QueueRemove) => queue_write(matches!(child, Some(Child::QueueEntry { author, .. })
-            if maintainer || (member && author.is_some() && author == role.user()))),
-        (_, QueueJump) => queue_write(
+        (supported_roles!(), ReviewDismiss | PullMarkRead | PullRevert | RunApprove) => {
+            manage_repo(pull)
+        }
+        (supported_roles!(), QueueRead) => repo_read(reader && role != Role::Anonymous),
+        (supported_roles!(), QueueEnqueue) => queue_write(member && pull),
+        (supported_roles!(), QueueRemove) => {
+            queue_write(matches!(child, Some(Child::QueueEntry { author, .. })
+            if maintainer || (member && author.is_some() && author == role.user())))
+        }
+        (supported_roles!(), QueueJump) => queue_write(
             maintainer
                 && matches!(
                     child,
@@ -310,49 +337,55 @@ fn role_permission(role: Role, action: Action, target: Target) -> Option<Permiss
                     })
                 ),
         ),
-        (_, QueuePause | QueueResume | QueueDryRun | QueueRetry | QueueEject) => {
+        (supported_roles!(), QueuePause | QueueResume | QueueDryRun | QueueRetry | QueueEject) => {
             queue_write(maintainer)
         }
-        (_, EmergencyMerge) => permit(writable && pull && admin, Some(TokenScope::Admin)),
-        (_, PipelineRead | LogRead | ArtifactRead | SessionRead) => repo_read(member),
-        (_, PipelineRun | PipelineRetry) => repo_write(member),
-        (_, PipelineCancel | EnvironmentRelease) => manage_repo(true),
-        (_, CheckWrite) => permit(writable && member, Some(TokenScope::ChecksWrite)),
-        (_, SessionStart) => permit(
+        (supported_roles!(), EmergencyMerge) => manage_repo(pull && admin),
+        (supported_roles!(), PipelineRead | LogRead | ArtifactRead | SessionRead) => {
+            repo_read(member)
+        }
+        (supported_roles!(), PipelineRun | PipelineRetry) => repo_write(member),
+        (supported_roles!(), PipelineCancel | EnvironmentRelease) => manage_repo(true),
+        (supported_roles!(), CheckWrite) => {
+            permit(writable && member, Some(TokenScope::ChecksWrite))
+        }
+        (supported_roles!(), SessionStart) => permit(
             writable && member && child == Some(Child::SessionStart),
             Some(TokenScope::SessionsStart),
         ),
-        (_, SessionAttach) => permit(
+        (supported_roles!(), SessionAttach) => permit(
             writable && member && own_session,
             Some(TokenScope::SessionsAttach),
         ),
         (
-            _,
+            supported_roles!(),
             SessionReply | SessionInterrupt | SessionStop | SessionResume | SessionPushApprove
             | SessionPushDeny,
         ) => permit(writable && member && own_session, None),
-        (_, ReleaseRead | ReleaseAssetRead) => match child {
+        (supported_roles!(), ReleaseRead | ReleaseAssetRead) => match child {
             Some(Child::Release { draft: true }) => repo_read(member),
             Some(Child::Release { draft: false }) => repo_read(reader),
             _ => None,
         },
-        (_, ReleaseWrite | ReleasePublish | ReleaseAssetUpload) => repo_write(member && release),
-        (role, QueueCandidateWrite | QueueLand | QueueAutoRevert) => permit(
+        (supported_roles!(), ReleaseWrite | ReleasePublish | ReleaseAssetUpload) => {
+            repo_write(member && release)
+        }
+        (supported_roles!(), QueueCandidateWrite | QueueLand | QueueAutoRevert) => permit(
             writable && matches!(role, Role::System(BraidComponent::Queue, _)),
             None,
         ),
-        (role, StackAutoRestack) => permit(
+        (supported_roles!(), StackAutoRestack) => permit(
             writable
                 && ref_allowed
                 && member
                 && matches!(role, Role::System(BraidComponent::Restack, Some(_))),
             None,
         ),
-        (role, RepositoryGc) => permit(
+        (supported_roles!(), RepositoryGc) => permit(
             target.repository().is_some() && matches!(role, Role::System(BraidComponent::Gc, _)),
             None,
         ),
-        (role, SettingsCommit) => permit(
+        (supported_roles!(), SettingsCommit) => permit(
             writable
                 && maintainer
                 && matches!(role, Role::System(BraidComponent::Settings, Some(_))),

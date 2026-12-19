@@ -303,7 +303,6 @@ const ADMIN: &[Action] = &[
     RunnerManage,
     AgentKeyWrite,
     AuditRead,
-    EmergencyMerge,
 ];
 const PUBLIC_READ: &[Action] = &[
     RepositoryRead,
@@ -419,7 +418,8 @@ fn token_grants(scopes: &BTreeSet<TokenScope>, action: Action) -> bool {
     use TokenScope::*;
     scopes.iter().any(|scope| match scope {
         Admin => {
-            ADMIN.contains(&action)
+            action == EmergencyMerge
+                || ADMIN.contains(&action)
                 || (MAINTAINER.contains(&action)
                     && ![
                         QueueJump,
@@ -494,7 +494,8 @@ fn reference(
 ) -> bool {
     let role = role.or(public.then_some(Reader));
     let human = PERSON.contains(&action)
-        || (admin && ADMIN.contains(&action))
+        || (admin
+            && (ADMIN.contains(&action) || (action == EmergencyMerge && role == Some(Maintainer))))
         || repository_grants(role, action);
     match kind {
         Kind::User => human && action != RefHold,
@@ -768,6 +769,24 @@ fn wa_3_role_and_scope_are_distinct_and_subjects_must_match() {
 }
 
 #[test]
+fn wa_3_emergency_merge_requires_both_live_roles() {
+    let actor = actor(Kind::User, BTreeSet::new());
+    let mut loaded = resource(EmergencyMerge, Some(Maintainer), false, false);
+    assert_eq!(decide(&actor, EmergencyMerge, &loaded), Decision::Deny);
+
+    loaded.principal.as_mut().unwrap().instance_admin = true;
+    assert_eq!(decide(&actor, EmergencyMerge, &loaded), Decision::Allow);
+    for role in [Some(Member), Some(Reader), None] {
+        let Target::Repository(repo, _) = &mut loaded.target else {
+            unreachable!()
+        };
+        repo.membership = role.map(|role| (user(1), role));
+        assert_eq!(decide(&actor, EmergencyMerge, &loaded), Decision::Deny);
+    }
+    assert_eq!(decide(&actor, PullRead, &loaded), Decision::Deny);
+}
+
+#[test]
 fn ad_10_missing_objects_and_unreadable_parents_map_to_the_same_error() {
     use braid_types::ErrorCode::{Forbidden, NotFound};
     let actor = actor(Kind::User, BTreeSet::new());
@@ -801,12 +820,10 @@ fn ad_10_missing_objects_and_unreadable_parents_map_to_the_same_error() {
     );
 
     let emergency = resource(EmergencyMerge, None, true, false);
+    let parent = decide(&actor, PullRead, &emergency);
     assert_eq!(
-        visible_result(
-            Some(decide(&actor, EmergencyMerge, &emergency)),
-            Decision::Deny
-        ),
-        Ok(())
+        visible_result(Some(decide(&actor, EmergencyMerge, &emergency)), parent),
+        Err(NotFound)
     );
 }
 
