@@ -1,0 +1,71 @@
+# Deterministic simulation
+
+Run `cargo xtask sim --seed 42` from the workspace root. The same revision
+and seed regenerate the same actions and executor schedule. The command
+prints the trace fingerprint and delivery counts or exits nonzero with
+the seed, failed check and minimized actions.
+
+The current command runs an adapter smoke workload. It uses the real
+`MemDb` to update instance settings, inspect audit rows, replay the committed
+outbox and persist a test consumer's checkpoint. It puts blobs through
+`MemoryBlobStore`. There are no M0 request handlers or live event-delivery
+services on this base. The example does not stand in for either one and
+does not close any M0 ledger row.
+
+## Write a workload
+
+`Seed::new(seed)` gives a generator with `next_u64()` for making choices in
+`Vec<Action<Operation>>`. Keep generation independent of handler results,
+the scheduler and the shell's own injected entropy. For example:
+
+```rust
+use braid_sim::{Action, Fault, example::{Operation, Smoke}, run};
+
+let seed = 42;
+let actions = [
+    Action::Fault(Fault::WallJump(1_000_000)),
+    Action::Operation(Operation::Settings { sample: 1, expect_failure: false }),
+    Action::Poll,
+    Action::Fault(Fault::Restart),
+    Action::Operation(Operation::Dispatch),
+];
+let report = run(seed, &actions, Smoke::default).unwrap();
+assert_eq!(report.delivered()[0].get(), 1);
+```
+
+`Scenario::boot` is where a new workload mounts the real shell with the
+provided runtime, database and blob ports. Keep process-local state in the
+runtime tasks or replace it on boot. Keep fixture identities and client
+observations in the harness. `Scenario::submit` starts one operation; the
+driver controls polling. Use a `Poll` action between submissions to put a
+fault at a specific boundary, or submit multiple operations before polling
+to let the seeded scheduler choose between them. Use the provided runtime,
+not external threads, real clocks, sockets, or files.
+
+Connect the real outbox consumer to `Process::send_event` for the trusted
+internal stream. The transport can drop, delay, duplicate or reorder that
+message. Delays are measured in driver steps rather than wall time. The
+transport sits outside the process, so in-flight messages survive restart.
+The driver verifies the exact row existed at send time. It also monitors
+the committed log independently after every step and, at quiescence,
+requires at least one delivery or explicit drop for every committed row.
+It does not prune history. Supply a finite workload that lets its tasks
+complete; a stalled or endlessly runnable executor is not quiescence.
+
+For user-facing isolation, register distinct canaries under fixture owners
+before issuing requests. Call `Process::observe_response` with each client's
+actual response bytes, including headers, and the independently known
+viewer. The checker rejects another owner's canary, including in anonymous
+responses. It detects registered byte values, not every possible leak:
+register encodings the response uses and add scenario-specific checks for
+missing versus invisible resource equivalence and other indirect disclosure.
+The smoke workload has no route responses; the checker itself has positive
+and negative regression tests.
+
+Use `Scenario::safety` for additional step checks and `Scenario::quiescent`
+for scenario-specific completion checks. A `Violation` names a check and its
+affected subject. Keep those stable when unrelated actions disappear:
+shrinking deletes action ranges, replays each candidate from fresh storage
+and keeps a deletion only if both fields still match. `Failure::minimal()`
+is the reduced stream; pass it to `run` with the original seed and the
+same scenario factory.

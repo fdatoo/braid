@@ -1,0 +1,97 @@
+use crate::{Check, Violation};
+use braid_db::OutboxSeq;
+use braid_types::UserId;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Fault applied once at the next message send. Arming again replaces an
+/// unconsumed fault. The transport is outside the restarted process.
+#[derive(Clone, Copy, Debug)]
+pub enum MessageFault {
+    /// Record the message as explicitly dropped instead of delivering it.
+    Drop,
+    /// Deliver the message twice.
+    Duplicate,
+    /// Hold the message for this many driver steps, independently of wall time.
+    Delay(u8),
+    /// Hold the message behind the next send. Release at idle if it has no successor.
+    Reorder,
+}
+
+#[derive(Default)]
+pub(crate) struct Transport {
+    next: Option<MessageFault>,
+    tick: u64,
+    delayed: BTreeMap<u64, Vec<OutboxSeq>>,
+    held: Option<OutboxSeq>,
+    pub bad_send: Option<Violation>,
+    pub delivered: Vec<OutboxSeq>,
+    pub dropped: Vec<OutboxSeq>,
+}
+
+impl Transport {
+    pub fn step(&mut self) {
+        self.tick += 1;
+        if let Some(due) = self.delayed.remove(&self.tick) {
+            self.delivered.extend(due);
+        }
+    }
+
+    pub fn arm(&mut self, fault: MessageFault) {
+        self.next = Some(fault);
+    }
+
+    pub fn send(&mut self, seq: OutboxSeq) {
+        let prior = self.held.take();
+        match self.next.take() {
+            Some(MessageFault::Drop) => self.dropped.push(seq),
+            Some(MessageFault::Duplicate) => self.delivered.extend([seq, seq]),
+            Some(MessageFault::Delay(steps)) if steps > 0 => {
+                self.delayed
+                    .entry(self.tick + u64::from(steps))
+                    .or_default()
+                    .push(seq);
+            }
+            Some(MessageFault::Reorder) => self.held = Some(seq),
+            None | Some(MessageFault::Delay(_)) => self.delivered.push(seq),
+        }
+        self.delivered.extend(prior);
+    }
+
+    pub fn finish(&mut self) -> bool {
+        self.delivered.extend(self.held.take());
+        self.delayed.is_empty()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Responses {
+    private: BTreeSet<(UserId, &'static str, Vec<u8>)>,
+    leak: Option<Violation>,
+}
+
+impl Responses {
+    pub fn register(&mut self, owner: UserId, label: &'static str, marker: &[u8]) {
+        assert!(!marker.is_empty(), "response canary must not be empty");
+        self.private.insert((owner, label, marker.to_vec()));
+    }
+
+    pub fn observe(&mut self, viewer: Option<UserId>, response: &[u8]) {
+        if self.leak.is_some() {
+            return;
+        }
+        for (owner, label, bytes) in &self.private {
+            if Some(*owner) != viewer && response.windows(bytes.len()).any(|window| window == bytes)
+            {
+                self.leak = Some(Violation::new(
+                    "response-isolation",
+                    format!("{viewer:?} received {label} owned by {owner}"),
+                ));
+                break;
+            }
+        }
+    }
+
+    pub fn check(&self) -> Check {
+        self.leak.clone().map_or(Ok(()), Err)
+    }
+}
