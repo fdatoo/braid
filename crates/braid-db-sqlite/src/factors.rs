@@ -146,26 +146,33 @@ pub(crate) fn register_passkey(
     if registration.expires_at <= now {
         return Err(DbError::AuthenticationRejected);
     }
-    let committed = effects::applied(tx, mutation, now, AuditAction::PasskeyRegistered(user), ())?;
-    // Each passkey mutation already gets a unique, durable outbox sequence.
-    // Using it as the opaque version also prevents reuse after re-registration.
-    let inserted = tx
-        .execute(
-            "INSERT INTO passkeys (id, user_id, version, state) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (id) DO NOTHING",
-            (
-                registration.key.as_bytes(),
-                user.as_bytes(),
-                committed.seq.get(),
-                registration.state.as_bytes(),
-            ),
+    let prior = tx
+        .query_row(
+            "SELECT version, user_id IS NOT NULL FROM passkeys WHERE id = ?1",
+            [registration.key.as_bytes()],
+            |row| Ok((sql::version(row, 0)?, row.get::<_, bool>(1)?)),
         )
+        .optional()
         .map_err(storage)?;
-    if inserted == 0 {
+    if prior.is_some_and(|(_, active)| active) {
         return Err(DbError::Conflict);
     }
+    let version = sql::increment_version(prior.map(|(version, _)| version))?;
+    tx.execute(
+        "INSERT INTO passkeys (id, user_id, version, state) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (id) DO UPDATE SET user_id = excluded.user_id,
+                                       version = excluded.version,
+                                       state = excluded.state",
+        (
+            registration.key.as_bytes(),
+            user.as_bytes(),
+            version,
+            registration.state.as_bytes(),
+        ),
+    )
+    .map_err(storage)?;
     accounts::bump_auth_version(tx, &account)?;
-    Ok(committed)
+    effects::applied(tx, mutation, now, AuditAction::PasskeyRegistered(user), ())
 }
 
 pub(crate) fn remove_passkey(
@@ -175,9 +182,10 @@ pub(crate) fn remove_passkey(
     user: UserId,
     key: PasskeyId,
 ) -> Result<Committed<()>, DbError> {
+    // Retain the version fence without retaining the former owner or state.
     let removed = tx
         .execute(
-            "DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2",
+            "UPDATE passkeys SET user_id = NULL, state = NULL WHERE id = ?1 AND user_id = ?2",
             (key.as_bytes(), user.as_bytes()),
         )
         .map_err(storage)?;
@@ -286,17 +294,17 @@ pub(crate) fn use_passkey(
                 return Err(DbError::AuthenticationRejected);
             }
             let session = sign_in::insert_session(tx, now, proof.user, session)?;
-            let committed = sign_in::record_grant(tx, now, request, proof.user, session)?;
+            let version = sql::increment_version(Some(proof.key_version))?;
             tx.execute(
                 "UPDATE passkeys SET version = ?2, state = ?3 WHERE id = ?1",
                 params![
                     proof.key.as_bytes(),
-                    committed.seq.get(),
+                    version,
                     proof.updated_state.as_bytes()
                 ],
             )
             .map_err(storage)?;
-            Ok(committed)
+            sign_in::record_grant(tx, now, request, proof.user, session)
         },
     )
 }

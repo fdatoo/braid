@@ -35,12 +35,13 @@ CREATE TABLE recovery_codes (
 
 CREATE TABLE passkeys (
     id BLOB PRIMARY KEY,
-    user_id BLOB NOT NULL REFERENCES users(id),
+    user_id BLOB REFERENCES users(id),
     version INTEGER NOT NULL CHECK (version > 0),
-    state BLOB NOT NULL
+    state BLOB,
+    CHECK ((user_id IS NULL) = (state IS NULL))
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX passkeys_by_owner ON passkeys(user_id, id);
+CREATE INDEX passkeys_by_owner ON passkeys(user_id, id) WHERE user_id IS NOT NULL;
 
 CREATE TABLE spent_passkey_challenges (
     id BLOB PRIMARY KEY CHECK (length(id) = 32)
@@ -55,6 +56,17 @@ CREATE TABLE password_throttles (
         OR (remaining IS NOT NULL AND remaining BETWEEN 1 AND 5 AND paused_until IS NULL)),
     PRIMARY KEY (login, source)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE pending_password_sign_ins (
+    digest BLOB PRIMARY KEY CHECK (length(digest) = 32),
+    user_id BLOB NOT NULL REFERENCES users(id),
+    auth_version INTEGER NOT NULL CHECK (auth_version > 0),
+    login TEXT NOT NULL,
+    source BLOB NOT NULL CHECK (length(source) = 16),
+    expires_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX pending_password_by_expiry ON pending_password_sign_ins(expires_at, digest);
 
 CREATE TABLE web_sessions (
     id BLOB PRIMARY KEY CHECK (length(id) = 16),
