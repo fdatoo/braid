@@ -1,0 +1,338 @@
+use crate::{SqliteDb, accounts, effects, factors, settings, sign_in};
+use braid_db::{
+    AuditEntry, Committed, Db, DbError, InstanceSettings, InviteSelector, InviteTokenHash, Login,
+    LoginKey, Mutation, NewUser, NewWebSession, OutboxEvent, OutboxSeq, Page, PageRequest, Passkey,
+    PasskeyId, PasskeyProof, PasskeyState, PasswordAttempt, PasswordHash, PasswordProof,
+    PasswordStatus, RecoveryCodeHash, Request, SetupTokenHash, SignInAttempt, SignInOutcome,
+    SubscriberId, TotpEnrollment, TotpRemovalProof, User, VerifiedTotpStep, Versioned, WebSession,
+    WebSessionHash,
+};
+use braid_types::{Timestamp, UserId, WebSessionId};
+
+impl Db for SqliteDb {
+    async fn is_claimed(&self) -> Result<bool, DbError> {
+        self.read(|tx| accounts::is_claimed(tx)).await
+    }
+
+    async fn rotate_setup_token(
+        &self,
+        request: Request,
+        hash: SetupTokenHash,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| accounts::rotate_setup_token(tx, now, request, hash))
+            .await
+    }
+
+    async fn create_first_admin(
+        &self,
+        request: Request,
+        token: SetupTokenHash,
+        user: NewUser,
+        session: NewWebSession,
+    ) -> Result<Committed<WebSession>, DbError> {
+        self.write(move |tx, now| {
+            accounts::create_first_admin(tx, now, request, token, user, session)
+        })
+        .await
+    }
+
+    async fn create_user(
+        &self,
+        mutation: Mutation,
+        user: NewUser,
+    ) -> Result<Committed<User>, DbError> {
+        self.write(move |tx, now| accounts::create_user(tx, now, mutation, user))
+            .await
+    }
+
+    async fn issue_invite(
+        &self,
+        mutation: Mutation,
+        selector: InviteSelector,
+        hash: InviteTokenHash,
+        expires_at: Timestamp,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| {
+            accounts::issue_invite(tx, now, mutation, selector, hash, expires_at)
+        })
+        .await
+    }
+
+    async fn redeem_invite(
+        &self,
+        request: Request,
+        selector: InviteSelector,
+        hash: InviteTokenHash,
+        user: NewUser,
+    ) -> Result<Committed<User>, DbError> {
+        self.write(move |tx, now| accounts::redeem_invite(tx, now, request, selector, hash, user))
+            .await
+    }
+
+    async fn disable_user(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| accounts::disable_user(tx, now, mutation, user))
+            .await
+    }
+
+    async fn lookup_login(&self, login: &LoginKey) -> Result<Option<Login>, DbError> {
+        let login = login.clone();
+        self.read(move |tx| accounts::lookup_login(tx, &login))
+            .await
+    }
+
+    async fn password_status(&self, attempt: &PasswordAttempt) -> Result<PasswordStatus, DbError> {
+        let attempt = attempt.clone();
+        self.read_at(move |tx, now| sign_in::password_status(tx, now, &attempt))
+            .await
+    }
+
+    async fn record_password_failure(
+        &self,
+        request: Request,
+        attempt: PasswordAttempt,
+    ) -> Result<Committed<PasswordStatus>, DbError> {
+        self.write(move |tx, now| sign_in::record_password_failure(tx, now, request, attempt))
+            .await
+    }
+
+    async fn set_password(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        password: PasswordHash,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| {
+            accounts::set_password(tx, now, mutation, user, expected_auth_version, password)
+        })
+        .await
+    }
+
+    async fn enroll_totp(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        enrollment: TotpEnrollment,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| {
+            factors::enroll_totp(tx, now, mutation, user, expected_auth_version, enrollment)
+        })
+        .await
+    }
+
+    async fn remove_totp(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        proof: TotpRemovalProof,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| {
+            factors::remove_totp(tx, now, mutation, user, expected_auth_version, proof)
+        })
+        .await
+    }
+
+    async fn create_web_session(
+        &self,
+        request: Request,
+        password: PasswordProof,
+        session: NewWebSession,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.write(move |tx, now| sign_in::create_web_session(tx, now, request, password, session))
+            .await
+    }
+
+    async fn redeem_totp_step(
+        &self,
+        request: Request,
+        attempt: SignInAttempt<(PasswordProof, VerifiedTotpStep)>,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.write(move |tx, now| sign_in::redeem_totp_step(tx, now, request, attempt))
+            .await
+    }
+
+    async fn redeem_recovery_code(
+        &self,
+        request: Request,
+        attempt: SignInAttempt<(PasswordProof, RecoveryCodeHash)>,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.write(move |tx, now| sign_in::redeem_recovery_code(tx, now, request, attempt))
+            .await
+    }
+
+    async fn register_passkey(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        expected_auth_version: u64,
+        key: PasskeyId,
+        state: PasskeyState,
+        challenge_expires_at: Timestamp,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| {
+            factors::register_passkey(
+                tx,
+                now,
+                mutation,
+                user,
+                expected_auth_version,
+                factors::PasskeyRegistration {
+                    key,
+                    state,
+                    expires_at: challenge_expires_at,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn remove_passkey(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        key: &PasskeyId,
+    ) -> Result<Committed<()>, DbError> {
+        let key = key.clone();
+        self.write(move |tx, now| factors::remove_passkey(tx, now, mutation, user, key))
+            .await
+    }
+
+    async fn get_passkey(&self, user: UserId, key: &PasskeyId) -> Result<Option<Passkey>, DbError> {
+        let key = key.clone();
+        self.read(move |tx| factors::get_passkey(tx, user, key))
+            .await
+    }
+
+    async fn list_passkeys(
+        &self,
+        user: UserId,
+        page: PageRequest<PasskeyId>,
+    ) -> Result<Page<Passkey, PasskeyId>, DbError> {
+        self.read(move |tx| factors::list_passkeys(tx, user, page))
+            .await
+    }
+
+    async fn use_passkey(
+        &self,
+        request: Request,
+        attempt: SignInAttempt<PasskeyProof>,
+    ) -> Result<Committed<SignInOutcome>, DbError> {
+        self.write(move |tx, now| factors::use_passkey(tx, now, request, attempt))
+            .await
+    }
+
+    async fn lookup_web_session(
+        &self,
+        id: WebSessionId,
+        hash: &WebSessionHash,
+    ) -> Result<Option<User>, DbError> {
+        let hash = WebSessionHash::from_bytes(*hash.as_bytes());
+        self.read_at(move |tx, now| sign_in::lookup_session(tx, now, id, hash))
+            .await
+    }
+
+    async fn list_web_sessions(
+        &self,
+        user: UserId,
+        page: PageRequest<WebSessionId>,
+    ) -> Result<Page<WebSession, WebSessionId>, DbError> {
+        self.read_at(move |tx, now| sign_in::list_sessions(tx, now, user, page))
+            .await
+    }
+
+    async fn revoke_web_session(
+        &self,
+        mutation: Mutation,
+        user: UserId,
+        session: WebSessionId,
+    ) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| sign_in::revoke_session(tx, now, mutation, user, session))
+            .await
+    }
+
+    async fn list_audit(
+        &self,
+        page: PageRequest<OutboxSeq>,
+    ) -> Result<Page<AuditEntry, OutboxSeq>, DbError> {
+        self.read(move |tx| effects::list_audit(tx, page)).await
+    }
+
+    async fn append_outbox(&self, mutation: Mutation) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, _| effects::invalidate(tx, mutation))
+            .await
+    }
+
+    async fn read_outbox(
+        &self,
+        page: PageRequest<OutboxSeq>,
+    ) -> Result<Page<OutboxEvent, OutboxSeq>, DbError> {
+        self.read(move |tx| effects::read_outbox(tx, page)).await
+    }
+
+    async fn subscriber_cursor(
+        &self,
+        subscriber: &SubscriberId,
+    ) -> Result<Option<OutboxSeq>, DbError> {
+        let subscriber = subscriber.clone();
+        self.read(move |tx| effects::subscriber_cursor(tx, &subscriber))
+            .await
+    }
+
+    async fn advance_subscriber_cursor(
+        &self,
+        subscriber: &SubscriberId,
+        expected: Option<OutboxSeq>,
+        through: OutboxSeq,
+    ) -> Result<(), DbError> {
+        let subscriber = subscriber.clone();
+        self.write(move |tx, _| {
+            effects::advance_subscriber_cursor(tx, &subscriber, expected, through)
+        })
+        .await
+    }
+
+    async fn instance_settings(&self) -> Result<Option<Versioned<InstanceSettings>>, DbError> {
+        self.read(|tx| settings::instance_settings(tx)).await
+    }
+
+    async fn set_instance_settings(
+        &self,
+        mutation: Mutation,
+        expected: Option<u64>,
+        settings: InstanceSettings,
+    ) -> Result<Committed<u64>, DbError> {
+        self.write(move |tx, now| {
+            settings::set_instance_settings(tx, now, mutation, expected, settings)
+        })
+        .await
+    }
+
+    async fn feature_flag(&self, name: &str) -> Result<Option<Versioned<bool>>, DbError> {
+        let name = name.to_owned();
+        self.read(move |tx| settings::feature_flag(tx, &name)).await
+    }
+
+    async fn set_feature_flag(
+        &self,
+        mutation: Mutation,
+        name: &str,
+        expected: Option<u64>,
+        value: bool,
+    ) -> Result<Committed<u64>, DbError> {
+        let name = name.to_owned();
+        self.write(move |tx, now| {
+            settings::set_feature_flag(tx, now, mutation, name, expected, value)
+        })
+        .await
+    }
+
+    async fn schema_version(&self) -> Result<u32, DbError> {
+        self.read(|tx| settings::schema_version(tx)).await
+    }
+}
