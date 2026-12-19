@@ -452,6 +452,13 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
             Poll::Ready(())
         })
         .await;
+        let mut revoke =
+            pin!(db.revoke_pending_password(mutation(7), user_id(1), pending_hash(3).id,));
+        poll_fn(|cx| {
+            assert!(revoke.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
         {
             let mut canceled = pin!(db.set_feature_flag(mutation(4), "queued", None, true));
             poll_fn(|cx| {
@@ -465,6 +472,7 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         writer.join().await.unwrap().unwrap();
         assert_eq!(grant.await.unwrap().value, SignInOutcome::Rejected);
         assert_eq!(pending.await.unwrap().value, PasswordStart::Rejected);
+        assert!(matches!(revoke.await, Err(DbError::NotFound)));
         assert_eq!(pending_count(&db).await, 1);
         assert!(
             db.list_pending_passwords(user_id(1), page(None, 1))
