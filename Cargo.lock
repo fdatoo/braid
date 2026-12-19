@@ -63,6 +63,7 @@ dependencies = [
  "braid-rt",
  "futures-util",
  "hex",
+ "rt-sim",
  "rt-tokio",
  "sha2",
  "tempfile",

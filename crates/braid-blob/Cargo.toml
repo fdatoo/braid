@@ -12,6 +12,7 @@ hex.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+rt-sim = { path = "../braid-rt/rt-sim" }
 rt-tokio = { path = "../braid-rt/rt-tokio" }
 tempfile.workspace = true
 

@@ -12,7 +12,7 @@ use std::{
 };
 
 pub const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-const AB: &str = "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603";
+pub const AB: &str = "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603";
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const MULTI_CHUNK: &str = "fe4075e5a6fafd450ab76a05b3d313c2b465620122d2bd9ae0b9e5c1980feeeb";
 
@@ -122,7 +122,7 @@ pub async fn absent(store: &impl BlobStore, hash: BlobHash) {
     assert!(store.get(hash, None).await.unwrap().is_none());
 }
 
-struct PausedReader {
+pub struct PausedReader {
     prefix: Cursor<&'static [u8]>,
     suffix: Cursor<&'static [u8]>,
     parked: Option<oneshot::Sender<()>>,
@@ -150,7 +150,7 @@ impl AsyncRead for PausedReader {
     }
 }
 
-fn pause_after_prefix() -> (PausedReader, oneshot::Receiver<()>, oneshot::Sender<()>) {
+pub fn pause_after_prefix() -> (PausedReader, oneshot::Receiver<()>, oneshot::Sender<()>) {
     let (parked, reached) = oneshot::channel();
     let (resume, wait) = oneshot::channel();
     let reader = PausedReader {
