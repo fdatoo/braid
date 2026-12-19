@@ -9,7 +9,7 @@ the `Justfile`, so the same entry points run locally.
 | `just rust` | Formatting, Clippy, runtime and TLS fixtures, and workspace tests. CI runs this on Linux x86-64 and arm64. |
 | `just macos` | Workspace build followed by the same Rust checks on macOS, including platform-specific code. |
 | `just deny` | `cargo deny` checks, including RustSec advisories. There are no advisory exceptions. |
-| `just dst` | Seed runner regression tests and runtime replay with fixed and fresh seeds. |
+| `just dst` | Seed runner tests, runtime replay and the simulator harness with fixed and fresh seeds. |
 | `just pbt` | Compare authorization with its independent model and run the database conformance suite against the memory adapter. |
 | `just diff`, `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |
 | `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
@@ -28,7 +28,8 @@ with the same `BRAID_SEED`, including a run with extra entropy draws.
 For each seed it also checks live credential revocation (WA-5) and concurrent
 in-memory database operations on the seeded scheduler, including races to
 redeem TOTP steps, recovery codes and invites (AD-5). These checks do not
-exercise the full sign-in flow.
+exercise the full sign-in flow. To replay only the simulator workload,
+run `cargo xtask sim --seed <seed>`.
 
 `just pbt` also tests every ordered pair of credential purposes (WA-6).
 Only a bearer minted for the receiving operation's purpose can verify.
@@ -42,7 +43,7 @@ check seed selection, dispatch and replay reporting, not simulator behavior.
 
 | Slot | Work that wires in the suite |
 | --- | --- |
-| DST | BRA-31, BRA-58 |
+| DST | The harness runs now. Sign-in with crashes joins in BRA-58. |
 | PBT | Authorization and the memory self-check run now. Cross-backend comparisons require SQLite. |
 | DIFF | Git M1 |
 | ADV | BRA-29 |
