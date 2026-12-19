@@ -341,6 +341,34 @@ impl Db for MemDb {
         )
     }
 
+    async fn begin_password_sign_in(
+        &self,
+        request: Request,
+        proof: PasswordProof,
+        pending: PendingPasswordHash,
+    ) -> Result<Committed<PasswordStart>, DbError> {
+        self.change(
+            Mutation {
+                actor: Actor::Anonymous,
+                request,
+            },
+            |state, now| {
+                let user = proof.user;
+                let outcome = match state.store_pending_password(proof, pending, now) {
+                    Ok(()) => {
+                        return Ok((PasswordStart::Pending, AuditAction::PasswordAccepted(user)));
+                    }
+                    Err(DbError::AuthenticationRejected) => PasswordStart::Rejected,
+                    Err(DbError::PasswordPaused { until }) => {
+                        PasswordStart::PasswordPaused { until }
+                    }
+                    Err(other) => return Err(other),
+                };
+                Ok((outcome, AuditAction::SignInDenied(SignInMethod::Password)))
+            },
+        )
+    }
+
     async fn set_password(
         &self,
         mutation: Mutation,

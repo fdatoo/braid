@@ -14,6 +14,7 @@ pub(super) struct State {
     pub accounts: BTreeMap<UserId, Account>,
     pub logins: BTreeMap<LoginKey, UserId>,
     pub throttles: BTreeMap<PasswordAttempt, PasswordThrottle>,
+    pending_passwords: BTreeMap<[u8; 32], Arc<PasswordProof>>,
     pub sessions: BTreeMap<WebSessionId, Session>,
     pub passkeys: BTreeMap<PasskeyId, PasskeySlot>,
     // A wall clock rollback must never unspend a challenge.
@@ -68,6 +69,40 @@ impl State {
         self.throttles.get(pair).copied().unwrap_or_default()
     }
 
+    fn check_password_proof(&self, proof: &PasswordProof, now: Timestamp) -> Result<(), DbError> {
+        if now >= proof.expires_at
+            || self.logins.get(proof.attempt.login()) != Some(&proof.user)
+            || !self
+                .accounts
+                .get(&proof.user)
+                .is_some_and(|account| account.matches_active_version(proof.auth_version))
+        {
+            return Err(DbError::AuthenticationRejected);
+        }
+        if let PasswordStatus::Paused { until } = self.throttle(&proof.attempt).status(now) {
+            return Err(DbError::PasswordPaused { until });
+        }
+        Ok(())
+    }
+
+    pub fn store_pending_password(
+        &mut self,
+        proof: PasswordProof,
+        pending: PendingPasswordHash,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        self.check_password_proof(&proof, now)?;
+        let digest = *pending.as_bytes();
+        if self.pending_passwords.contains_key(&digest) {
+            return Err(DbError::Conflict);
+        }
+        // Reclaim expired rows on insertion, in the same staged snapshot.
+        self.pending_passwords
+            .retain(|_, proof| now < proof.expires_at);
+        self.pending_passwords.insert(digest, proof.into());
+        Ok(())
+    }
+
     pub fn grant_session(
         &mut self,
         user: UserId,
@@ -97,21 +132,9 @@ impl State {
         session: NewWebSession,
         now: Timestamp,
     ) -> Result<WebSession, DbError> {
+        self.check_password_proof(&password, now)?;
         let user = password.user;
-        if now >= password.expires_at || self.logins.get(password.attempt.login()) != Some(&user) {
-            return Err(DbError::AuthenticationRejected);
-        }
-        let status = self.throttle(&password.attempt).status(now);
-        let account = self
-            .accounts
-            .get_mut(&user)
-            .ok_or(DbError::AuthenticationRejected)?;
-        if !account.matches_active_version(password.auth_version) {
-            return Err(DbError::AuthenticationRejected);
-        }
-        if let PasswordStatus::Paused { until } = status {
-            return Err(DbError::PasswordPaused { until });
-        }
+        let account = self.account_mut(user)?;
         match (factor, &mut account.totp) {
             (PasswordFactor::None, None) => {}
             (PasswordFactor::Totp(step), Some(totp)) => totp.spend_step(&step, now)?,

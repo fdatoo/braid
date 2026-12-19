@@ -180,8 +180,22 @@ fn authenticated(db: &MemDb, id: u8) -> Option<User> {
 }
 
 fn check_denial(db: &MemDb, method: SignInMethod, position: i64, recorded_at: Timestamp) {
-    let seq = seq(position);
-    let action = AuditAction::SignInDenied(method);
+    check_anonymous_event(
+        db,
+        AuditAction::SignInDenied(method),
+        AuditResult::Denied,
+        seq(position),
+        recorded_at,
+    );
+}
+
+fn check_anonymous_event(
+    db: &MemDb,
+    action: AuditAction,
+    result: AuditResult,
+    seq: OutboxSeq,
+    recorded_at: Timestamp,
+) {
     assert_eq!(
         audit(db).last().unwrap(),
         &AuditEntry {
@@ -190,7 +204,7 @@ fn check_denial(db: &MemDb, method: SignInMethod, position: i64, recorded_at: Ti
             recorded_at,
             actor: Actor::Anonymous,
             action: action.clone(),
-            result: AuditResult::Denied,
+            result,
         },
     );
     assert_eq!(
@@ -201,6 +215,172 @@ fn check_denial(db: &MemDb, method: SignInMethod, position: i64, recorded_at: Ti
             kind: OutboxKind::Change(action),
         },
     );
+}
+
+fn pending(id: u8) -> PendingPasswordHash {
+    PendingPasswordHash::from_bytes([id; 32])
+}
+
+#[test]
+fn password_start_is_atomic_and_does_not_grant_or_clear_failures() {
+    for with_totp in [false, true] {
+        let (db, clock) = claimed();
+        if with_totp {
+            enroll(&db);
+        }
+        let pair = attempt("admin@example.org", "192.0.2.1");
+        let start = || db.begin_password_sign_in(request(), proof(&db, pair.clone()), pending(1));
+        let failure = run(db.record_password_failure(request(), pair.clone())).unwrap();
+        let user = account(&db, "admin");
+        let sessions = run(db.list_web_sessions(user.id, page(None, 10))).unwrap();
+        let before = log(&db);
+        let audit_before = audit(&db);
+        let queued = start();
+        clock.set(120);
+
+        db.fail_next_transaction().unwrap();
+        assert!(matches!(run(queued), Err(DbError::Storage(_))));
+        assert_eq!(log(&db), before);
+        assert_eq!(audit(&db), audit_before);
+
+        let accepted = run(start()).unwrap();
+        assert_eq!(accepted.value, PasswordStart::Pending);
+        assert_eq!(accepted.seq.get(), failure.seq.get() + 1);
+        check_anonymous_event(
+            &db,
+            AuditAction::PasswordAccepted(user.id),
+            AuditResult::Applied,
+            accepted.seq,
+            time(120),
+        );
+        let after = log(&db);
+        let audit_after = audit(&db);
+        assert!(matches!(run(start()), Err(DbError::Conflict)));
+        assert_eq!(log(&db), after);
+        assert_eq!(audit(&db), audit_after);
+        assert_eq!(account(&db, "admin"), user);
+        assert_eq!(
+            run(db.list_web_sessions(user.id, page(None, 10))).unwrap(),
+            sessions
+        );
+        assert_eq!(
+            run(db.password_status(&pair)).unwrap(),
+            PasswordStatus::Ready { remaining: 4 }
+        );
+    }
+}
+
+#[test]
+fn d47_password_start_rechecks_the_live_pause_without_extending_it() {
+    let (db, clock) = claimed();
+    let pair = attempt("admin", "192.0.2.1");
+    let start = || db.begin_password_sign_in(request(), proof(&db, pair.clone()), pending(1));
+    let queued = start();
+    for _ in 0..5 {
+        run(db.record_password_failure(request(), pair.clone())).unwrap();
+    }
+    clock.set(120);
+    let until = time(1000);
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(run(queued), Err(DbError::Storage(_))));
+    assert_eq!(log(&db).len(), 7);
+    assert_eq!(audit(&db).len(), 7);
+    let paused = run(start()).unwrap();
+    assert_eq!(paused.value, PasswordStart::PasswordPaused { until });
+    check_denial(&db, SignInMethod::Password, 8, time(120));
+    assert_eq!(
+        run(db.password_status(&pair)).unwrap(),
+        PasswordStatus::Paused { until }
+    );
+
+    let other_source = proof(&db, attempt("admin", "192.0.2.2"));
+    assert_eq!(
+        run(db.begin_password_sign_in(request(), other_source, pending(1)))
+            .unwrap()
+            .value,
+        PasswordStart::Pending
+    );
+    clock.set(1000);
+    let mut fresh = proof(&db, pair);
+    fresh.expires_at = time(1010);
+    assert_eq!(
+        run(db.begin_password_sign_in(request(), fresh, pending(2)))
+            .unwrap()
+            .value,
+        PasswordStart::Pending
+    );
+}
+
+#[test]
+fn password_start_rejects_expired_stale_wrong_owner_and_disabled_proofs() {
+    let (db, clock) = claimed();
+    let admin = attempt("admin", "192.0.2.1");
+    let start = |proof| db.begin_password_sign_in(request(), proof, pending(1));
+
+    let expiry = start(proof(&db, admin.clone()));
+    clock.set(200);
+    assert_eq!(run(expiry).unwrap().value, PasswordStart::Rejected);
+    check_denial(&db, SignInMethod::Password, 3, time(200));
+    clock.set(120);
+
+    let stale = proof(&db, admin.clone());
+    let queued = start(proof(&db, admin.clone()));
+    run(db.set_password(
+        mutation(),
+        stale.user,
+        stale.auth_version,
+        PasswordHash::from_phc("new".into()),
+    ))
+    .unwrap();
+    assert_eq!(run(queued).unwrap().value, PasswordStart::Rejected);
+    check_denial(&db, SignInMethod::Password, 5, time(120));
+
+    run(db.create_user(mutation(), new_user(2, "member", None))).unwrap();
+    let mut wrong_owner = proof(&db, admin.clone());
+    wrong_owner.attempt = attempt("member", "192.0.2.1");
+    assert_eq!(
+        run(start(wrong_owner)).unwrap().value,
+        PasswordStart::Rejected
+    );
+    check_denial(&db, SignInMethod::Password, 7, time(120));
+
+    run(db.disable_user(mutation(), user_id(1))).unwrap();
+    assert_eq!(
+        run(start(proof(&db, admin))).unwrap().value,
+        PasswordStart::Rejected
+    );
+    check_denial(&db, SignInMethod::Password, 9, time(120));
+    let member = proof(&db, attempt("member", "192.0.2.1"));
+    assert_eq!(run(start(member)).unwrap().value, PasswordStart::Pending);
+}
+
+#[test]
+fn password_start_prunes_expired_pending_rows_on_commit() {
+    let (db, clock) = claimed();
+    let pair = attempt("admin", "192.0.2.1");
+    let start = |id, expiry| {
+        let mut proof = proof(&db, pair.clone());
+        proof.expires_at = time(expiry);
+        run(db.begin_password_sign_in(request(), proof, pending(id)))
+    };
+    assert_eq!(start(1, 110).unwrap().value, PasswordStart::Pending);
+    assert_eq!(start(2, 115).unwrap().value, PasswordStart::Pending);
+    assert_eq!(start(3, 200).unwrap().value, PasswordStart::Pending);
+
+    clock.set(115);
+    assert!(matches!(start(2, 200), Err(DbError::Conflict)));
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(start(4, 200), Err(DbError::Storage(_))));
+    clock.set(100);
+    assert!(matches!(start(1, 200), Err(DbError::Conflict)));
+    assert!(matches!(start(2, 200), Err(DbError::Conflict)));
+
+    clock.set(115);
+    assert_eq!(start(4, 200).unwrap().value, PasswordStart::Pending);
+    clock.set(100);
+    assert_eq!(start(1, 200).unwrap().value, PasswordStart::Pending);
+    assert_eq!(start(2, 200).unwrap().value, PasswordStart::Pending);
+    assert!(matches!(start(3, 200), Err(DbError::Conflict)));
 }
 
 #[test]
