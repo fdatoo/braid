@@ -4,6 +4,7 @@ mod accounts;
 mod db;
 mod effects;
 mod factors;
+mod migrations;
 mod settings;
 mod sign_in;
 mod sql;
@@ -12,11 +13,13 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-use braid_db::DbError;
+pub use braid_db::DbError;
+pub use migrations::{PlannedMigration, plan as plan_upgrade};
+
 use braid_rt::{Clock, Runtime};
 use braid_types::Timestamp;
-use rusqlite::{Connection, Transaction};
-use std::{io, path::Path, sync::Arc};
+use rusqlite::Transaction;
+use std::{path::Path, sync::Arc};
 use worker::FileDb;
 
 /// One instance's SQLite files and their dedicated connection workers.
@@ -34,6 +37,10 @@ pub struct SqliteDb {
 impl SqliteDb {
     /// Opens or initializes `db/{meta,stream,search}.db` under `data_dir`.
     ///
+    /// The caller must own the stopped instance exclusively until this handle
+    /// is dropped. Startup completes or recovers upgrades before opening any
+    /// service connections.
+    ///
     /// The runtime supplies directory operations and the wall clock. All SQLite
     /// operations, including opening and closing connections, run off executor.
     pub async fn open(rt: &impl Runtime, data_dir: &Path) -> Result<Self, DbError> {
@@ -47,13 +54,9 @@ impl SqliteDb {
         clock: impl Clock + 'static,
     ) -> Result<Self, DbError> {
         let directory = data_dir.join("db");
-        rt.create_dir_all(&directory).await.map_err(storage)?;
         let clock: Arc<dyn Clock> = Arc::new(clock);
-        let boot_clock = Arc::clone(&clock);
-        let meta = FileDb::open(rt.clone(), &directory, "meta", 2, move |conn| {
-            initialize(conn, boot_clock.as_ref())
-        })
-        .await?;
+        migrations::prepare(rt, data_dir, clock.now(), migrations::REGISTRY, |_| Ok(())).await?;
+        let meta = FileDb::open(rt.clone(), &directory, "meta", 2, |_| Ok(())).await?;
         let stream = FileDb::open(rt.clone(), &directory, "stream", 1, |_| Ok(())).await?;
         let search = FileDb::open(rt.clone(), &directory, "search", 1, |_| Ok(())).await?;
         rt.sync_dir(&directory).await.map_err(storage)?;
@@ -88,39 +91,6 @@ impl SqliteDb {
         let clock = Arc::clone(&self.clock);
         self.meta.write(move |tx| operation(tx, clock.now())).await
     }
-}
-
-const SCHEMA_VERSION: u32 = 1;
-
-fn initialize(conn: &mut Connection, clock: &dyn Clock) -> Result<(), DbError> {
-    worker::write_transaction(conn, |tx| {
-        let has_schema: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table'
-                    AND name = 'schema_migrations')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(storage)?;
-        if has_schema {
-            let version = settings::schema_version(tx)?;
-            if version != SCHEMA_VERSION {
-                return Err(storage(io::Error::other(format!(
-                    "unsupported meta.db schema version {version}; expected {SCHEMA_VERSION}"
-                ))));
-            }
-            return Ok(());
-        }
-
-        tx.execute_batch(include_str!("meta.sql"))
-            .map_err(storage)?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-            (SCHEMA_VERSION, clock.now().as_unix_micros()),
-        )
-        .map_err(storage)?;
-        Ok(())
-    })
 }
 
 fn storage(error: impl std::error::Error + Send + Sync + 'static) -> DbError {

@@ -17,6 +17,7 @@ serde.workspace = true
 [dev-dependencies]
 braid-db = { path = "../braid-db", features = ["conformance"] }
 braid-db-mem = { path = "../braid-db-mem" }
+futures-util.workspace = true
 rt-tokio = { path = "../braid-rt/rt-tokio" }
 tempfile.workspace = true
 
