@@ -48,6 +48,16 @@ version = "0.1.0"
 [[package]]
 name = "braid-api"
 version = "0.1.0"
+dependencies = [
+ "braid-db",
+ "braid-db-mem",
+ "braid-rt",
+ "braid-types",
+ "hex",
+ "rt-sim",
+ "sha2",
+ "subtle",
+]
 
 [[package]]
 name = "braid-authz"
