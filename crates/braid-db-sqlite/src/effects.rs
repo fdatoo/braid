@@ -150,6 +150,7 @@ enum ActionRecord {
     InviteRedeemed(#[serde(with = "InviteRecord")] InviteSelector, UserId),
     UserDisabled(UserId),
     PasswordFailure,
+    PasswordAccepted(UserId),
     PasswordSet(UserId),
     TotpEnrolled(UserId),
     TotpRemoved(UserId),

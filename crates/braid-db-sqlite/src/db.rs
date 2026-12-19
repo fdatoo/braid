@@ -3,9 +3,9 @@ use braid_db::{
     AuditEntry, Committed, Db, DbError, InstanceSettings, InviteSelector, InviteTokenHash, Login,
     LoginKey, Mutation, NewUser, NewWebSession, OutboxEvent, OutboxSeq, Page, PageRequest, Passkey,
     PasskeyId, PasskeyProof, PasskeyState, PasswordAttempt, PasswordHash, PasswordProof,
-    PasswordStatus, RecoveryCodeHash, Request, SetupTokenHash, SignInAttempt, SignInOutcome,
-    SubscriberId, TotpEnrollment, TotpRemovalProof, User, VerifiedTotpStep, Versioned, WebSession,
-    WebSessionHash,
+    PasswordStart, PasswordStatus, PendingPasswordHash, RecoveryCodeHash, Request, SetupTokenHash,
+    SignInAttempt, SignInOutcome, SubscriberId, TotpEnrollment, TotpRemovalProof, User,
+    VerifiedTotpStep, Versioned, WebSession, WebSessionHash,
 };
 use braid_types::{Timestamp, UserId, WebSessionId};
 
@@ -110,6 +110,16 @@ impl Db for SqliteDb {
             accounts::set_password(tx, now, mutation, user, expected_auth_version, password)
         })
         .await
+    }
+
+    async fn begin_password_sign_in(
+        &self,
+        request: Request,
+        proof: PasswordProof,
+        pending: PendingPasswordHash,
+    ) -> Result<Committed<PasswordStart>, DbError> {
+        self.write(move |tx, now| sign_in::begin_password_sign_in(tx, now, request, proof, pending))
+            .await
     }
 
     async fn enroll_totp(
