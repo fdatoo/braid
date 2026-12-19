@@ -30,3 +30,27 @@ pub fn ad_9_rustls(
     config.set_certificate_verifier(Arc::clone(&verifier)); // methods
     let _ = builder.with_custom_certificate_verifier(verifier); // methods
 }
+
+pub fn ad_9_openssl(
+    builder: &mut openssl::ssl::SslConnectorBuilder,
+    ssl: &mut openssl::ssl::SslRef,
+    mut config: openssl::ssl::ConnectConfiguration,
+) {
+    use openssl::ssl::SslVerifyMode;
+
+    builder.set_verify(SslVerifyMode::NONE); // methods
+    builder.set_verify_callback(SslVerifyMode::PEER, |_, _| true); // methods
+    ssl.set_verify(SslVerifyMode::NONE); // methods
+    ssl.set_verify_callback(SslVerifyMode::PEER, |_, _| true); // methods
+    config.set_verify_hostname(false); // methods
+    let _ = config.verify_hostname(false); // methods
+}
+
+/// # Safety
+/// Only type checked. The pointers would have to be valid if called.
+pub unsafe fn ad_9_openssl_ffi(ctx: *mut openssl_sys::SSL_CTX, ssl: *mut openssl_sys::SSL) {
+    unsafe {
+        openssl_sys::SSL_CTX_set_verify(ctx, openssl_sys::SSL_VERIFY_NONE, None); // methods
+        openssl_sys::SSL_set_verify(ssl, openssl_sys::SSL_VERIFY_NONE, None); // methods
+    }
+}

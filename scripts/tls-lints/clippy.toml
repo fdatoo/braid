@@ -12,4 +12,13 @@ disallowed-methods = [
     "native_tls::TlsConnectorBuilder::danger_accept_invalid_hostnames",
     "rustls::client::danger::DangerousClientConfig::set_certificate_verifier",
     "rustls::client::danger::DangerousClientConfigBuilder::with_custom_certificate_verifier",
+    # Use SslConnector's verification defaults instead of overriding them.
+    "openssl::ssl::SslContextBuilder::set_verify",
+    "openssl::ssl::SslContextBuilder::set_verify_callback",
+    "openssl::ssl::SslRef::set_verify",
+    "openssl::ssl::SslRef::set_verify_callback",
+    "openssl::ssl::ConnectConfiguration::set_verify_hostname",
+    "openssl::ssl::ConnectConfiguration::verify_hostname",
+    "openssl_sys::SSL_CTX_set_verify",
+    "openssl_sys::SSL_set_verify",
 ]

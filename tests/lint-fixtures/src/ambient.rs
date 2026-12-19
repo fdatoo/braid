@@ -51,8 +51,12 @@ pub async fn ambient_io() {
     let _ = tokio::net::TcpStream::connect("localhost:80").await; // methods
     drop(tokio::spawn(async {})); // methods
     let _ = tokio::sync::oneshot::channel::<()>(); // methods
+    let _ = rand08::thread_rng(); // methods
+    let _ = rand08::random::<u8>(); // methods
+    let _ = <rand08::rngs::StdRng as rand08::SeedableRng>::from_entropy(); // methods
     let _ = rand::thread_rng(); // methods
-    let _ = rand::rng(); // methods
+    let mut rng = rand::rng(); // methods
+    let _ = rng.reseed(); // methods
     let _ = rand::random::<u8>(); // methods
     let _ = rand::random_iter::<u8>(); // methods
     let _ = rand::random_range(0..2); // methods
@@ -61,6 +65,15 @@ pub async fn ambient_io() {
     rand::fill(&mut [0u8; 4]); // methods
     let _ = rand::rngs::StdRng::from_os_rng(); // methods
     let _ = rand::rngs::StdRng::try_from_os_rng(); // methods
+    let mut rng = rand010::rng(); // methods
+    let _ = rng.reseed(); // methods
+    let _ = rand010::make_rng::<rand010::rngs::StdRng>(); // methods
+    let _ = rand010::random::<u8>(); // methods
+    let _ = rand010::random_iter::<u8>(); // methods
+    let _ = rand010::random_range(0..2); // methods
+    let _ = rand010::random_bool(0.5); // methods
+    let _ = rand010::random_ratio(1, 2); // methods
+    rand010::fill(&mut [0u8; 4]); // methods
     let _ = getrandom02::getrandom(&mut [0; 4]); // methods
     let _ = getrandom::fill(&mut [0; 4]); // methods
     let _ = getrandom::fill_uninit(&mut [std::mem::MaybeUninit::uninit(); 4]); // methods
@@ -129,7 +142,6 @@ pub struct AmbientTypes {
     pub tokio_file: tokio::fs::File,                        // types
     pub tokio_socket: tokio::net::TcpStream,                // types
     pub rng: rand::rngs::ThreadRng,                         // types
-    pub os_rng: rand::rngs::OsRng,                          // types
     pub client: reqwest::Client,                            // types
     pub client_builder: reqwest::ClientBuilder,             // types
     pub blocking_client: reqwest::blocking::Client,         // types

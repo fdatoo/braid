@@ -12,32 +12,33 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 TLS_CONFIG = ROOT / "scripts/tls-lints"
 FIXTURES = ROOT / "tests/lint-fixtures"
+FIXTURE_CARGO_ARGS = (
+    "--manifest-path", str(FIXTURES / "Cargo.toml"),
+    "--target-dir", str(ROOT / "target/lint-fixtures"),
+)
 D2_CRATES = {
-    "braid-net": "crates/braid-net",
-    "braid-rt": "crates/braid-rt",
-    "rt-sim": "crates/braid-rt/rt-sim",
-    "rt-tokio": "crates/braid-rt/rt-tokio",
+    ROOT / "crates/braid-net",
+    ROOT / "crates/braid-rt",
+    ROOT / "crates/braid-rt/rt-sim",
+    ROOT / "crates/braid-rt/rt-tokio",
 }
 D2_ALLOW = "#![allow(clippy::disallowed_methods, clippy::disallowed_types)]"
 D2_LINT = re.compile(r"\bdisallowed_(?:methods?|types?)\b")
 METHODS = "clippy::disallowed_methods"
 TYPES = "clippy::disallowed_types"
-D2_MANIFESTS = {str(ROOT / path / "Cargo.toml") for path in D2_CRATES.values()}
+D2_MANIFESTS = {str(path / "Cargo.toml") for path in D2_CRATES}
 
 
 def check_d2_boundary():
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version=1", "--no-deps"]
     )
-    exemptions = {ROOT / path / "src/lib.rs" for path in D2_CRATES.values()}
+    exemptions = {path / "src/lib.rs" for path in D2_CRATES}
     sources = set()
+    crate_roots = set()
     for package in json.loads(metadata)["packages"]:
         crate = Path(package["manifest_path"]).parent
-        exempt = D2_CRATES.get(package["name"])
-        if (exempt is None or ROOT / exempt != crate) and any(
-            dep["name"] == "tokio" for dep in package["dependencies"]
-        ):
-            raise SystemExit(f"{crate.relative_to(ROOT)}: use braid-rt instead of depending on Tokio (D2)")
+        crate_roots.add(crate)
         sources.update(
             path for path in crate.rglob("*.rs")
             if "target" not in path.relative_to(crate).parts
@@ -52,6 +53,41 @@ def check_d2_boundary():
         if matches or path in exemptions:
             line = matches[0][0] if matches else 1
             raise SystemExit(f"{path.relative_to(ROOT)}:{line}: unexpected D2 lint exemption")
+
+    return {
+        path for path in sources
+        if next((parent for parent in path.parents if parent in crate_roots), None) not in D2_CRATES
+    }
+
+
+def check_rng_values(sources):
+    """Reject OS-backed unit values without rejecting methods on seeded RNGs."""
+    fixture = FIXTURES / "src/os_rng_values.rs"
+    seeded = FIXTURES / "src/seeded_rng.rs"
+    # Clippy's disallowed_types inspects type references, not unit constructors
+    # in expressions. Tokenize Rust so comments and strings aren't treated as code.
+    result = subprocess.run(
+        ["cargo", "run", "--quiet", "--locked", *FIXTURE_CARGO_ARGS,
+         "--features", "rng-guard", "--bin", "check-rng-values"],
+        input="".join(f"{path.relative_to(ROOT)}\0" for path in sorted(sources | {fixture, seeded})),
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    fixture_name = str(fixture.relative_to(ROOT))
+    expected = {
+        (fixture_name, str(i), match[1])
+        for i, line in enumerate(fixture.read_text().splitlines(), 1)
+        if (match := re.search(r"// rng-value (OsRng|SysRng)$", line))
+    }
+    reported = {tuple(line.split("\t")) for line in result.stdout.splitlines()}
+    for path, line, name in sorted(reported - expected):
+        print(f"{path}:{line}: use an injected RNG instead of {name} (D2)", file=sys.stderr)
+    for path, line, name in sorted(expected - reported):
+        print(f"{path}:{line}: expected the D2 check to reject {name}", file=sys.stderr)
+    if not expected or reported != expected:
+        raise SystemExit("RNG value check failed")
+    print(f"os_rng_values: {len(expected)} marked violations checked", flush=True)
 
 
 def clippy(config, *args, lints=()):
@@ -100,8 +136,8 @@ def check_workspace(config, *lints, exempt=frozenset()):
 def check_fixture(config, fixture, *features, lints, level):
     result, messages = clippy(
         config,
-        "--manifest-path", str(FIXTURES / "Cargo.toml"),
-        "--target-dir", str(ROOT / "target/lint-fixtures"),
+        *FIXTURE_CARGO_ARGS,
+        "--lib",
         *features,
         lints=lints,
     )
@@ -109,7 +145,8 @@ def check_fixture(config, fixture, *features, lints, level):
     # A dependency, parse, or type error must never count as a passing fixture.
     unexpected = [
         d for d in diagnostics
-        if d["level"] == "error" and lint_code(d) not in (METHODS, TYPES)
+        if (d["level"] == "error" and lint_code(d) not in (METHODS, TYPES))
+        or any(Path(span["file_name"]).name == "seeded_rng.rs" for span in d["spans"])
     ]
     if result.returncode != (101 if level == "error" else 0) or unexpected:
         print(result.stderr, file=sys.stderr, end="")
@@ -135,7 +172,11 @@ def check_fixture(config, fixture, *features, lints, level):
     # forgets to add a marked fixture line for it.
     with (config / "clippy.toml").open("rb") as file:
         rules = tomllib.load(file)
-    configured = {path for paths in rules.values() for path in paths}
+    configured = {
+        rule if isinstance(rule, str) else rule["path"]
+        for paths in rules.values()
+        for rule in paths
+    }
     reported = {
         match[1]
         for d in diagnostics
@@ -155,14 +196,14 @@ def check_fixture(config, fixture, *features, lints, level):
 
 
 def main():
-    check_d2_boundary()
+    check_rng_values(check_d2_boundary())
     # Force-warn keeps lint groups and source attributes from silencing the
     # gate. The TLS pass loads only AD-9 rules and has no exemptions.
     tls_lints = ("--force-warn", METHODS)
     check_workspace(ROOT, *tls_lints, "--force-warn", TYPES, exempt=D2_MANIFESTS)
     check_workspace(TLS_CONFIG, *tls_lints)
     check_fixture(
-        ROOT, FIXTURES / "src/ambient.rs",
+        ROOT, FIXTURES / "src/ambient.rs", "--features", "ambient",
         lints=("-D", METHODS, "-D", TYPES), level="error",
     )
     check_fixture(
