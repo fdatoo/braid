@@ -1,12 +1,17 @@
 import { posix } from "node:path";
 import { parse, tokenize, tokenTypes, ident, walk as walkCss } from "css-tree";
 import { parseAst } from "rolldown/parseAst";
+import { constValue, scriptBindings, unwrap } from "./bindings.mjs";
 
 const htmlMembers = new Set(["innerHTML", "outerHTML", "insertAdjacentHTML"]);
 const browserGlobals = new Set(["window", "self", "globalThis"]);
 const colorFunction = /^(?:rgb|hsl)a?$/i;
 const hexDigits = /^(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
 const scriptLanguages = new Set(["js", "jsx", "ts", "tsx", "mjs", "mts", "cjs", "cts"]);
+const classMutators = new Set(["add", "remove", "replace", "toggle"]);
+const colorProps = new Set([
+  "style", "color", "bgcolor", "fill", "stroke", "stopcolor", "floodcolor", "lightingcolor",
+]);
 
 export function isSourceFile(path) {
   const extension = posix.extname(path).slice(1);
@@ -56,11 +61,10 @@ function lintCss(path, source, report) {
 }
 
 function lintSelector(selector, source, report) {
-  const attr = (node) => node.type === "AttributeSelector" && ident.decode(node.name.name);
   function lintCompound(compound) {
-    if (!compound.some((node) => attr(node) === "data-slot")) return;
+    if (!compound.some((node) => cssAttribute(node) === "data-slot")) return;
     for (const node of compound) {
-      if (node.type === "ClassSelector" || attr(node) === "class") {
+      if (node.type === "ClassSelector" || cssAttribute(node) === "class") {
         const { start, end } = node.loc;
         report("part-class", source.slice(start.offset, end.offset), start.offset);
       }
@@ -79,6 +83,10 @@ function lintSelector(selector, source, report) {
   lintCompound(compound);
 }
 
+function cssAttribute(node) {
+  if (node.type === "AttributeSelector") return ident.decode(node.name.name);
+}
+
 function hexColor(value) {
   return hexDigits.test(ident.decode(value)) ? `#${value}` : undefined;
 }
@@ -88,16 +96,23 @@ function functionalColor(name) {
 }
 
 function lintScript(path, source, lang, report) {
-  const program = parseAst(source, { lang }, path);
+  const program = parseAst(source, { lang, range: true }, path);
+  const checkStyles = lang === "tsx" || lang === "jsx";
+  const bindings = scriptBindings(program);
   const primitiveImports = new Set();
-  const urlValues = new Set();
+  const partRefs = new Set();
+  const classLists = [];
+  const styledValues = new Set();
   for (const statement of program.body) {
     if (statement.type !== "ImportDeclaration") continue;
     const specifier = statement.source.value;
     const localPath = posix.join(posix.dirname(path), specifier);
     if (/^@ui-sdk\/(?:solid|core)(?:\/|$)/.test(specifier) ||
         (specifier.startsWith(".") && /^src\/components\/ui(?:\/|$)/.test(localPath))) {
-      for (const { local } of statement.specifiers) primitiveImports.add(local.name);
+      for (const { local } of statement.specifiers) {
+        const binding = bindings.get(local);
+        if (binding) primitiveImports.add(binding);
+      }
     }
   }
 
@@ -106,7 +121,7 @@ function lintScript(path, source, lang, report) {
       const member = staticKey(node.property, node.computed);
       if (htmlMembers.has(member)) {
         report("unsafe-sink", member, node.property.start);
-      } else if ((member === "write" || member === "writeln") && isDocument(node.object)) {
+      } else if (isDocumentWriter(member, node.object, bindings)) {
         report("unsafe-sink", `document.${member}`, node.property.start);
       } else if ((member === "eval" || member === "Function") &&
                  browserGlobals.has(unwrap(node.object).name)) {
@@ -118,21 +133,53 @@ function lintScript(path, source, lang, report) {
       if (callee.type === "Identifier" && (callee.name === "eval" || callee.name === "Function")) {
         report("unsafe-sink", callee.name, callee.start);
       }
+      if (node.type === "CallExpression" && classMutators.has(memberKey(callee))) {
+        const list = unwrap(callee.object);
+        if (memberKey(list) === "classList") classLists.push(list);
+      }
+    } else if (node.type === "VariableDeclarator" || node.type === "AssignmentExpression") {
+      const pattern = node.type === "VariableDeclarator" ? node.id : node.left;
+      const value = node.type === "VariableDeclarator" ? node.init : node.right;
+      if (pattern.type === "ObjectPattern") {
+        for (const prop of pattern.properties) {
+          if (prop.type !== "Property") continue;
+          const name = staticKey(prop.key, prop.computed);
+          if (isDocumentWriter(name, value, bindings)) {
+            report("unsafe-sink", `document.${name}`, prop.start);
+          }
+        }
+      }
     } else if (node.type === "Property" || node.type === "JSXAttribute") {
       const name = node.type === "Property"
         ? staticKey(node.key, node.computed)
         : jsxAttribute(node.name);
       if (htmlMembers.has(name)) report("unsafe-sink", name, node.start);
-      if (node.type === "JSXAttribute" && (name === "href" || name === "src")) {
-        // Fragment references are IDs, not colors.
-        const value = node.value?.type === "JSXExpressionContainer" ? node.value.expression : node.value;
-        if (value) urlValues.add(unwrap(value));
-      }
     } else if (node.type === "JSXOpeningElement") {
-      lintPartClasses(node, primitiveImports, report);
+      const props = [...jsxProps(node, bindings)];
+      const part = isPartTag(node.name, bindings, primitiveImports) ||
+        props.some(({ name }) => name === "data-slot");
+      for (const { name, value, offset } of props) {
+        if (isColorProp(name)) lintStyleValue(value, bindings, styledValues, report);
+        if (!part) continue;
+        if (name === "ref") {
+          const ref = unwrap(value);
+          const binding = bindings.get(ref?.params?.[0] ?? ref);
+          if (binding) partRefs.add(binding);
+        } else if (name === "class" || name === "classList" || name === "className") {
+          report("part-class", name, offset);
+        }
+      }
     }
+    if (checkStyles) {
+      const value = styleMutationValue(node, bindings);
+      if (value) lintStyleValue(value, bindings, styledValues, report);
+    }
+  }
 
-    if (lang === "tsx" || lang === "jsx") lintJsxColors(node, urlValues, report);
+  for (const list of classLists) {
+    if (isPartRef(list.object, bindings, partRefs)) {
+      report("part-class", "classList", list.property.start);
+    }
   }
 }
 
@@ -149,28 +196,24 @@ function* scriptNodes(node) {
   }
 }
 
-function unwrap(node) {
-  while (["ChainExpression", "TSAsExpression", "TSTypeAssertion", "TSNonNullExpression",
-    "TSSatisfiesExpression"].includes(node.type)) node = node.expression;
-  return node;
-}
-
 function staticKey(node, computed) {
   node = unwrap(node);
-  if (!computed && node.type === "Identifier") return node.name;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+  if (!computed && node?.type === "Identifier") return node.name;
+  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) {
     return node.quasis[0].value.cooked;
   }
 }
 
-function isDocument(node) {
-  node = unwrap(node);
-  if (node.type === "Identifier") return node.name === "document";
-  if (node.type !== "MemberExpression") return false;
-  return ["document", "contentDocument", "ownerDocument"].includes(
-    staticKey(node.property, node.computed),
-  );
+function memberKey(node) {
+  if (node?.type === "MemberExpression") return staticKey(node.property, node.computed);
+}
+
+function isDocumentWriter(name, receiver, bindings) {
+  if (name !== "write" && name !== "writeln") return false;
+  const node = constValue(receiver, bindings);
+  if (node?.type === "Identifier") return node.name === "document";
+  return ["document", "contentDocument", "ownerDocument"].includes(memberKey(node));
 }
 
 function jsxAttribute(name) {
@@ -178,37 +221,99 @@ function jsxAttribute(name) {
   return name.namespace.name === "class" ? "class" : name.name.name;
 }
 
-function lintPartClasses(element, primitiveImports, report) {
-  let tag = element.name;
+function isPartTag(tag, bindings, primitiveImports) {
   while (tag.type === "JSXMemberExpression") tag = tag.object;
-  if (!primitiveImports.has(tag.name) && !element.attributes.some((attr) =>
-    attr.type === "JSXAttribute" && jsxAttribute(attr.name) === "data-slot",
-  )) return;
+  return primitiveImports.has(bindings.get(tag));
+}
 
-  function check(name, offset) {
-    if (name === "class" || name === "classList" || name === "className") {
-      report("part-class", name, offset);
-    }
+function isPartRef(expression, bindings, partRefs) {
+  if (partRefs.has(bindings.get(unwrap(expression)))) return true;
+  const node = constValue(expression, bindings);
+  if (partRefs.has(bindings.get(node))) return true;
+  if (node?.type !== "CallExpression" || !["querySelector", "closest"].includes(memberKey(node.callee))) {
+    return false;
   }
+  const selector = staticKey(constValue(node.arguments[0], bindings), true);
+  if (selector === undefined) return false;
+  try {
+    const alternatives = parse(selector, { context: "selectorList" }).children;
+    return alternatives.some(({ children }) => {
+      // An ancestor slot does not make the selected descendant a part.
+      for (let item = children.tail; item && item.data.type !== "Combinator"; item = item.prev) {
+        if (cssAttribute(item.data) === "data-slot") return true;
+      }
+      return false;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function* jsxProps(element, bindings) {
   for (const attr of element.attributes) {
     if (attr.type === "JSXAttribute") {
-      check(jsxAttribute(attr.name), attr.start);
+      const value = attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : attr.value;
+      yield { name: jsxAttribute(attr.name), value, offset: attr.start };
     } else {
-      const argument = unwrap(attr.argument);
-      if (argument.type !== "ObjectExpression") continue;
-      for (const prop of argument.properties) {
-        if (prop.type === "Property") check(staticKey(prop.key, prop.computed), prop.start);
+      for (const prop of objectProps(attr.argument, bindings, new Set())) {
+        yield { name: staticKey(prop.key, prop.computed), value: prop.value, offset: attr.start };
       }
     }
   }
 }
 
-function lintJsxColors(node, urlValues, report) {
-  if (urlValues.has(node)) return;
+function* objectProps(expression, bindings, visited) {
+  const node = constValue(expression, bindings);
+  if (node?.type !== "ObjectExpression" || visited.has(node)) return;
+  visited.add(node);
+  for (const prop of node.properties) {
+    if (prop.type === "SpreadElement") {
+      yield* objectProps(prop.argument, bindings, visited);
+    } else if (prop.type === "Property") {
+      yield prop;
+    }
+  }
+}
+
+function isColorProp(name) {
+  return colorProps.has(name?.toLowerCase().replaceAll("-", ""));
+}
+
+function styleMutationValue(node, bindings) {
+  if (node.type === "AssignmentExpression") {
+    const target = unwrap(node.left);
+    if (target.type === "MemberExpression" &&
+        (memberKey(target) === "style" || memberKey(unwrap(target.object)) === "style")) {
+      return node.right;
+    }
+  } else if (node.type === "CallExpression") {
+    const callee = unwrap(node.callee);
+    const name = memberKey(callee);
+    if ((name === "setProperty" && memberKey(unwrap(callee.object)) === "style") ||
+        (name === "setAttribute" && isColorProp(staticKey(constValue(node.arguments[0], bindings), true)))) {
+      return node.arguments[1];
+    }
+  }
+}
+
+function lintStyleValue(expression, bindings, visited, report) {
+  const node = constValue(expression, bindings);
+  if (!node || visited.has(node)) return;
+  visited.add(node);
+  const visit = (child) => lintStyleValue(child, bindings, visited, report);
   if (node.type === "TemplateLiteral") {
     for (const part of node.quasis) checkColors(part.value.cooked, part.start, report);
+    for (const child of node.expressions) visit(child);
   } else if (node.type === "Literal") {
     checkColors(node.value, node.start, report);
+  } else if (node.type === "ObjectExpression") {
+    for (const prop of objectProps(node, bindings, new Set())) visit(prop.value);
+  } else if (node.type === "ConditionalExpression") {
+    visit(node.consequent);
+    visit(node.alternate);
+  } else if (node.type === "LogicalExpression") {
+    if (node.operator !== "&&") visit(node.left);
+    visit(node.right);
   }
 }
 

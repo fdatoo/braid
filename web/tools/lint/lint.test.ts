@@ -19,6 +19,7 @@ test.each([
   ["outer-html.ts", "outerHTML"],
   ["insert-adjacent-html.ts", "insertAdjacentHTML"],
   ["document-write.ts", "document.write"],
+  ["document-write-destructured.ts", "document.write"],
   ["solid-inner-html.tsx", "innerHTML"],
   ["solid-inner-html-spread.tsx", "innerHTML"],
   ["function.ts", "Function"],
@@ -29,7 +30,7 @@ test.each([
 
 test.each([
   ["colors.css", ["#abcd", "RGB()", "hsl()", "rgba()", "hsla()"]],
-  ["colors.tsx", ["#01234567", "rgb()", "hsl()"]],
+  ["colors.tsx", ["hsl()", "#01234567", "rgb()", "#abc", "#def", "rgba()"]],
 ])("rejects literal colors in %s", (file, colors) => {
   expect(findings(file)).toEqual(colors.map((color) => ["literal-color", color]));
 });
@@ -52,6 +53,10 @@ test("only the delimited token section of the canonical stylesheet permits liter
 test.each([
   ["ui-class.tsx", "class"],
   ["ui-class-list.tsx", "classList"],
+  ["ui-class-spread.tsx", "classList"],
+  ["slot-class-imperative.tsx", "classList"],
+  ["ui-class-ref.tsx", "classList"],
+  ["ui-class-ref-callback.tsx", "classList"],
   ["wrapper-class.tsx", "class"],
   ["slot-class.tsx", "classList"],
 ])("rejects state classes on ui-sdk parts in %s", (file, attribute) => {
