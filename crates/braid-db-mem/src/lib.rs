@@ -860,6 +860,10 @@ impl Db for MemDb {
         })
     }
 
+    async fn outbox_head(&self) -> Result<Option<OutboxSeq>, DbError> {
+        self.read(|state| Ok(state.head()))
+    }
+
     async fn read_outbox(
         &self,
         request: PageRequest<OutboxSeq>,

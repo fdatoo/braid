@@ -232,8 +232,11 @@ dependencies = [
 name = "braid-outbox"
 version = "0.1.0"
 dependencies = [
+ "braid-authz",
  "braid-db",
  "braid-rt",
+ "braid-types",
+ "futures-util",
 ]
 
 [[package]]

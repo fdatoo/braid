@@ -383,6 +383,10 @@ impl Db for SqliteDb {
             .await
     }
 
+    async fn outbox_head(&self) -> Result<Option<OutboxSeq>, DbError> {
+        self.read(effects::outbox_head).await
+    }
+
     async fn read_outbox(
         &self,
         page: PageRequest<OutboxSeq>,

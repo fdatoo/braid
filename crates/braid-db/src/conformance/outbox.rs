@@ -12,6 +12,7 @@ pub async fn outbox_delivery_storage<D: Db>(rt: &impl Runtime, open: impl AsyncF
     let one = PageLimit::new(1).unwrap();
     let ten = PageLimit::new(10).unwrap();
 
+    assert_eq!(db.outbox_head().await.unwrap(), None);
     assert!(outbox_since(&db, None).await.is_empty());
     assert_eq!(db.append_outbox(mutation(1)).await.unwrap().seq, seq(1));
     assert_eq!(
@@ -34,6 +35,7 @@ pub async fn outbox_delivery_storage<D: Db>(rt: &impl Runtime, open: impl AsyncF
             seq(position)
         );
     }
+    assert_eq!(db.outbox_head().await.unwrap(), Some(seq(6)));
     let first = db.read_outbox(page(None, 2)).await.unwrap();
     assert_eq!(first.next, Some(seq(2)));
     let tail = outbox_since(&db, first.next).await;
@@ -57,6 +59,7 @@ pub async fn outbox_delivery_storage<D: Db>(rt: &impl Runtime, open: impl AsyncF
         .await
         .unwrap();
     assert_eq!(db.prune_outbox(&required, window, ten).await.unwrap(), None);
+    assert_eq!(db.outbox_head().await.unwrap(), Some(seq(6)));
     db.advance_subscriber_cursor(&slow, None, seq(2))
         .await
         .unwrap();

@@ -276,6 +276,15 @@ pub(crate) fn list_audit(
     Ok(sql::page(items, page.limit, |entry| entry.seq))
 }
 
+pub(crate) fn outbox_head(tx: &Transaction<'_>) -> Result<Option<OutboxSeq>, DbError> {
+    match outbox_bounds(tx)?.0 {
+        0 => Ok(None),
+        head => OutboxSeq::new(head)
+            .map(Some)
+            .ok_or_else(|| storage(sql::invalid_column(0, Type::Integer, "invalid log head"))),
+    }
+}
+
 pub(crate) fn read_outbox(
     tx: &Transaction<'_>,
     page: PageRequest<OutboxSeq>,

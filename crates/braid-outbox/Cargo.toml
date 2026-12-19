@@ -6,8 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+braid-authz = { path = "../braid-authz" }
 braid-db = { path = "../braid-db" }
 braid-rt.workspace = true
+braid-types.workspace = true
+futures-util.workspace = true
 
 [lints]
 workspace = true

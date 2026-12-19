@@ -1,6 +1,8 @@
 //! Durable delivery for internal subscribers. The outbox is authoritative;
 //! wake signals only shorten the wait before reading it again.
 
+pub mod live;
+
 use braid_db::{
     Committed, Db, DbError, OutboxEvent, OutboxSeq, PageLimit, PageRequest, SubscriberId,
 };

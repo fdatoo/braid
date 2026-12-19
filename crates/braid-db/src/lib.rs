@@ -504,6 +504,10 @@ pub trait Db: Send + Sync {
         mutation: Mutation,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
+    /// The latest committed outbox position, independent of retention.
+    /// `None` means no event has ever been committed.
+    fn outbox_head(&self) -> impl Future<Output = Result<Option<OutboxSeq>, DbError>> + Send;
+
     /// Replays committed events in ascending instance sequence, strictly
     /// after the supplied cursor. Committed positions start at one, are
     /// gapless in commit order and are never reused. Returns `CursorExpired`

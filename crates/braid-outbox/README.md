@@ -39,5 +39,9 @@ a sequence window, not a duration; bursts can shorten time covered by the
 window. The chosen window and maintenance schedule belong to server
 wiring. Audit history is independent.
 
-The framework is for internal effects, not an SSE or webhook transport.
-Client delivery must resolve current authorization separately.
+`live::Live` serves ephemeral browser subscriptions separately from internal
+effects. Browser stream IDs are scoped to the viewer and never checkpoint
+against the outbox. Each stream holds one bounded replay page and polls the
+outbox for commits that did not publish a wake hint. The caller must resolve
+the original browser session and current account before every frame;
+`live::Stream` makes the authorization decision before yielding that frame.
