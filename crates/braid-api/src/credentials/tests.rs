@@ -251,6 +251,21 @@ fn wa_5_every_kind_rechecks_live_authority_on_next_request() {
 
 #[test]
 fn wa_5_web_session_rejected_after_committed_revocation() {
+    check_web_session_after_authority_loss(AuthorityLoss::SessionRevoked);
+}
+
+#[test]
+fn wa_5_web_session_rejected_after_account_disabled() {
+    check_web_session_after_authority_loss(AuthorityLoss::AccountDisabled);
+}
+
+#[derive(Clone, Copy)]
+enum AuthorityLoss {
+    SessionRevoked,
+    AccountDisabled,
+}
+
+fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
     for seed in seeds() {
         let mut sim = Simulation::new(seed);
         let rt = sim.runtime();
@@ -315,16 +330,16 @@ fn wa_5_web_session_rejected_after_committed_revocation() {
             let writer = db.clone();
             client
                 .spawn(async move {
-                    writer
-                        .revoke_web_session(
-                            Mutation {
-                                actor: Actor::User { user },
-                                request,
-                            },
-                            user,
-                            id,
-                        )
-                        .await
+                    let mutation = Mutation {
+                        actor: Actor::User { user },
+                        request,
+                    };
+                    match loss {
+                        AuthorityLoss::SessionRevoked => {
+                            writer.revoke_web_session(mutation, user, id).await
+                        }
+                        AuthorityLoss::AccountDisabled => writer.disable_user(mutation, user).await,
+                    }
                 })
                 .join()
                 .await
