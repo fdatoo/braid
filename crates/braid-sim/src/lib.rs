@@ -63,8 +63,8 @@ pub struct Process {
 }
 
 impl Process {
-    /// Send a row from an internal outbox consumer to the simulated client.
-    /// This is the transport boundary, not an outbox reader or a user-facing
+    /// Queue a row from an internal outbox consumer for the simulated client.
+    /// This is the sending boundary, not proof of receipt or a user-facing
     /// authorization decision.
     pub fn send_event(&self, event: OutboxEvent) {
         // Check at send, not at the end of the poll: an early send and the
@@ -72,7 +72,7 @@ impl Process {
         let page = outbox_page(&self.db, OutboxSeq::new(event.seq.get() - 1), 1);
         let mut transport = self.transport.lock().unwrap();
         match page {
-            Ok(page) if page.items.first() == Some(&event) => transport.send(event.seq),
+            Ok(page) if page.items.first() == Some(&event) => transport.send(event),
             result => {
                 transport.bad_send.get_or_insert_with(|| {
                     result.err().unwrap_or_else(|| {
@@ -123,6 +123,13 @@ pub trait Scenario {
     /// spawn work, and observe replies from the simulated client side.
     fn submit(&mut self, process: &Process, operation: &Self::Operation) -> Check;
 
+    /// Observe a full event at the trusted simulated client's receive boundary.
+    /// Called before step safety checks in arrival order, including duplicates.
+    /// The client is outside the restarted process.
+    fn receive_event(&mut self, _event: &OutboxEvent) -> Check {
+        Ok(())
+    }
+
     /// Check scenario invariants after boot, every action and each drain step.
     fn safety(&mut self, _process: &Process) -> Check {
         Ok(())
@@ -171,6 +178,7 @@ impl Violation {
 pub struct Report {
     trace_hash: u64,
     delivered: Vec<OutboxSeq>,
+    received: Vec<OutboxEvent>,
     dropped: Vec<OutboxSeq>,
 }
 
@@ -183,6 +191,11 @@ impl Report {
     /// Observed deliveries in client order, including duplicates.
     pub fn delivered(&self) -> &[OutboxSeq] {
         &self.delivered
+    }
+
+    /// Full event payloads accepted by the simulated client, in arrival order.
+    pub fn received_events(&self) -> &[OutboxEvent] {
+        &self.received
     }
 
     /// Explicit transport drops in observation order.
@@ -292,11 +305,11 @@ fn attempt<S: Scenario>(
         let mut scenario = make();
         let mut driver = Driver::new(seed);
         scenario.boot(&driver.process)?;
-        driver.safety(&mut scenario)?;
+        driver.observe_step(&mut scenario)?;
         for action in actions {
             executed += 1;
             driver.apply(&mut scenario, action)?;
-            driver.safety(&mut scenario)?;
+            driver.observe_step(&mut scenario)?;
         }
         driver.finish(&mut scenario)
     }))
@@ -315,6 +328,7 @@ struct Driver {
     simulation: Simulation,
     process: Process,
     committed: Vec<OutboxEvent>,
+    received: Vec<OutboxEvent>,
     actions: String,
 }
 
@@ -333,6 +347,7 @@ impl Driver {
             simulation,
             process,
             committed: Vec::new(),
+            received: Vec::new(),
             actions: String::new(),
         }
     }
@@ -370,7 +385,7 @@ impl Driver {
         Ok(())
     }
 
-    fn safety(&mut self, scenario: &mut impl Scenario) -> Check {
+    fn observe_step(&mut self, scenario: &mut impl Scenario) -> Check {
         let rows = committed_rows(&self.process.db)?;
         if !rows.starts_with(&self.committed) {
             return Err(Violation::new(
@@ -378,20 +393,35 @@ impl Driver {
                 "previous commit missing or changed",
             ));
         }
-        if let Some(violation) = self.process.transport.lock().unwrap().bad_send.clone() {
-            return Err(violation);
+        let arrivals = {
+            let mut transport = self.process.transport.lock().unwrap();
+            if let Some(violation) = transport.bad_send.take() {
+                return Err(violation);
+            }
+            transport.take_arrivals()
+        };
+        for event in arrivals {
+            let committed = rows.binary_search_by_key(&event.seq, |row| row.seq).ok();
+            if committed.is_none_or(|index| rows[index] != event) {
+                return Err(Violation::new(
+                    "outbox-receive",
+                    format!("sequence {}", event.seq.get()),
+                ));
+            }
+            scenario.receive_event(&event)?;
+            self.received.push(event);
         }
         self.committed = rows;
         self.process.responses.lock().unwrap().check()?;
         scenario.safety(&self.process)
     }
 
-    fn finish(&mut self, scenario: &mut impl Scenario) -> Result<Report, Violation> {
+    fn finish(mut self, scenario: &mut impl Scenario) -> Result<Report, Violation> {
         for _ in 0..4096 {
             self.process.transport.lock().unwrap().step();
             let step = self.simulation.step();
             let idle = step == Step::Complete && self.process.transport.lock().unwrap().finish();
-            self.safety(scenario)?;
+            self.observe_step(scenario)?;
             if idle {
                 scenario.quiescent(&self.process)?;
                 return self.report();
@@ -409,10 +439,10 @@ impl Driver {
         ))
     }
 
-    fn report(&self) -> Result<Report, Violation> {
+    fn report(self) -> Result<Report, Violation> {
         let transport = self.process.transport.lock().unwrap();
-        let accounted: BTreeSet<_> = transport
-            .delivered
+        let delivered: Vec<_> = self.received.iter().map(|event| event.seq).collect();
+        let accounted: BTreeSet<_> = delivered
             .iter()
             .chain(&transport.dropped)
             .copied()
@@ -436,7 +466,8 @@ impl Driver {
             });
         Ok(Report {
             trace_hash,
-            delivered: transport.delivered.clone(),
+            delivered,
+            received: self.received,
             dropped: transport.dropped.clone(),
         })
     }

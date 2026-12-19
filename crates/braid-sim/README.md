@@ -46,9 +46,11 @@ Connect the real outbox consumer to `Process::send_event` for the trusted
 internal stream. The transport can drop, delay, duplicate or reorder that
 message. Delays are measured in driver steps rather than wall time. The
 transport sits outside the process, so in-flight messages survive restart.
-The driver verifies the exact row existed at send time. It also monitors
-the committed log independently after every step and, at quiescence,
-requires at least one delivery or explicit drop for every committed row.
+The driver verifies the exact row existed at send time. At receipt it hands
+the full event to the external client's `Scenario::receive_event` hook and
+only then records it in `Report::received_events`. It also monitors the
+committed log independently after every step and, at quiescence, requires
+at least one receipt or explicit drop for every committed row.
 It does not prune history. Supply a finite workload that lets its tasks
 complete; a stalled or endlessly runnable executor is not quiescence.
 

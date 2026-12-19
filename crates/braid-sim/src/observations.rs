@@ -1,5 +1,5 @@
 use crate::{Check, Violation};
-use braid_db::OutboxSeq;
+use braid_db::{OutboxEvent, OutboxSeq};
 use braid_types::UserId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,10 +21,10 @@ pub enum MessageFault {
 pub(crate) struct Transport {
     next: Option<MessageFault>,
     tick: u64,
-    delayed: BTreeMap<u64, Vec<OutboxSeq>>,
-    held: Option<OutboxSeq>,
+    delayed: BTreeMap<u64, Vec<OutboxEvent>>,
+    held: Option<OutboxEvent>,
+    arrivals: Vec<OutboxEvent>,
     pub bad_send: Option<Violation>,
-    pub delivered: Vec<OutboxSeq>,
     pub dropped: Vec<OutboxSeq>,
 }
 
@@ -32,7 +32,7 @@ impl Transport {
     pub fn step(&mut self) {
         self.tick += 1;
         if let Some(due) = self.delayed.remove(&self.tick) {
-            self.delivered.extend(due);
+            self.arrivals.extend(due);
         }
     }
 
@@ -40,25 +40,29 @@ impl Transport {
         self.next = Some(fault);
     }
 
-    pub fn send(&mut self, seq: OutboxSeq) {
+    pub fn send(&mut self, event: OutboxEvent) {
         let prior = self.held.take();
         match self.next.take() {
-            Some(MessageFault::Drop) => self.dropped.push(seq),
-            Some(MessageFault::Duplicate) => self.delivered.extend([seq, seq]),
+            Some(MessageFault::Drop) => self.dropped.push(event.seq),
+            Some(MessageFault::Duplicate) => self.arrivals.extend([event.clone(), event]),
             Some(MessageFault::Delay(steps)) if steps > 0 => {
                 self.delayed
                     .entry(self.tick + u64::from(steps))
                     .or_default()
-                    .push(seq);
+                    .push(event);
             }
-            Some(MessageFault::Reorder) => self.held = Some(seq),
-            None | Some(MessageFault::Delay(_)) => self.delivered.push(seq),
+            Some(MessageFault::Reorder) => self.held = Some(event),
+            None | Some(MessageFault::Delay(_)) => self.arrivals.push(event),
         }
-        self.delivered.extend(prior);
+        self.arrivals.extend(prior);
+    }
+
+    pub fn take_arrivals(&mut self) -> Vec<OutboxEvent> {
+        std::mem::take(&mut self.arrivals)
     }
 
     pub fn finish(&mut self) -> bool {
-        self.delivered.extend(self.held.take());
+        self.arrivals.extend(self.held.take());
         self.delayed.is_empty()
     }
 }

@@ -1,9 +1,12 @@
 //! Regression tests for the simulator, not M0 route acceptance.
 
-use braid_db::{Db, Mutation, OutboxEvent, OutboxKind, OutboxSeq, PageLimit, PageRequest, Request};
+use braid_db::{
+    AuditAction, Db, Mutation, OutboxEvent, OutboxKind, OutboxSeq, PageLimit, PageRequest, Request,
+    SetupTokenHash,
+};
 use braid_rt::Runtime;
 use braid_sim::{Action, Check, Fault, MessageFault, Process, Scenario, Violation, example, run};
-use braid_types::{Actor, RequestId, Timestamp, UserId};
+use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId};
 
 #[test]
 fn example_replays_trace_fingerprint_and_deliveries() {
@@ -120,7 +123,128 @@ fn quiescence_delivers_the_delayed_or_reordered_tail() {
         ];
         let report = run(4, &stream, Subject::default).unwrap();
         assert_eq!(report.delivered(), [seq(1)]);
+        assert_eq!(report.received_events(), [event(seq(1))]);
         assert!(report.dropped().is_empty());
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ReceiveOp {
+    Publish(u8),
+    RotateSetupToken,
+    Expect(&'static [i64]),
+}
+
+#[derive(Default)]
+struct Client {
+    received: Vec<OutboxEvent>,
+}
+
+impl Scenario for Client {
+    type Operation = ReceiveOp;
+
+    fn submit(&mut self, process: &Process, op: &ReceiveOp) -> Check {
+        let op = *op;
+        if let ReceiveOp::Expect(order) = op {
+            let expected: Vec<_> = order.iter().copied().map(client_event).collect();
+            assert_eq!(self.received, expected);
+            return Ok(());
+        }
+        let process = process.clone();
+        process.runtime.clone().spawn_detached(async move {
+            let commit = match op {
+                ReceiveOp::Publish(owner) => {
+                    process
+                        .db
+                        .append_outbox(Mutation {
+                            actor: Actor::User { user: user(owner) },
+                            ..mutation()
+                        })
+                        .await
+                }
+                ReceiveOp::RotateSetupToken => {
+                    process
+                        .db
+                        .rotate_setup_token(mutation().request, SetupTokenHash::from_bytes([1; 32]))
+                        .await
+                }
+                ReceiveOp::Expect(_) => unreachable!(),
+            }
+            .unwrap();
+            let page = PageRequest {
+                after: OutboxSeq::new(commit.seq.get() - 1),
+                limit: PageLimit::new(1).unwrap(),
+            };
+            process.send_event(process.db.read_outbox(page).await.unwrap().items.remove(0));
+        });
+        Ok(())
+    }
+
+    fn receive_event(&mut self, event: &OutboxEvent) -> Check {
+        self.received.push(event.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn client_receives_payloads_under_message_faults_and_process_restarts() {
+    use Action::{Fault as Inject, Operation as Submit, Poll};
+    use ReceiveOp::*;
+
+    let stream = [
+        Inject(Fault::Message(MessageFault::Drop)),
+        Submit(Publish(1)),
+        Poll,
+        Submit(Expect(&[])),
+        Inject(Fault::Message(MessageFault::Delay(8))),
+        Submit(Publish(2)),
+        Poll,
+        Submit(Expect(&[])),
+        Inject(Fault::Restart),
+        Poll,
+        Inject(Fault::Message(MessageFault::Duplicate)),
+        Submit(RotateSetupToken),
+        Poll,
+        Submit(Expect(&[3, 3])),
+        Poll,
+        Submit(Expect(&[3, 3, 2])),
+        Inject(Fault::Message(MessageFault::Reorder)),
+        Submit(Publish(4)),
+        Poll,
+        Submit(Expect(&[3, 3, 2])),
+        Inject(Fault::Restart),
+        Poll,
+        Submit(Publish(5)),
+        Poll,
+        Submit(Expect(&[3, 3, 2, 5, 4])),
+    ];
+
+    let report = run(42, &stream, Client::default).unwrap();
+    assert_eq!(report.received_events(), [3, 3, 2, 5, 4].map(client_event));
+    assert_eq!(report.delivered(), [3, 3, 2, 5, 4].map(seq));
+    assert_eq!(report.dropped(), [seq(1)]);
+}
+
+fn client_event(position: i64) -> OutboxEvent {
+    let (actor, kind) = if position == 3 {
+        (
+            Actor::Braid {
+                component: BraidComponent::Settings,
+            },
+            OutboxKind::Change(AuditAction::SetupTokenRotated),
+        )
+    } else {
+        (
+            Actor::User {
+                user: user(u8::try_from(position).unwrap()),
+            },
+            OutboxKind::InvalidateInstance,
+        )
+    };
+    OutboxEvent {
+        seq: seq(position),
+        actor,
+        kind,
     }
 }
 
