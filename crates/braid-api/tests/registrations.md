@@ -6,7 +6,8 @@ and functions as a route author.
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
-const VALID: Route = route_macro::route! {
+# mod fixture { use super::*;
+route_macro::routes! { Valid {
     Get "/fixture";
     action: Action::HealthRead,
     load: instance = load_instance,
@@ -17,8 +18,9 @@ const VALID: Route = route_macro::route! {
     body_cap: 0,
     handle: health,
     replay: health_fixture,
-};
-# pub fn check() { assert_eq!(VALID.spec().path, "/fixture"); }
+} }
+# }
+# pub fn check() { assert_eq!(fixture::ROUTES[0].spec().path, "/fixture"); }
 # }
 # fn main() { registry::check(); }
 ```
@@ -29,7 +31,8 @@ const VALID: Route = route_macro::route! {
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
-const WA_3_MISSING_ACTION: Route = route_macro::route! {
+# mod fixture { use super::*;
+route_macro::routes! { Wa3MissingAction {
     Get "/fixture";
     load: instance = load_instance,
     body: empty,
@@ -39,7 +42,8 @@ const WA_3_MISSING_ACTION: Route = route_macro::route! {
     body_cap: 0,
     handle: health,
     replay: health_fixture,
-};
+} }
+# }
 # }
 # fn main() {}
 ```
@@ -50,7 +54,8 @@ const WA_3_MISSING_ACTION: Route = route_macro::route! {
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
-const WA_3_MISSING_LOADER: Route = route_macro::route! {
+# mod fixture { use super::*;
+route_macro::routes! { Wa3MissingLoader {
     Get "/fixture";
     action: Action::HealthRead,
     body: empty,
@@ -60,7 +65,8 @@ const WA_3_MISSING_LOADER: Route = route_macro::route! {
     body_cap: 0,
     handle: health,
     replay: health_fixture,
-};
+} }
+# }
 # }
 # fn main() {}
 ```
@@ -72,16 +78,20 @@ parent, not a key from the URL.
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
+# mod fixture { use super::*;
 # async fn load_child(
-#     ctx: &LoadContext<'_>, _parent: &Loaded<'_, ()>, body: &NoBody,
+#     services: &Services<'_, impl Db>, ctx: &LoadContext<'_>,
+#     _parent: &Loaded<'_, ()>, body: &NoBody,
 # ) -> Result<Option<Loaded<'static, ()>>, ErrorCode> {
-#     load_instance(ctx, body).await
+#     load_instance(services, ctx, body).await
 # }
-# async fn handle_child(actor: &Actor, _instance: (), child: (), body: NoBody)
+# async fn handle_child(
+#     services: &Services<'_, impl Db>, actor: &Actor, _instance: (), child: (), body: NoBody,
+# )
 #     -> Result<Health, ErrorCode> {
-#     health(actor, child, body).await
+#     health(services, actor, child, body).await
 # }
-const WA_3_CHILD_WITHOUT_PARENT: Route = route_macro::route! {
+route_macro::routes! { Wa3ChildWithoutParent {
     Get "/fixture";
     action: Action::HealthRead,
     load: instance = load_instance,
@@ -93,7 +103,8 @@ const WA_3_CHILD_WITHOUT_PARENT: Route = route_macro::route! {
     body_cap: 0,
     handle: handle_child,
     replay: health_fixture,
-};
+} }
+# }
 # }
 # fn main() {}
 ```
@@ -105,11 +116,14 @@ the request context and body cannot be used for a child.
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
-# async fn handle_child(actor: &Actor, _instance: (), child: (), body: NoBody)
+# mod fixture { use super::*;
+# async fn handle_child(
+#     services: &Services<'_, impl Db>, actor: &Actor, _instance: (), child: (), body: NoBody,
+# )
 #     -> Result<Health, ErrorCode> {
-#     health(actor, child, body).await
+#     health(services, actor, child, body).await
 # }
-const WA_3_CHILD_LOADER_REQUIRES_PARENT_ARGUMENT: Route = route_macro::route! {
+route_macro::routes! { Wa3ChildLoaderRequiresParentArgument {
     Get "/fixture";
     action: Action::HealthRead,
     load: instance = load_instance,
@@ -121,7 +135,8 @@ const WA_3_CHILD_LOADER_REQUIRES_PARENT_ARGUMENT: Route = route_macro::route! {
     body_cap: 0,
     handle: handle_child,
     replay: health_fixture,
-};
+} }
+# }
 # }
 # fn main() {}
 ```

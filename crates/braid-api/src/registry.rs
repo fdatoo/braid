@@ -4,9 +4,10 @@ mod tests;
 
 use crate::route_macro;
 use braid_authz::{Action, Decision, Principal, Resource, Target, decide, visible_result};
+use braid_db::Db;
 use braid_types::{Actor, ErrorCode};
 use serde::Serialize;
-use std::{future::Future, pin::Pin, time::Duration};
+use std::time::Duration;
 
 /// HTTP methods supported by the route table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +117,13 @@ pub struct Request<'a> {
     pub csrf: CsrfProof,
 }
 
+/// Application dependencies shared by route loaders and authorized handlers.
+/// The transport injects a concrete backend implementing the async `Db` port.
+pub struct Services<'a, D: Db> {
+    /// Database port used by this request.
+    pub db: &'a D,
+}
+
 /// Registration data shared by the transport and API schema generation.
 pub struct RouteSpec {
     /// The exact method matched by the transport.
@@ -138,35 +146,14 @@ pub struct RouteSpec {
     pub response_type: fn() -> &'static str,
 }
 
-/// A route registered with one typed loader, authorization check and handler.
-/// Only the registration macro in this crate can wire up a handler.
-pub struct Route {
-    spec: RouteSpec,
-    run: for<'a> fn(&'a RouteSpec, Request<'a>) -> Dispatch<'a>,
-    #[cfg(test)]
-    replay: for<'a> fn(&'a Actor) -> Replay<'a>,
-}
-
-type Dispatch<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, ErrorCode>> + Send + 'a>>;
-
-impl Route {
-    /// Metadata for matching, applying limits and describing the current route.
-    pub fn spec(&self) -> &RouteSpec {
-        &self.spec
+fn check_request(spec: &RouteSpec, request: &Request<'_>) -> Result<(), ErrorCode> {
+    if request.body.len() > spec.body_cap {
+        return Err(ErrorCode::PayloadTooLarge);
     }
-
-    /// Dispatch the authenticated, matched request and return JSON on success.
-    /// The adapter owns request IDs, error rendering, streaming body caps,
-    /// credential and CSRF verification, rate limiting and deadlines.
-    pub async fn dispatch(&self, request: Request<'_>) -> Result<Vec<u8>, ErrorCode> {
-        if request.body.len() > self.spec.body_cap {
-            return Err(ErrorCode::PayloadTooLarge);
-        }
-        if self.spec.csrf == CsrfPolicy::Required && request.csrf != CsrfProof::Verified {
-            return Err(ErrorCode::Forbidden);
-        }
-        (self.run)(&self.spec, request).await
+    if spec.csrf == CsrfPolicy::Required && request.csrf != CsrfProof::Verified {
+        return Err(ErrorCode::Forbidden);
     }
+    Ok(())
 }
 
 /// A loaded domain value and the trusted facts from the same lookup. For a
@@ -199,6 +186,7 @@ struct Replay<'a> {
     request: Request<'a>,
     resource: Resource<'a>,
     visibility: Option<(Action, Resource<'a>)>,
+    database: tests::DatabaseFixture,
 }
 
 #[derive(Serialize)]
@@ -207,6 +195,7 @@ struct Health {
 }
 
 async fn load_instance(
+    _services: &Services<'_, impl Db>,
     ctx: &LoadContext<'_>,
     _body: &NoBody,
 ) -> Result<Option<Loaded<'static, ()>>, ErrorCode> {
@@ -220,7 +209,12 @@ async fn load_instance(
     }))
 }
 
-async fn health(_actor: &Actor, _instance: (), _body: NoBody) -> Result<Health, ErrorCode> {
+async fn health(
+    _services: &Services<'_, impl Db>,
+    _actor: &Actor,
+    _instance: (),
+    _body: NoBody,
+) -> Result<Health, ErrorCode> {
     Ok(Health { ok: true })
 }
 
@@ -234,19 +228,63 @@ fn health_fixture(actor: &Actor) -> Replay<'_> {
             ..Resource::new(Target::Instance)
         },
         visibility: None,
+        database: tests::DatabaseFixture::Empty,
     }
 }
 
-/// The API inventory used by HTTP wiring, schema generation and replay.
-pub static ROUTES: &[Route] = &[route_macro::route! {
-    Get "/healthz";
-    action: Action::HealthRead,
-    load: instance = load_instance,
-    body: empty,
-    response: Health,
-    rate: RateLimit::Health,
-    deadline: Duration::from_secs(1),
-    body_cap: 0,
-    handle: health,
-    replay: health_fixture,
-}];
+route_macro::routes! {
+    Health {
+        Get "/healthz";
+        action: Action::HealthRead,
+        load: instance = load_instance,
+        body: empty,
+        response: Health,
+        rate: RateLimit::Health,
+        deadline: Duration::from_secs(1),
+        body_cap: 0,
+        handle: health,
+        replay: health_fixture,
+    }
+    #[cfg(test)]
+    TestEdit {
+        Patch tests::COMMENT_PATH;
+        action: Action::CommentManage,
+        load: repo = tests::load_repo,
+        child: comment(repo) = tests::load_comment,
+        body: json(tests::CommentEdit),
+        response: tests::CommentView,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(1),
+        body_cap: 32,
+        handle: tests::edit,
+        replay: tests::edit_fixture,
+    }
+    #[cfg(test)]
+    TestExempt {
+        Post "/fixture/non-browser";
+        action: Action::CommentManage,
+        load: repo = tests::load_repo,
+        child: comment(repo) = tests::load_comment,
+        body: json(tests::CommentEdit),
+        response: tests::CommentView,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(1),
+        body_cap: 32,
+        csrf_exempt: "Fixture for a separately authenticated, cookie-free protocol",
+        handle: tests::edit,
+        replay: tests::edit_fixture,
+    }
+    #[cfg(test)]
+    TestDb {
+        Post tests::DB_PATH;
+        action: Action::InstanceSettingsWrite,
+        load: instance = tests::load_claimed_instance,
+        body: empty,
+        response: i64,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(1),
+        body_cap: 0,
+        handle: tests::invalidate_instance,
+        replay: tests::db_fixture,
+    }
+}

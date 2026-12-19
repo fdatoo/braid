@@ -7,9 +7,15 @@ license.workspace = true
 
 [dependencies]
 braid-authz = { path = "../braid-authz" }
+braid-db = { path = "../braid-db" }
 braid-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+braid-db-mem = { path = "../braid-db-mem" }
+braid-rt.workspace = true
+rt-sim = { path = "../braid-rt/rt-sim" }
 
 [lints]
 workspace = true

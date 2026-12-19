@@ -50,7 +50,11 @@ name = "braid-api"
 version = "0.1.0"
 dependencies = [
  "braid-authz",
+ "braid-db",
+ "braid-db-mem",
+ "braid-rt",
  "braid-types",
+ "rt-sim",
  "serde",
  "serde_json",
 ]

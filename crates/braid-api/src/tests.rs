@@ -1,11 +1,18 @@
 use super::*;
 use braid_authz::{Repository, RepositoryRole, RepositoryTarget, Target};
-use braid_types::{
-    AgentId, BraidComponent, DeployKeyId, JobId, PushRule, RepoId, SessionGrants, SessionId,
-    TokenId, TokenScope, TokenScopes, TrustTier,
+use braid_db::{
+    LoginKey, Mutation, NewUser, NewWebSession, PageLimit, PageRequest, PasswordHash,
+    Request as DbRequest, SetupTokenHash, WebSessionHash,
 };
+use braid_db_mem::MemDb;
+use braid_rt::{Clock, Runtime};
+use braid_types::{
+    AgentId, BraidComponent, DeployKeyId, JobId, PushRule, RepoId, RequestId, SessionGrants,
+    SessionId, TokenId, TokenScope, TokenScopes, TrustTier, WebSessionId,
+};
+use rt_sim::{SimRuntime, Simulation, Step};
 use serde::{Deserialize, Serialize};
-use std::task::{Context, Poll, Waker};
+use std::{future::poll_fn, task::Poll};
 
 const USER: &str = "0194504a-0000-7000-8000-000000000001";
 const REPO: &str = "0194504a-0000-7000-8000-000000000002";
@@ -102,15 +109,23 @@ fn actor_kind(actor: &Actor) -> &'static str {
     }
 }
 
-fn complete<T>(future: impl Future<Output = T>) -> T {
-    let mut future = std::pin::pin!(future);
-    let Poll::Ready(result) = future
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()))
-    else {
-        panic!("the synchronous fixture should not suspend");
-    };
-    result
+fn simulate<F>(task: impl FnOnce(SimRuntime) -> F) -> usize
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut sim = Simulation::new(42);
+    let rt = sim.runtime();
+    rt.spawn_detached(task(rt.clone()));
+    let mut polls = 0;
+    for _ in 0..200 {
+        match sim.step() {
+            Step::Complete => return polls,
+            Step::Polled => polls += 1,
+            Step::AdvancedTime => {}
+            Step::Stalled => panic!("route simulation stalled:\n{}", sim.trace()),
+        }
+    }
+    panic!("route simulation exceeded the step limit:\n{}", sim.trace())
 }
 
 fn status(result: Result<Vec<u8>, ErrorCode>) -> u16 {
@@ -122,7 +137,7 @@ fn status(result: Result<Vec<u8>, ErrorCode>) -> u16 {
     }
 }
 
-fn replay(routes: &[Route]) {
+fn replay(routes: &'static [Route]) {
     assert!(!routes.is_empty());
     for (index, route) in routes.iter().enumerate() {
         let spec = route.spec();
@@ -132,27 +147,30 @@ fn replay(routes: &[Route]) {
             })
         );
         for actor in actors() {
-            let fixture = (route.replay)(&actor);
-            let expected = match decide(&actor, spec.action, &fixture.resource) {
-                Decision::Allow => 200,
-                Decision::Deny => match fixture.visibility {
-                    Some((action, resource))
-                        if decide(&actor, action, &resource) == Decision::Deny =>
-                    {
-                        404
-                    }
-                    _ => 403,
-                },
-            };
-            let actual = complete(route.dispatch(fixture.request));
-            assert_eq!(
-                status(actual),
-                expected,
-                "{} {:?} as {} ({actor:?})",
-                spec.path,
-                spec.method,
-                actor_kind(&actor),
-            );
+            simulate(|rt| async move {
+                let fixture = (route.replay)(&actor);
+                let db = fixture.database.open(rt).await;
+                let expected = match decide(&actor, spec.action, &fixture.resource) {
+                    Decision::Allow => 200,
+                    Decision::Deny => match fixture.visibility {
+                        Some((action, resource))
+                            if decide(&actor, action, &resource) == Decision::Deny =>
+                        {
+                            404
+                        }
+                        _ => 403,
+                    },
+                };
+                let actual = route.dispatch(&Services { db: &db }, fixture.request).await;
+                assert_eq!(
+                    status(actual),
+                    expected,
+                    "{} {:?} as {} ({actor:?})",
+                    spec.path,
+                    spec.method,
+                    actor_kind(&actor),
+                );
+            });
         }
     }
 }
@@ -164,25 +182,33 @@ fn wa_3_registered_routes_match_decide() {
 
 #[test]
 fn health_dispatches_without_a_body_or_csrf() {
-    let route = ROUTES
+    simulate(|rt| async move {
+        let route = route(Method::Get, "/healthz");
+        let db = MemDb::new(rt);
+        let services = Services { db: &db };
+        let request = request(&Actor::Anonymous, &[], b"", CsrfProof::MissingOrInvalid);
+        assert_eq!(
+            route.dispatch(&services, request).await.unwrap(),
+            br#"{"ok":true}"#
+        );
+        let request = Request {
+            body: b" ",
+            ..request
+        };
+        assert_eq!(
+            route.dispatch(&services, request).await,
+            Err(ErrorCode::PayloadTooLarge)
+        );
+        assert!(route.spec().request_type.is_none());
+        assert!((route.spec().response_type)().ends_with("::Health"));
+    });
+}
+
+fn route(method: Method, path: &str) -> &'static Route {
+    ROUTES
         .iter()
-        .find(|route| route.spec().path == "/healthz" && route.spec().method == Method::Get)
-        .unwrap();
-    let request = request(&Actor::Anonymous, &[], b"", CsrfProof::MissingOrInvalid);
-    assert_eq!(
-        complete(route.dispatch(request)).unwrap(),
-        br#"{"ok":true}"#
-    );
-    let request = Request {
-        body: b" ",
-        ..request
-    };
-    assert_eq!(
-        complete(route.dispatch(request)),
-        Err(ErrorCode::PayloadTooLarge)
-    );
-    assert!(route.spec().request_type.is_none());
-    assert!((route.spec().response_type)().ends_with("::Health"));
+        .find(|route| route.spec().method == method && route.spec().path == path)
+        .expect("registered route")
 }
 
 pub(super) fn request<'a>(
@@ -204,56 +230,27 @@ pub(super) fn request<'a>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CommentEdit {
+pub(super) struct CommentEdit {
     text: String,
 }
 
-struct Repo {
+pub(super) struct Repo {
     id: RepoId,
 }
 
-struct Comment {
+pub(super) struct Comment {
     number: u32,
 }
 
 #[derive(Serialize)]
-struct CommentView {
+pub(super) struct CommentView {
     comment: u32,
     text: String,
 }
 
-const PATH: &str = "/api/v1/repos/{repo}/comments/{comment}";
+pub(super) const COMMENT_PATH: &str = "/api/v1/repos/{repo}/comments/{comment}";
 const PARAMS: &[(&str, &str)] = &[("repo", "one"), ("comment", "7")];
 const BODY: &[u8] = br#"{"text":"edited"}"#;
-
-const TEST_EDIT: Route = route_macro::route! {
-    Patch PATH;
-    action: Action::CommentManage,
-    load: repo = load_repo,
-    child: comment(repo) = load_comment,
-    body: json(CommentEdit),
-    response: CommentView,
-    rate: RateLimit::Standard,
-    deadline: Duration::from_secs(1),
-    body_cap: 32,
-    handle: edit,
-    replay: edit_fixture,
-};
-
-const TEST_EXEMPT: Route = route_macro::route! {
-    Post "/fixture/non-browser";
-    action: Action::CommentManage,
-    load: repo = load_repo,
-    child: comment(repo) = load_comment,
-    body: json(CommentEdit),
-    response: CommentView,
-    rate: RateLimit::Standard,
-    deadline: Duration::from_secs(1),
-    body_cap: 32,
-    csrf_exempt: "Fixture for a separately authenticated, cookie-free protocol",
-    handle: edit,
-    replay: edit_fixture,
-};
 
 fn repository_facts() -> Repository {
     Repository {
@@ -267,7 +264,7 @@ fn repository_facts() -> Repository {
     }
 }
 
-fn edit_fixture(actor: &Actor) -> Replay<'_> {
+pub(super) fn edit_fixture(actor: &Actor) -> Replay<'_> {
     let request = request(actor, PARAMS, BODY, CsrfProof::Verified);
     let resource = Resource {
         principal: actor.principal_user().map(|_| principal()),
@@ -286,10 +283,12 @@ fn edit_fixture(actor: &Actor) -> Replay<'_> {
                 ..resource
             },
         )),
+        database: DatabaseFixture::Empty,
     }
 }
 
-async fn load_repo(
+pub(super) async fn load_repo(
+    _services: &Services<'_, impl Db>,
     ctx: &LoadContext<'_>,
     _body: &CommentEdit,
 ) -> Result<Option<Loaded<'static, Repo>>, ErrorCode> {
@@ -310,7 +309,8 @@ async fn load_repo(
     }))
 }
 
-async fn load_comment<'a>(
+pub(super) async fn load_comment<'a>(
+    _services: &Services<'_, impl Db>,
     ctx: &LoadContext<'_>,
     repo: &Loaded<'a, Repo>,
     _body: &CommentEdit,
@@ -331,7 +331,8 @@ async fn load_comment<'a>(
     }))
 }
 
-async fn edit(
+pub(super) async fn edit(
+    _services: &Services<'_, impl Db>,
     actor: &Actor,
     repo: Repo,
     comment: Comment,
@@ -347,69 +348,244 @@ async fn edit(
 
 #[test]
 fn wa_3_nested_routes_check_token_scope_and_visibility() {
-    replay(&[TEST_EDIT, TEST_EXEMPT]);
-    let user = Actor::User {
-        user: principal().user,
-    };
-    let loaded = request(&user, PARAMS, BODY, CsrfProof::Verified);
-    assert_eq!(
-        complete(TEST_EDIT.dispatch(loaded)).unwrap(),
-        br#"{"comment":7,"text":"edited"}"#,
-    );
-    for params in [
-        [("repo", "two"), ("comment", "7")],
-        [("repo", "one"), ("comment", "8")],
-        [("repo", "absent"), ("comment", "7")],
-    ] {
-        let wrong_parent_or_child = request(&user, &params, BODY, CsrfProof::Verified);
+    simulate(|rt| async move {
+        let route = route(Method::Patch, COMMENT_PATH);
+        let db = MemDb::new(rt);
+        let services = Services { db: &db };
+        let user = Actor::User {
+            user: principal().user,
+        };
+        let loaded = request(&user, PARAMS, BODY, CsrfProof::Verified);
         assert_eq!(
-            complete(TEST_EDIT.dispatch(wrong_parent_or_child)),
+            route.dispatch(&services, loaded).await.unwrap(),
+            br#"{"comment":7,"text":"edited"}"#,
+        );
+        for params in [
+            [("repo", "two"), ("comment", "7")],
+            [("repo", "one"), ("comment", "8")],
+            [("repo", "absent"), ("comment", "7")],
+        ] {
+            let wrong_parent_or_child = request(&user, &params, BODY, CsrfProof::Verified);
+            assert_eq!(
+                route.dispatch(&services, wrong_parent_or_child).await,
+                Err(ErrorCode::NotFound),
+            );
+        }
+        let invisible = request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::Verified);
+        assert_eq!(
+            route.dispatch(&services, invisible).await,
             Err(ErrorCode::NotFound),
         );
-    }
-    let invisible = request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::Verified);
-    assert_eq!(
-        complete(TEST_EDIT.dispatch(invisible)),
-        Err(ErrorCode::NotFound)
-    );
+    });
 }
 
 #[test]
 fn mutations_fail_closed_without_csrf_and_exemptions_are_visible() {
-    let user = Actor::User {
-        user: principal().user,
-    };
-    let unverified = request(&user, PARAMS, BODY, CsrfProof::MissingOrInvalid);
-    assert_eq!(TEST_EDIT.spec().csrf, CsrfPolicy::Required);
-    assert_eq!(
-        complete(TEST_EDIT.dispatch(unverified)),
-        Err(ErrorCode::Forbidden)
-    );
-    assert!(matches!(TEST_EXEMPT.spec().csrf, CsrfPolicy::Exempt(reason) if !reason.is_empty()));
-    assert!(complete(TEST_EXEMPT.dispatch(unverified)).is_ok());
-    let anonymous = request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::MissingOrInvalid);
-    assert_eq!(
-        complete(TEST_EXEMPT.dispatch(anonymous)),
-        Err(ErrorCode::NotFound)
-    );
+    simulate(|rt| async move {
+        let edit = route(Method::Patch, COMMENT_PATH);
+        let exempt = route(Method::Post, "/fixture/non-browser");
+        let db = MemDb::new(rt);
+        let services = Services { db: &db };
+        let user = Actor::User {
+            user: principal().user,
+        };
+        let unverified = request(&user, PARAMS, BODY, CsrfProof::MissingOrInvalid);
+        assert_eq!(edit.spec().csrf, CsrfPolicy::Required);
+        assert_eq!(
+            edit.dispatch(&services, unverified).await,
+            Err(ErrorCode::Forbidden)
+        );
+        assert!(matches!(exempt.spec().csrf, CsrfPolicy::Exempt(reason) if !reason.is_empty()));
+        assert!(exempt.dispatch(&services, unverified).await.is_ok());
+        let anonymous = request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::MissingOrInvalid);
+        assert_eq!(
+            exempt.dispatch(&services, anonymous).await,
+            Err(ErrorCode::NotFound)
+        );
+    });
 }
 
 #[test]
 fn typed_body_rejects_wrong_shapes_and_oversize_payloads() {
-    let user = Actor::User {
-        user: principal().user,
-    };
-    for invalid in [b"".as_slice(), br#"{"text":["edited"]}"#, br#"{"text":1}"#] {
-        let request = request(&user, PARAMS, invalid, CsrfProof::Verified);
+    simulate(|rt| async move {
+        let route = route(Method::Patch, COMMENT_PATH);
+        let db = MemDb::new(rt);
+        let services = Services { db: &db };
+        let user = Actor::User {
+            user: principal().user,
+        };
+        for invalid in [b"".as_slice(), br#"{"text":["edited"]}"#, br#"{"text":1}"#] {
+            let request = request(&user, PARAMS, invalid, CsrfProof::Verified);
+            assert_eq!(
+                route.dispatch(&services, request).await,
+                Err(ErrorCode::InvalidRequest)
+            );
+        }
+        let too_large = [b' '; 33];
+        let request = request(&user, PARAMS, &too_large, CsrfProof::Verified);
         assert_eq!(
-            complete(TEST_EDIT.dispatch(request)),
-            Err(ErrorCode::InvalidRequest)
+            route.dispatch(&services, request).await,
+            Err(ErrorCode::PayloadTooLarge)
         );
+    });
+}
+
+pub(super) enum DatabaseFixture {
+    Empty,
+    Claimed,
+}
+
+impl DatabaseFixture {
+    async fn open(self, rt: SimRuntime) -> MemDb {
+        let db = MemDb::new(rt.clone());
+        if let Self::Claimed = self {
+            let token = || SetupTokenHash::from_bytes([1; 32]);
+            db.rotate_setup_token(db_request(), token()).await.unwrap();
+            db.create_first_admin(
+                db_request(),
+                token(),
+                NewUser {
+                    id: principal().user,
+                    username: LoginKey::new("admin").unwrap(),
+                    email: None,
+                    password: PasswordHash::from_phc("fixture".into()),
+                },
+                NewWebSession {
+                    id: WebSessionId::from_timestamp(rt.now(), [2; 10]).unwrap(),
+                    hash: WebSessionHash::from_bytes([3; 32]),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        db
     }
-    let too_large = [b' '; 33];
-    let request = request(&user, PARAMS, &too_large, CsrfProof::Verified);
-    assert_eq!(
-        complete(TEST_EDIT.dispatch(request)),
-        Err(ErrorCode::PayloadTooLarge)
+}
+
+fn db_request() -> DbRequest {
+    DbRequest {
+        id: USER.parse::<RequestId>().unwrap(),
+    }
+}
+
+pub(super) const DB_PATH: &str = "/fixture/instance-invalidation";
+
+pub(super) fn db_fixture(actor: &Actor) -> Replay<'_> {
+    let mut request = request(actor, &[], b"", CsrfProof::Verified);
+    let admin = actor.principal_user().map(|user| Principal {
+        user,
+        instance_admin: true,
+    });
+    request.context.principal = admin;
+    Replay {
+        request,
+        resource: Resource {
+            principal: admin,
+            ..Resource::new(Target::Instance)
+        },
+        visibility: None,
+        database: DatabaseFixture::Claimed,
+    }
+}
+
+pub(super) struct ClaimedInstance;
+
+// MemDb itself completes immediately. Yield at both I/O boundaries so the
+// replay exercises a loader and a handler that return Pending on first poll.
+async fn io_boundary() {
+    let mut pending = true;
+    poll_fn(|cx| {
+        if std::mem::take(&mut pending) {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+}
+
+pub(super) async fn load_claimed_instance(
+    services: &Services<'_, impl Db>,
+    ctx: &LoadContext<'_>,
+    _body: &NoBody,
+) -> Result<Option<Loaded<'static, ClaimedInstance>>, ErrorCode> {
+    io_boundary().await;
+    let claimed = services
+        .db
+        .is_claimed()
+        .await
+        .map_err(|_| ErrorCode::Internal)?;
+    Ok(claimed.then_some(Loaded {
+        value: ClaimedInstance,
+        resource: Resource {
+            principal: ctx.principal,
+            ..Resource::new(Target::Instance)
+        },
+        visibility: None,
+    }))
+}
+
+pub(super) async fn invalidate_instance(
+    services: &Services<'_, impl Db>,
+    actor: &Actor,
+    _instance: ClaimedInstance,
+    _body: NoBody,
+) -> Result<i64, ErrorCode> {
+    io_boundary().await;
+    let commit = services
+        .db
+        .append_outbox(Mutation {
+            actor: actor.clone(),
+            request: db_request(),
+        })
+        .await
+        .map_err(|_| ErrorCode::Internal)?;
+    Ok(commit.seq.get())
+}
+
+#[test]
+fn wa_3_suspending_db_load_and_handler_share_the_injected_store() {
+    let polls = simulate(|rt| async move {
+        let route = route(Method::Post, DB_PATH);
+        let actor = Actor::User {
+            user: principal().user,
+        };
+        let fixture = db_fixture(&actor);
+        let empty = DatabaseFixture::Empty.open(rt.clone()).await;
+        assert_eq!(
+            route
+                .dispatch(&Services { db: &empty }, fixture.request)
+                .await,
+            Err(ErrorCode::NotFound),
+        );
+
+        let db = fixture.database.open(rt).await;
+        let services = Services { db: &db };
+        let page = || PageRequest {
+            after: None,
+            limit: PageLimit::new(10).unwrap(),
+        };
+        let before = db.read_outbox(page()).await.unwrap().items;
+        let denied = db_fixture(&Actor::Anonymous);
+        assert_eq!(
+            route.dispatch(&services, denied.request).await,
+            Err(ErrorCode::Forbidden)
+        );
+        assert_eq!(db.read_outbox(page()).await.unwrap().items, before);
+
+        let response = route.dispatch(&services, fixture.request).await.unwrap();
+        let mut after = db.read_outbox(page()).await.unwrap().items;
+        let committed = after.pop().expect("handler committed its outbox event");
+        assert_eq!(after, before);
+        assert_eq!(committed.actor, actor);
+        assert_eq!(
+            serde_json::from_slice::<i64>(&response).unwrap(),
+            committed.seq.get()
+        );
+    });
+    assert!(
+        polls >= 5,
+        "each load and the authorized handler must suspend"
     );
 }

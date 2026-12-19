@@ -6,6 +6,7 @@ mod route_macro;
 
 pub use registry::{
     CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route, RouteSpec,
+    Services,
 };
 
 #[cfg(doctest)]
