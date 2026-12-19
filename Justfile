@@ -4,11 +4,13 @@ default:
 rust:
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
-    @if [ -f scripts/check-lints.sh ]; then bash scripts/check-lints.sh; else echo "Runtime lint fixtures not present yet (BRA-7)."; fi
+    bash scripts/check-lints.sh
     cargo test --locked --workspace
 
 build:
     cargo build --locked --workspace
+
+macos: build rust
 
 deny:
     cargo deny --locked check
@@ -53,7 +55,7 @@ web:
     fi
     cd web
     pnpm install --frozen-lockfile
-    pnpm run --if-present lint
+    pnpm run lint
     pnpm run typecheck
     pnpm run test
     pnpm run build

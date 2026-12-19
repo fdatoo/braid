@@ -6,8 +6,8 @@ the `Justfile`, so the same entry points run locally.
 
 | Command | Check |
 | --- | --- |
-| `just rust` | Formatting, Clippy, BRA-7 lint fixtures when present, and workspace tests. CI runs this on Linux x86-64 and arm64. |
-| `just build` | Workspace build on macOS. |
+| `just rust` | Formatting, Clippy, runtime and TLS fixtures, and workspace tests. CI runs this on Linux x86-64 and arm64. |
+| `just macos` | Workspace build followed by the same Rust checks on macOS, including platform-specific code. |
 | `just deny` | `cargo deny` checks, including RustSec advisories. There are no advisory exceptions. |
 | `just dst` | Seed runner regression tests followed by fixed and fresh seed dispatch. No simulator workload yet. |
 | `just pbt`, `just diff`, `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |

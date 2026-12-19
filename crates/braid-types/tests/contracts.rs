@@ -105,7 +105,7 @@ fn error_envelope_stabilizes_code_and_request_id() {
 }
 
 #[test]
-fn ci_10_only_actors_with_a_user_principal_supply_one() {
+fn only_actors_with_a_user_principal_supply_one() {
     let id = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
     let user = id.parse::<UserId>().unwrap();
     let repo = id.parse::<RepoId>().unwrap();
