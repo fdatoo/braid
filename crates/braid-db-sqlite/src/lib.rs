@@ -50,12 +50,12 @@ impl SqliteDb {
         rt.create_dir_all(&directory).await.map_err(storage)?;
         let clock: Arc<dyn Clock> = Arc::new(clock);
         let boot_clock = Arc::clone(&clock);
-        let meta = FileDb::open(&directory, "meta", 2, move |conn| {
+        let meta = FileDb::open(rt.clone(), &directory, "meta", 2, move |conn| {
             initialize(conn, boot_clock.as_ref())
         })
         .await?;
-        let stream = FileDb::open(&directory, "stream", 1, |_| Ok(())).await?;
-        let search = FileDb::open(&directory, "search", 1, |_| Ok(())).await?;
+        let stream = FileDb::open(rt.clone(), &directory, "stream", 1, |_| Ok(())).await?;
+        let search = FileDb::open(rt.clone(), &directory, "search", 1, |_| Ok(())).await?;
         rt.sync_dir(&directory).await.map_err(storage)?;
         rt.sync_dir(data_dir).await.map_err(storage)?;
         Ok(Self {

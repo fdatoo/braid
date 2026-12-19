@@ -42,6 +42,12 @@ impl<T> Receiver<T> {
         self.0.recv().await.ok()
     }
 
+    /// Waits for the next value or for closure after draining the queue.
+    /// Only call on a dedicated blocking thread, never on an executor.
+    pub fn recv_blocking(&mut self) -> Option<T> {
+        self.0.recv_blocking().ok()
+    }
+
     /// Takes the next value without waiting, distinguishing empty from closed.
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         self.0.try_recv()
