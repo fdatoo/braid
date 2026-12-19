@@ -281,8 +281,7 @@ pub(crate) fn bump_auth_version(tx: &Transaction<'_>, account: &User) -> Result<
 }
 
 fn bumped_version(account: &User) -> Result<i64, DbError> {
-    let current = Some(account.auth_version);
-    sql::next_version(current, current)
+    sql::increment_version(Some(account.auth_version))
 }
 
 fn insert_user(tx: &Transaction<'_>, new: NewUser, role: InstanceRole) -> Result<User, DbError> {

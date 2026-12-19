@@ -172,7 +172,7 @@ fn bundled_sqlite_owns_three_wal_files_and_read_only_connections() {
         }
         let synchronous: i64 = db.meta.write(|tx| tx.pragma_query_value(None, "synchronous", |row| row.get(0)).map_err(storage)).await.unwrap();
         assert_eq!(synchronous, 2);
-        assert_eq!(db.schema_version().await.unwrap(), 2);
+        assert_eq!(db.schema_version().await.unwrap(), 1);
         for name in ["meta", "stream", "search"] {
             assert!(rt.file_len(&dir.path().join("db").join(format!("{name}.db"))).await.unwrap() > 0);
         }
@@ -579,49 +579,131 @@ fn successful_pending_insert_prunes_expired_rows_in_bounded_batches() {
 }
 
 #[test]
-fn additive_pending_schema_preserves_the_original_meta_database() {
+fn ad_5_removed_passkey_retains_only_its_version_and_rejects_stale_proofs_after_restart() {
     let (executor, rt, dir, clock) = fixture();
     executor.block_on(async {
-        let directory = dir.path().join("db");
-        rt.create_dir_all(&directory).await.unwrap();
-        let prior = crate::worker::FileDb::open(&directory, "meta", 1, |conn| {
-            crate::worker::write_transaction(conn, |tx| {
-                tx.execute_batch(include_str!("meta.sql"))
-                    .map_err(storage)?;
-                crate::record_schema(tx, 1, time(99))?;
-                crate::accounts::rotate_setup_token(tx, time(99), request(1), setup(1))?;
-                crate::accounts::create_first_admin(
-                    tx,
-                    time(99),
-                    request(2),
-                    setup(1),
-                    user(1, "admin", None),
-                    session(1),
-                )?;
-                Ok(())
-            })
-        })
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        let owner = user_id(1);
+        let key = PasskeyId::from_bytes(vec![42]);
+        db.register_passkey(
+            mutation(3),
+            owner,
+            1,
+            key.clone(),
+            PasskeyState::from_bytes(vec![1]),
+            time(200),
+        )
         .await
         .unwrap();
-        drop(prior);
-
+        let original = db.get_passkey(owner, &key).await.unwrap().unwrap();
+        assert_eq!(original.version, 1);
+        let assertion = |account_version, key_version| SignInAttempt::Prepared {
+            proof: PasskeyProof {
+                user: owner,
+                auth_version: account_version,
+                key: key.clone(),
+                key_version,
+                challenge_id: [5; 32],
+                expires_at: time(200),
+                updated_state: PasskeyState::from_bytes(vec![3]),
+            },
+            session: session(5),
+        };
+        db.remove_passkey(mutation(4), owner, &key).await.unwrap();
+        assert_eq!(
+            db.meta
+                .read(|tx| {
+                    tx.query_row(
+                        "SELECT id, version, user_id, state FROM passkeys",
+                        [],
+                        |row| {
+                            Ok((
+                                row.get::<_, Vec<u8>>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, Option<Vec<u8>>>(2)?,
+                                row.get::<_, Option<Vec<u8>>>(3)?,
+                            ))
+                        },
+                    )
+                    .map_err(storage)
+                })
+                .await
+                .unwrap(),
+            (key.as_bytes().to_vec(), 1, None, None)
+        );
+        drop(db);
         let db = open(&rt, dir.path(), &clock).await;
-        assert_eq!(db.schema_version().await.unwrap(), 2);
+        assert!(db.get_passkey(owner, &key).await.unwrap().is_none());
         assert!(
-            db.lookup_web_session(session(1).id, &session(1).hash)
+            db.list_passkeys(owner, page(None, 10))
                 .await
                 .unwrap()
-                .is_some()
+                .items
+                .is_empty()
+        );
+        db.register_passkey(
+            mutation(5),
+            owner,
+            3,
+            key.clone(),
+            PasskeyState::from_bytes(vec![2]),
+            time(200),
+        )
+        .await
+        .unwrap();
+        let replacement = db.get_passkey(owner, &key).await.unwrap().unwrap();
+        assert_eq!(replacement.version, original.version + 1);
+        assert_eq!(
+            db.use_passkey(
+                request(6),
+                assertion(original.auth_version, original.version)
+            )
+            .await
+            .unwrap()
+            .value,
+            SignInOutcome::Rejected
+        );
+        // Hold the owner version current to exercise the independent key fence.
+        assert_eq!(
+            db.use_passkey(
+                request(7),
+                assertion(replacement.auth_version, original.version)
+            )
+            .await
+            .unwrap()
+            .value,
+            SignInOutcome::Rejected
+        );
+        assert!(
+            db.lookup_web_session(session(5).id, &session(5).hash)
+                .await
+                .unwrap()
+                .is_none()
         );
         assert_eq!(
-            db.begin_password_sign_in(request(3), proof(1, 110), pending_hash(3))
+            db.get_passkey(owner, &key)
                 .await
                 .unwrap()
-                .value,
-            PasswordStart::Pending
+                .unwrap()
+                .state
+                .as_bytes(),
+            [2]
         );
-        assert_eq!(db.list_audit(page(None, 10)).await.unwrap().items.len(), 3);
-        assert_eq!(pending_count(&db).await, 1);
+        assert!(matches!(
+            db.use_passkey(
+                request(8),
+                assertion(replacement.auth_version, replacement.version)
+            )
+            .await
+            .unwrap()
+            .value,
+            SignInOutcome::Granted(_)
+        ));
+        assert_eq!(
+            db.get_passkey(owner, &key).await.unwrap().unwrap().version,
+            replacement.version + 1
+        );
     });
 }
 

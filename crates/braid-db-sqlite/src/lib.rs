@@ -90,7 +90,7 @@ impl SqliteDb {
     }
 }
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 1;
 
 fn initialize(conn: &mut Connection, clock: &dyn Clock) -> Result<(), DbError> {
     worker::write_transaction(conn, |tx| {
@@ -102,40 +102,25 @@ fn initialize(conn: &mut Connection, clock: &dyn Clock) -> Result<(), DbError> {
                 |row| row.get(0),
             )
             .map_err(storage)?;
-        let version = if has_schema {
-            settings::schema_version(tx)?
-        } else {
-            0
-        };
-        match version {
-            SCHEMA_VERSION => return Ok(()),
-            0 if !has_schema => {
-                tx.execute_batch(include_str!("meta.sql"))
-                    .map_err(storage)?;
-                record_schema(tx, 1, clock.now())?;
-            }
-            1 => {}
-            _ => {
+        if has_schema {
+            let version = settings::schema_version(tx)?;
+            if version != SCHEMA_VERSION {
                 return Err(storage(io::Error::other(format!(
                     "unsupported meta.db schema version {version}; expected {SCHEMA_VERSION}"
                 ))));
             }
+            return Ok(());
         }
-        // This additive bootstrap step also accepts unreleased databases
-        // created before the pending-password operation was added.
-        tx.execute_batch(include_str!("pending_password.sql"))
-            .map_err(storage)?;
-        record_schema(tx, SCHEMA_VERSION, clock.now())
-    })
-}
 
-fn record_schema(tx: &Transaction<'_>, version: u32, now: Timestamp) -> Result<(), DbError> {
-    tx.execute(
-        "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-        (version, now.as_unix_micros()),
-    )
-    .map_err(storage)?;
-    Ok(())
+        tx.execute_batch(include_str!("meta.sql"))
+            .map_err(storage)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            (SCHEMA_VERSION, clock.now().as_unix_micros()),
+        )
+        .map_err(storage)?;
+        Ok(())
+    })
 }
 
 fn storage(error: impl std::error::Error + Send + Sync + 'static) -> DbError {

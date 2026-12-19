@@ -67,7 +67,11 @@ pub(crate) fn next_version(actual: Option<u64>, expected: Option<u64>) -> Result
     if actual != expected {
         return Err(DbError::Conflict);
     }
-    actual
+    increment_version(actual)
+}
+
+pub(crate) fn increment_version(current: Option<u64>) -> Result<i64, DbError> {
+    current
         .unwrap_or(0)
         .checked_add(1)
         .and_then(|version| i64::try_from(version).ok())
