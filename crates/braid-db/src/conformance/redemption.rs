@@ -8,7 +8,8 @@ pub async fn ad_5_concurrent_totp_step<D: Db + 'static>(
     rt: &impl Runtime,
     open: impl AsyncFn(TestClock) -> D,
 ) {
-    race_factor(rt, open(TestClock::new(rt)).await, Factor::Totp).await;
+    let clock = TestClock::new(rt);
+    race_factor(rt, open(clock.clone()).await, &clock, Factor::Totp).await;
 }
 
 /// AD-5: only one concurrent grant may spend the same recovery code. A
@@ -17,7 +18,8 @@ pub async fn ad_5_concurrent_recovery_code<D: Db + 'static>(
     rt: &impl Runtime,
     open: impl AsyncFn(TestClock) -> D,
 ) {
-    race_factor(rt, open(TestClock::new(rt)).await, Factor::Recovery).await;
+    let clock = TestClock::new(rt);
+    race_factor(rt, open(clock.clone()).await, &clock, Factor::Recovery).await;
 }
 
 /// AD-5: concurrent redemption of one invite creates exactly one member,
@@ -106,39 +108,15 @@ impl Factor {
         }
     }
 
-    async fn redeem(
-        self,
-        db: &impl Db,
-        request: Request,
-        proof: PasswordProof,
-        session: NewWebSession,
-    ) -> Result<Committed<SignInOutcome>, DbError> {
+    fn evidence(self, version: u64) -> PasswordFactor {
         match self {
-            Self::Totp => {
-                db.redeem_totp_step(
-                    request,
-                    SignInAttempt::Prepared {
-                        proof: (proof, totp(11)),
-                        session,
-                    },
-                )
-                .await
-            }
-            Self::Recovery => {
-                db.redeem_recovery_code(
-                    request,
-                    SignInAttempt::Prepared {
-                        proof: (proof, recovery(1)),
-                        session,
-                    },
-                )
-                .await
-            }
+            Self::Totp => totp_factor(1, version, 11),
+            Self::Recovery => PasswordFactor::RecoveryCode(recovery(1)),
         }
     }
 }
 
-async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) {
+async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, clock: &TestClock, factor: Factor) {
     let db = Arc::new(db);
     claim(db.as_ref()).await;
     let version = async || {
@@ -152,16 +130,38 @@ async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) 
     db.enroll_totp(admin_mutation(3), user_id(1), version().await, enrollment())
         .await
         .unwrap();
-    let stale = proof(1, version().await, 1, NOW + 30);
-    db.set_password(
-        admin_mutation(4),
-        user_id(1),
-        stale.auth_version,
-        password(4),
-    )
-    .await
-    .unwrap();
+    let stale = version().await;
+    assert_eq!(
+        start_password(db.as_ref(), 100, proof(1, stale, 1, NOW + 30))
+            .await
+            .unwrap()
+            .value,
+        PasswordStart::Pending
+    );
+    db.set_password(admin_mutation(4), user_id(1), stale, password(4))
+        .await
+        .unwrap();
     let current = version().await;
+    clock.set(NOW - 1);
+    assert_eq!(
+        start_password(db.as_ref(), 101, proof(1, current, 1, NOW))
+            .await
+            .unwrap()
+            .value,
+        PasswordStart::Pending
+    );
+    clock.set(NOW);
+    // Use distinct continuations so only reuse of the factor can block a
+    // contender, not reuse of its pending password.
+    for id in CONTENDERS {
+        assert_eq!(
+            start_password(db.as_ref(), id, proof(1, current, 1, NOW + 30))
+                .await
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+    }
     let bucket = attempt(1, 1);
     let anchor = db
         .record_password_failure(request(5), bucket.clone())
@@ -170,11 +170,16 @@ async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) 
     assert_eq!(anchor.value, PasswordStatus::Ready { remaining: 4 });
 
     let mut rows = Vec::new();
-    for (id, invalid) in [(6, stale), (7, proof(1, current, 1, NOW))] {
-        let denied = factor
-            .redeem(db.as_ref(), request(id), invalid, session(id))
-            .await
-            .unwrap();
+    for (id, invalid, version) in [(6, 100, stale), (7, 101, current)] {
+        let denied = complete_password(
+            db.as_ref(),
+            request(id),
+            pending_presentation(invalid, 1),
+            factor.evidence(version),
+            session(id),
+        )
+        .await
+        .unwrap();
         assert_eq!(denied.value, SignInOutcome::Rejected);
         assert!(
             db.lookup_web_session(session_id(id), &session_hash(id))
@@ -185,14 +190,14 @@ async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) 
         rows.push(denied_row(denied.seq, id, factor.method()));
     }
     assert!(matches!(
-        factor
-            .redeem(
-                db.as_ref(),
-                request(8),
-                proof(1, current, 1, NOW + 30),
-                session(1),
-            )
-            .await,
+        complete_password(
+            db.as_ref(),
+            request(8),
+            pending_presentation(CONTENDERS[0], 1),
+            factor.evidence(current),
+            session(1),
+        )
+        .await,
         Err(DbError::Conflict)
     ));
     assert_eq!(db.password_status(&bucket).await.unwrap(), anchor.value);
@@ -203,14 +208,14 @@ async fn race_factor<D: Db + 'static>(rt: &impl Runtime, db: D, factor: Factor) 
         CONTENDERS.map(|id| {
             let db = db.clone();
             async move {
-                let commit = factor
-                    .redeem(
-                        db.as_ref(),
-                        request(id),
-                        proof(1, current, 1, NOW + 30),
-                        session(id),
-                    )
-                    .await;
+                let commit = complete_password(
+                    db.as_ref(),
+                    request(id),
+                    pending_presentation(id, 1),
+                    factor.evidence(current),
+                    session(id),
+                )
+                .await;
                 (id, commit)
             }
         }),

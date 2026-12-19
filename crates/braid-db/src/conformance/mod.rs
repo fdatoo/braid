@@ -5,6 +5,7 @@
 //! domain time. The caller owns any scratch space and the executor. Use the
 //! real in-memory adapter as the separate reference for the generated workload.
 
+mod completion;
 mod concurrency;
 mod lifecycle;
 mod outbox;
@@ -12,6 +13,7 @@ mod pending_password;
 mod redemption;
 mod sequential;
 
+pub use completion::{ad_5_pending_completion_races, wa_5_pending_completion_checks};
 pub use concurrency::concurrent_m0_operations;
 pub use lifecycle::{
     ad_5_revoke_races_with_redemption, wa_5_credential_lifecycle, wa_5_enrollment_session_recheck,
@@ -243,6 +245,59 @@ fn pending_input(id: u64, tag: u8) -> NewPendingPassword {
             hash: PendingPasswordHash::from_bytes([tag; 32]),
             display_hint: [tag; 4],
         },
+    }
+}
+
+fn pending_presentation(id: u64, source: u8) -> PendingPasswordPresentation {
+    let mut digest = [0; 32];
+    digest[..8].copy_from_slice(&id.to_be_bytes());
+    PendingPasswordPresentation {
+        id: PendingPasswordId::from_timestamp(time(NOW), entropy(id)).unwrap(),
+        hash: PendingPasswordHash::from_bytes(digest),
+        source: Ipv4Addr::new(192, 0, 2, source).into(),
+    }
+}
+
+fn start_password(
+    db: &impl Db,
+    id: u64,
+    proof: PasswordProof,
+) -> impl Future<Output = Result<Committed<PasswordStart>, DbError>> + Send {
+    let presented = pending_presentation(id, 1);
+    db.begin_password_sign_in(
+        request(id),
+        proof,
+        NewPendingPassword {
+            id: presented.id,
+            issued: IssuedCredential {
+                hash: presented.hash,
+                display_hint: [id as u8; 4],
+            },
+        },
+    )
+}
+
+fn complete_password(
+    db: &impl Db,
+    request: Request,
+    pending: PendingPasswordPresentation,
+    factor: PasswordFactor,
+    session: NewWebSession,
+) -> impl Future<Output = Result<Committed<SignInOutcome>, DbError>> + Send {
+    db.complete_password_sign_in(
+        request,
+        SignInAttempt::Prepared {
+            proof: PasswordCompletion { pending, factor },
+            session,
+        },
+    )
+}
+
+fn totp_factor(user: u64, auth_version: u64, step: u64) -> PasswordFactor {
+    PasswordFactor::Totp {
+        user: user_id(user),
+        auth_version,
+        step: totp(step),
     }
 }
 

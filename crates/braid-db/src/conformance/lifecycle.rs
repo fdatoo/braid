@@ -237,17 +237,23 @@ pub async fn wa_5_credential_lifecycle<D: Db>(
             .unwrap()
             .items
     );
-    for (request_id, code_tag) in [(12, 1), (20, 0)] {
-        let denial = db
-            .redeem_recovery_code(
-                request(request_id),
-                SignInAttempt::Prepared {
-                    proof: (proof(1, 2, 1, NOW + 20), recovery(code_tag)),
-                    session: session(request_id),
-                },
-            )
+    assert_eq!(
+        start_password(&db, 21, proof(1, 2, 1, NOW + 20))
             .await
-            .unwrap();
+            .unwrap()
+            .value,
+        PasswordStart::Pending
+    );
+    for (request_id, code_tag) in [(12, 1), (20, 0)] {
+        let denial = complete_password(
+            &db,
+            request(request_id),
+            pending_presentation(21, 1),
+            PasswordFactor::RecoveryCode(recovery(code_tag)),
+            session(request_id),
+        )
+        .await
+        .unwrap();
         assert_eq!(denial.value, SignInOutcome::Rejected);
     }
 
@@ -435,17 +441,23 @@ pub async fn ad_5_revoke_races_with_redemption<D: Db + 'static>(
     ));
 
     let user = user_id(1);
-    let anchor = db
-        .enroll_totp(admin_mutation(8), user, 1, enrollment())
+    db.enroll_totp(admin_mutation(8), user, 1, enrollment())
         .await
         .unwrap();
+    let anchor = start_password(db.as_ref(), 9, proof(1, 2, 1, NOW + 20))
+        .await
+        .unwrap();
+    assert_eq!(anchor.value, PasswordStart::Pending);
     let code = recovery_input(1).id;
-    let redeem = |session_number| SignInAttempt::Prepared {
-        proof: (proof(1, 2, 1, NOW + 20), recovery(1)),
-        session: session(session_number),
-    };
     assert!(matches!(
-        db.redeem_recovery_code(request(9), redeem(1)).await,
+        complete_password(
+            db.as_ref(),
+            request(9),
+            pending_presentation(9, 1),
+            PasswordFactor::RecoveryCode(recovery(1)),
+            session(1)
+        )
+        .await,
         Err(DbError::Conflict)
     ));
     assert_eq!(
@@ -466,9 +478,15 @@ pub async fn ad_5_revoke_races_with_redemption<D: Db + 'static>(
                         .await
                         .map(|commit| (commit.seq, None))
                 } else {
-                    db.redeem_recovery_code(request(11), redeem(11))
-                        .await
-                        .map(|commit| (commit.seq, Some(commit.value)))
+                    complete_password(
+                        db.as_ref(),
+                        request(11),
+                        pending_presentation(9, 1),
+                        PasswordFactor::RecoveryCode(recovery(1)),
+                        session(11),
+                    )
+                    .await
+                    .map(|commit| (commit.seq, Some(commit.value)))
                 }
             }
         }),

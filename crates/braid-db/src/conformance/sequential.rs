@@ -245,19 +245,28 @@ impl<B: Db, R: Db> Pair<B, R> {
             AccountOp::PasswordSignIn => {
                 let version = self.auth_version(user).await;
                 let source = 1 + generator.pick(3) as u8;
-                let _ = same!(self, |db| {
-                    db.create_web_session(req(28), proof(user, version, source, NOW + 10), sid(28))
-                        .await
-                });
+                let _ = self
+                    .password_sign_in(
+                        base + 28,
+                        || proof(user, version, source, NOW + 10),
+                        || PasswordFactor::PasswordOnly,
+                    )
+                    .await;
                 let bucket = attempt(user, source);
                 let _ = same!(self, |db| db.password_status(&bucket).await);
                 // This pair was not throttled. Keep one known live session to
                 // exercise parent scoping and revocation later in the lane.
-                let _ = same!(self, |db| {
-                    db.create_web_session(req(29), proof(user, version, 4, NOW + 10), sid(29))
-                        .await
-                })
-                .unwrap();
+                assert!(matches!(
+                    self.password_sign_in(
+                        base + 29,
+                        || proof(user, version, 4, NOW + 10),
+                        || PasswordFactor::PasswordOnly,
+                    )
+                    .await
+                    .unwrap()
+                    .value,
+                    SignInOutcome::Granted(_)
+                ));
                 for hash in [base + 29, base + 30] {
                     let _ = same!(self, |db| {
                         db.lookup_web_session(session_id(base + 29), &session_hash(hash))
@@ -310,10 +319,23 @@ impl<B: Db, R: Db> Pair<B, R> {
                     initial,
                 );
                 let _ = same!(self, |db| db.password_status(&attempt(user, 4)).await);
-                let _ = same!(self, |db| {
-                    db.create_web_session(req(31), proof(user, stale, 4, NOW + 10), sid(31))
-                        .await
-                });
+                let stale_completion = same!(self, |db| {
+                    let obsolete = pending(1);
+                    complete_password(
+                        db,
+                        req(31),
+                        PendingPasswordPresentation {
+                            id: obsolete.id,
+                            hash: obsolete.issued.hash,
+                            source: attempt(user, 4).source(),
+                        },
+                        PasswordFactor::PasswordOnly,
+                        sid(31),
+                    )
+                    .await
+                })
+                .unwrap();
+                assert_eq!(stale_completion.value, SignInOutcome::Rejected);
             }
             AccountOp::EnrollTotp => {
                 let version = self.auth_version(user).await;
@@ -344,28 +366,22 @@ impl<B: Db, R: Db> Pair<B, R> {
             AccountOp::UseSecondFactors => {
                 let version = self.auth_version(user).await;
                 for (slot, step) in [(35, 10), (36, 11), (37, 11)] {
-                    let _ = same!(self, |db| {
-                        db.redeem_totp_step(
-                            req(slot),
-                            SignInAttempt::Prepared {
-                                proof: (proof(user, version, 4, NOW + 10), totp(step)),
-                                session: sid(slot),
-                            },
+                    let _ = self
+                        .password_sign_in(
+                            base + slot,
+                            || proof(user, version, 4, NOW + 10),
+                            || totp_factor(user, version, step),
                         )
-                        .await
-                    });
+                        .await;
                 }
                 for (slot, code) in [(38, 3), (39, 1), (40, 1)] {
-                    let _ = same!(self, |db| {
-                        db.redeem_recovery_code(
-                            req(slot),
-                            SignInAttempt::Prepared {
-                                proof: (proof(user, version, 4, NOW + 10), recovery(code)),
-                                session: sid(slot),
-                            },
+                    let _ = self
+                        .password_sign_in(
+                            base + slot,
+                            || proof(user, version, 4, NOW + 10),
+                            || PasswordFactor::RecoveryCode(recovery(code)),
                         )
-                        .await
-                    });
+                        .await;
                 }
                 same!(self, |db| db
                     .remove_totp(
@@ -392,13 +408,32 @@ impl<B: Db, R: Db> Pair<B, R> {
                     .await);
             }
             AccountOp::Disable => {
+                let version = self.auth_version(user).await;
+                let initial = same!(self, |db| {
+                    start_password(db, base + 65, proof(user, version, 4, NOW + 10)).await
+                })
+                .unwrap();
+                assert_eq!(initial.value, PasswordStart::Pending);
                 same!(self, |db| db.disable_user(meta(63), owner).await).unwrap();
                 let _ = same!(self, |db| db.disable_user(meta(64), owner).await);
                 let version = self.auth_version(user).await;
-                let _ = same!(self, |db| {
-                    db.create_web_session(req(65), proof(user, version, 4, NOW + 10), sid(65))
-                        .await
-                });
+                let denied = same!(self, |db| {
+                    complete_password(
+                        db,
+                        req(65),
+                        pending_presentation(base + 65, 4),
+                        PasswordFactor::PasswordOnly,
+                        sid(65),
+                    )
+                    .await
+                })
+                .unwrap();
+                assert_eq!(denied.value, SignInOutcome::Rejected);
+                let rejected = same!(self, |db| {
+                    start_password(db, base + 66, proof(user, version, 4, NOW + 10)).await
+                })
+                .unwrap();
+                assert_eq!(rejected.value, PasswordStart::Rejected);
             }
         }
         let _ = self.auth_version(user).await;
@@ -413,6 +448,38 @@ impl<B: Db, R: Db> Pair<B, R> {
             assert!(Some(next) > cursor, "session cursor did not advance");
             cursor = Some(next);
         }
+    }
+
+    async fn password_sign_in(
+        &self,
+        id: u64,
+        proof: impl Fn() -> PasswordProof,
+        factor: impl Fn() -> PasswordFactor,
+    ) -> Result<Committed<SignInOutcome>, Rejection> {
+        let begun = same!(self, |db| start_password(db, id, proof()).await)?;
+        let value = match begun.value {
+            PasswordStart::Pending => {
+                return same!(self, |db| {
+                    complete_password(
+                        db,
+                        request(id),
+                        PendingPasswordPresentation {
+                            source: proof().attempt.source(),
+                            ..pending_presentation(id, 1)
+                        },
+                        factor(),
+                        session(id),
+                    )
+                    .await
+                });
+            }
+            PasswordStart::Rejected => SignInOutcome::Rejected,
+            PasswordStart::PasswordPaused { until } => SignInOutcome::PasswordPaused { until },
+        };
+        Ok(Committed {
+            seq: begun.seq,
+            value,
+        })
     }
 
     async fn auth_version(&self, user: u64) -> u64 {
