@@ -62,7 +62,7 @@ with later schema versions.
 
 - **Any supported version upgrades straight to the latest** (UP-3). Migrations are ordered, each checks its own preconditions, and all complete before the new code serves a request. There are no background migrations that later code assumes have finished.
 - **An upgrade either completes or leaves the old version runnable** (UP-1). On start, a newer binary snapshots the three database files, verifies the snapshot opens, runs migrations, and on any failure restores the snapshot and exits with the reason. Blobs are immutable and are never migrated in place.
-- **Migrations are tested on old data** (UP-2). UP-2 owns the released-version fixture matrix and generated rows that satisfy only their original schema's constraints. Until there are releases, UP-1 tests use the schema 1 baseline and synthetic later registries against real SQLite.
+- **Migrations are tested on old data** (UP-2). Workspace tests populate a [fixture for each supported schema version](../../tests/fixtures/schema/README.md) using only that schema's constraints, then check that real migrations preserve the meaning of the generated rows. The matrix starts at version 1, before the first release.
 - **The upgrade states its cost first** (UP-4). `braid upgrade --plan` lists migrations and a time estimate from row counts.
 - **Storage format changes hold writes, validate by diff and can be reversed** (RP-3).
 

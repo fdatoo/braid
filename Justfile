@@ -56,6 +56,7 @@ pbt:
     cargo test --locked -p braid-api --lib ad_6_disabled_accounts_neither_reuse_nor_gain_cookies
     cargo test --locked -p braid-db-mem --test conformance
     cargo test --locked -p braid-db-sqlite --test conformance
+    cargo test --locked -p braid-db-sqlite --lib up_2_
 
 diff: (_pending-suite "DIFF" "SQLite versus memory. Git differential tests start in M1.")
     cargo test --locked -p braid-db-sqlite --test conformance pbt_m0_operations

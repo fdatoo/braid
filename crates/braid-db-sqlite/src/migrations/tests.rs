@@ -5,6 +5,7 @@ use rt_tokio::{Executor, TokioRuntime};
 use std::process::Command;
 
 mod durability;
+mod fixtures;
 
 // M0 ships only version 1. These two future versions exercise ordered
 // upgrades across files without publishing artificial production migrations.

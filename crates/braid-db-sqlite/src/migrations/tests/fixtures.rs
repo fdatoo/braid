@@ -1,0 +1,375 @@
+//! UP-2 uses checked-in SQLite images as the source of old constraints.
+
+use super::*;
+use futures_util::AsyncWriteExt;
+use proptest::{prelude::*, test_runner::TestRunner};
+use rusqlite::{params_from_iter, types::Value};
+use std::{collections::BTreeMap, sync::Mutex};
+
+mod v1;
+
+const REGENERATE: &str = "scripts/schema-fixture.sh";
+const EPOCH: Timestamp = Timestamp::from_unix_micros(0);
+
+// Index zero describes migration 2. Migration 1 bootstraps an empty database.
+// Each hook maps the pre-migration rows to their expected post-migration form.
+// An intentional no-op hook asserts all rows are unchanged.
+type Expectation = fn(&mut Payload);
+const EXPECTATIONS: &[Expectation] = &[];
+
+fn read_fixture(version: u32) -> [Vec<u8>; FILES.len()] {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/schema")
+        .join(format!("v{version}"));
+    FILES.map(|schema| {
+        let source = db_path(&directory, schema);
+        rt_tokio::read_regular_file(&source, 1024 * 1024).unwrap_or_else(|error| {
+            panic!("{}: {error}; run {REGENERATE} {version}", source.display())
+        })
+    })
+}
+
+async fn copy_fixture(
+    rt: &TokioRuntime,
+    data: &Path,
+    files: &[Vec<u8>; FILES.len()],
+) -> Result<(), DbError> {
+    let dir = data.join("db");
+    rt.create_dir_all(&dir).await.map_err(storage)?;
+    for (schema, bytes) in FILES.into_iter().zip(files) {
+        let mut target = rt
+            .create_file(&db_path(&dir, schema))
+            .await
+            .map_err(storage)?;
+        target.write_all(bytes).await.map_err(storage)?;
+        target.flush().await.map_err(storage)?;
+    }
+    Ok(())
+}
+
+// Use the bundled SQLite and the actual startup registry, not a SQL extractor
+// or a second implementation of the bootstrap.
+#[test]
+#[ignore = "invoked by scripts/schema-fixture.sh"]
+fn generate_schema_fixture() {
+    let version: usize = std::env::var("BRAID_SCHEMA_FIXTURE_VERSION")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=REGISTRY.len()).contains(&version));
+    let data = PathBuf::from(std::env::var_os("BRAID_SCHEMA_FIXTURE_DATA").unwrap());
+    let executor = Executor::new().unwrap();
+    executor
+        .block_on(prepare(
+            &executor.handle(),
+            &data,
+            EPOCH,
+            &REGISTRY[..version],
+            |_| Ok(()),
+        ))
+        .unwrap_or_else(|error| panic!("{}", causes(&error)));
+}
+
+#[test]
+fn up_2_fixture_exists_and_matches_each_migration_prefix() {
+    let (executor, rt, _) = fixture();
+    executor.block_on(async {
+        for version in 1..=head(REGISTRY) {
+            let old = tempfile::tempdir().unwrap();
+            copy_fixture(&rt, old.path(), &read_fixture(version))
+                .await
+                .unwrap();
+            let reference = tempfile::tempdir().unwrap();
+            prepare(
+                &rt,
+                reference.path(),
+                EPOCH,
+                &REGISTRY[..version as usize],
+                |_| Ok(()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{}", causes(&error)));
+
+            let old = open_files(&old.path().join("db")).unwrap();
+            let reference = open_files(&reference.path().join("db")).unwrap();
+            let hint = format!("v{version} differs from its migration prefix; see {REGENERATE}");
+            assert_eq!(schema_version(&old).unwrap(), version, "{hint}");
+            assert_eq!(
+                old.pragma_query_value(None, "application_id", |row| row.get::<_, i32>(0))
+                    .unwrap(),
+                SCHEMA_LINEAGE,
+                "{hint}"
+            );
+            for schema in FILES {
+                check_integrity(&old, schema).unwrap();
+                assert_eq!(
+                    ddl(&old, schema).unwrap(),
+                    ddl(&reference, schema).unwrap(),
+                    "{hint}"
+                );
+            }
+            assert_eq!(rows(&old).unwrap(), rows(&reference).unwrap(), "{hint}");
+        }
+    });
+}
+
+#[test]
+fn up_2_old_schema_rows_survive_to_head() {
+    let (executor, rt, _) = fixture();
+    for version in 1..=head(REGISTRY) {
+        let files = read_fixture(version);
+        let mut runner = TestRunner::new(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        });
+        let run = |populate: &dyn Fn(&Transaction<'_>) -> Result<(), DbError>| {
+            let data = tempfile::tempdir().unwrap();
+            executor
+                .block_on(async {
+                    copy_fixture(&rt, data.path(), &files).await?;
+                    {
+                        let mut db = open_files(&data.path().join("db"))?;
+                        let tx = db.transaction().map_err(storage)?;
+                        populate(&tx)?;
+                        tx.commit().map_err(storage)?;
+                    }
+                    verify_upgrade(&rt, data.path(), version, REGISTRY, EXPECTATIONS).await
+                })
+                .map_err(|error| TestCaseError::fail(causes(&error)))
+        };
+        match version {
+            1 => runner.run(&v1::cases(), |input| run(&|tx| v1::populate(tx, &input))),
+            _ => panic!("v{version} needs an old-schema row generator"),
+        }
+        .unwrap_or_else(|error| panic!("v{version} to head: {error}"));
+    }
+}
+
+async fn verify_upgrade(
+    rt: &TokioRuntime,
+    data: &Path,
+    version: u32,
+    registry: &'static [Migration],
+    expectations: &'static [Expectation],
+) -> Result<(), DbError> {
+    let latest = head(registry);
+    if expectations.len() + 1 != registry.len() {
+        return Err(problem(
+            "each migration after bootstrap needs a UP-2 row expectation",
+        ));
+    }
+    let directory = data.join("db");
+    let expected = payload(&open_files(&directory)?, version)?;
+
+    let state = Arc::new(Mutex::new((version, expected)));
+    let observed = Arc::clone(&state);
+    let during = directory.clone();
+    prepare(rt, data, EPOCH, registry, move |stage| {
+        let Stage::Committed(step) = stage else {
+            return Ok(());
+        };
+        let mut state = observed.lock().unwrap();
+        if step != state.0 + 1 {
+            return Err(problem(format!(
+                "expected migration {}, observed {step}",
+                state.0 + 1
+            )));
+        }
+        expectations[(step - 2) as usize](&mut state.1);
+        compare_payload(&payload(&open_files(&during)?, step)?, &state.1)?;
+        state.0 = step;
+        Ok(())
+    })
+    .await?;
+
+    let state = state.lock().unwrap();
+    if state.0 != latest {
+        return Err(problem(format!(
+            "verified migrations only through {}, expected {latest}",
+            state.0
+        )));
+    }
+    compare_payload(&payload(&open_files(&directory)?, latest)?, &state.1)
+}
+
+fn open_files(db: &Path) -> Result<Connection, DbError> {
+    let conn = connect(
+        &uri(&db_path(db, "main"), "")?,
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    for schema in ["stream", "search"] {
+        conn.execute(
+            &format!("ATTACH DATABASE ?1 AS {schema}"),
+            [uri(&db_path(db, schema), "mode=rw")?],
+        )
+        .map_err(storage)?;
+    }
+    Ok(conn)
+}
+
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn tables(conn: &Connection, schema: &str) -> rusqlite::Result<Vec<String>> {
+    conn.prepare(&format!(
+        "SELECT name FROM {schema}.sqlite_schema WHERE type = 'table' ORDER BY name"
+    ))?
+    .query_map([], |row| row.get(0))?
+    .collect()
+}
+
+fn user_tables(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for schema in FILES {
+        names.extend(tables(conn, schema)?.into_iter().filter_map(|name| {
+            (!(schema == "main" && name == "schema_migrations") && !name.starts_with("sqlite_"))
+                .then(|| format!("{schema}.{name}"))
+        }));
+    }
+    names.sort();
+    Ok(names)
+}
+
+type Ddl = Vec<(String, String, Option<String>)>;
+
+fn ddl(conn: &Connection, schema: &str) -> rusqlite::Result<Ddl> {
+    conn.prepare(&format!(
+        "SELECT type, name, sql FROM {schema}.sqlite_schema ORDER BY type, name"
+    ))?
+    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+    .collect()
+}
+
+type Payload = BTreeMap<String, Table>;
+
+#[derive(Debug, PartialEq)]
+struct Table {
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+fn rows(conn: &Connection) -> rusqlite::Result<Payload> {
+    let mut payload = BTreeMap::new();
+    for schema in FILES {
+        for name in tables(conn, schema)? {
+            let select = format!("SELECT * FROM {schema}.{}", quoted(&name));
+            let query = conn.prepare(&select)?;
+            let columns = query.column_names().map(str::to_owned).collect();
+            // Compare values in a stable order regardless of the query plan,
+            // rowids, or the declared collations.
+            let order = (1..=query.column_count())
+                .map(|i| format!("{i} COLLATE BINARY"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let table_rows = conn
+                .prepare(&format!("{select} ORDER BY {order}"))?
+                .query_map([], |row| {
+                    (0..row.as_ref().column_count())
+                        .map(|i| row.get(i))
+                        .collect()
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            payload.insert(
+                format!("{schema}.{name}"),
+                Table {
+                    columns,
+                    rows: table_rows,
+                },
+            );
+        }
+    }
+    Ok(payload)
+}
+
+fn payload(conn: &Connection, version: u32) -> Result<Payload, DbError> {
+    let actual = schema_version(conn)?;
+    if actual != version {
+        return Err(problem(format!(
+            "expected schema version {version}, got {actual}"
+        )));
+    }
+    for schema in FILES {
+        let mut query = conn
+            .prepare(&format!("PRAGMA {schema}.foreign_key_check"))
+            .map_err(storage)?;
+        if query.exists([]).map_err(storage)? {
+            return Err(problem(format!("{schema} contains a broken foreign key")));
+        }
+    }
+    let mut payload = rows(conn).map_err(storage)?;
+    payload.remove("main.schema_migrations");
+    Ok(payload)
+}
+
+fn compare_payload(actual: &Payload, expected: &Payload) -> Result<(), DbError> {
+    for (name, table) in expected {
+        if actual.get(name) != Some(table) {
+            return Err(problem(format!(
+                "{name} changed unexpectedly: expected {table:?}, got {:?}",
+                actual.get(name)
+            )));
+        }
+    }
+    if let Some(name) = actual.keys().find(|name| !expected.contains_key(*name)) {
+        return Err(problem(format!("unexpected table {name}")));
+    }
+    Ok(())
+}
+
+struct Column {
+    name: String,
+    kind: String,
+    nullable: bool,
+}
+
+fn write_row(
+    tx: &Transaction<'_>,
+    schema: &str,
+    table: &str,
+    singleton: bool,
+    value: impl Fn(&Column) -> Value,
+) -> Result<(), DbError> {
+    let mut info = tx
+        .prepare(r#"SELECT name, type, NOT "notnull" FROM pragma_table_xinfo(?1, ?2) WHERE hidden = 0 ORDER BY cid"#)
+        .map_err(storage)?;
+    let columns = info
+        .query_map([table, schema], |row| {
+            Ok(Column {
+                name: row.get(0)?,
+                kind: row.get(1)?,
+                nullable: row.get(2)?,
+            })
+        })
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    let names = columns.iter().map(|column| quoted(&column.name));
+    let table = format!("{}.{}", quoted(schema), quoted(table));
+    let sql = if singleton {
+        let assignments = names.map(|name| format!("{name} = ?"));
+        format!(
+            "UPDATE {table} SET {}",
+            assignments.collect::<Vec<_>>().join(", ")
+        )
+    } else {
+        format!(
+            "INSERT INTO {table} ({}) VALUES ({})",
+            names.collect::<Vec<_>>().join(", "),
+            vec!["?"; columns.len()].join(", ")
+        )
+    };
+    // SQLite evaluates the original CHECK expressions, including their NULL
+    // semantics, and enforces STRICT, UNIQUE and foreign keys. An invalid
+    // generated row is a test failure, never a discarded proptest input.
+    let affected = tx
+        .execute(&sql, params_from_iter(columns.iter().map(value)))
+        .map_err(|error| context(format!("populate {table}"), storage(error)))?;
+    if affected != 1 {
+        return Err(problem(format!(
+            "expected to write one row to {table}, wrote {affected}"
+        )));
+    }
+    Ok(())
+}

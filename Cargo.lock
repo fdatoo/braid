@@ -198,6 +198,7 @@ dependencies = [
  "braid-rt",
  "braid-types",
  "futures-util",
+ "proptest",
  "rmp-serde",
  "rt-tokio",
  "rusqlite",
