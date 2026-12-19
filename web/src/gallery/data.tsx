@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
 import { Avatar, AvatarStack } from "../components/avatar";
 import { Badge, Pill } from "../components/badge";
@@ -10,6 +11,7 @@ import { ListRow } from "../components/list-row";
 import { Skeleton } from "../components/skeleton";
 import { StatusIcon } from "../components/status-icon";
 import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
 import { Link } from "../components/ui/link";
 import { Listbox } from "../components/ui/listbox";
 import { Meter } from "../components/ui/meter";
@@ -96,6 +98,96 @@ function Display() {
   );
 }
 
+function DiffLine(props: {
+  number: number;
+  change?: "add" | "delete";
+  hasThread?: boolean;
+  children: JSX.Element;
+}) {
+  return (
+    <div class={props.change === "add" ? "b-ln a" : props.change === "delete" ? "b-ln d" : "b-ln"}
+      style={{ "box-shadow": props.hasThread ? "inset 2px 0 var(--b-accent)" : undefined }}
+    >
+      <span class="n">{props.number}</span>
+      <span class="s">{props.change === "add" ? "+" : props.change === "delete" ? "−" : ""}</span>
+      <span style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere", "min-width": 0 }}>{props.children}</span>
+    </div>
+  );
+}
+
+function DiffExample() {
+  return (
+    <Cell title="Diff and review thread" note=".b-ln.a/.d · ins/del word diff · .b-thread under the line">
+      <div class="b-diff" role="group" aria-label="Diff for queue/batcher.rs">
+        <div class="b-diff-file">
+          <span>queue/batcher.rs</span>
+          <span class="b-spacer"><span class="ok">+15</span> <span class="bad">−4</span></span>
+          <Checkbox label="Viewed" />
+        </div>
+        <div class="b-hunk">@@ -44,3 +44,5 @@ fn next_batch(&amp;mut self)</div>
+        <DiffLine number={44} change="delete">
+          {"    return Batch { changes: "}<del>pending[..1].to_vec()</del>{" };"}
+        </DiffLine>
+        <DiffLine number={44} change="add">{"    let mut batch = "}<ins>Batch::default()</ins>;</DiffLine>
+        <DiffLine number={45} change="add" hasThread>{"    let mut touched = HashSet::new();"}</DiffLine>
+        <article class="b-thread" aria-label="Review thread">
+          <div class="b-comment">
+            <Avatar name="jonas" initials="J" color={2} decorative />
+            <div class="b-comment-body">
+              <span><b>jonas</b> <span class="b-faint">· 38m</span></span>
+              <p>Does order hold for changes touching the same file?</p>
+            </div>
+          </div>
+        </article>
+        <DiffLine number={46}>{"    for change in pending {"}</DiffLine>
+      </div>
+    </Cell>
+  );
+}
+
+const checks = [
+  { name: "build", status: "passed", label: "Passed", duration: "1m 12s" },
+  { name: "unit", status: "passed", label: "Passed", duration: "48s" },
+  { name: "e2e-queue", status: "running", label: "Running", detail: "running on runner-2", duration: "4m 02s" },
+  { name: "lint", status: "failed", label: "Failed", detail: "3 errors", duration: "22s" },
+  { name: "integration", status: "pending", label: "Waiting", detail: "queue only", duration: "−" },
+  { name: "docs-preview", status: "skipped", label: "Skipped", detail: "no docs changed", duration: "−" },
+] as const;
+
+function ActivityExamples() {
+  return (
+    <Cell title="Checks" note="Timeline · data-current · data-last · connector">
+      <ul class="b-card" role="list" aria-label="Pipeline checks" style={{ margin: 0, padding: 0, "list-style": "none" }}>
+        <For each={checks}>{(check) => (
+          <li class="b-check">
+            <StatusIcon status={check.status} label={check.label} />
+            <span class="b-mono">{check.name}</span>
+            {"detail" in check && <span class="b-faint">{check.detail}</span>}
+            <span class="t">{check.duration}</span>
+          </li>
+        )}</For>
+      </ul>
+      <h3 class="b-h3">Timeline</h3>
+      <ol data-slot="timeline" role="list" aria-label="Pull request activity">
+        <li data-slot="timeline-item">
+          <span data-slot="timeline-marker"><Avatar name="mira" initials="M" color={1} decorative /></span>
+          <span data-slot="timeline-title"><b>mira</b> opened this · yesterday</span>
+          <span data-slot="timeline-connector" aria-hidden="true" />
+        </li>
+        <li data-slot="timeline-item">
+          <span data-slot="timeline-marker"><Icon name="plus" size="sm" /></span>
+          <span data-slot="timeline-title">4 commits pushed</span>
+          <span data-slot="timeline-connector" aria-hidden="true" />
+        </li>
+        <li data-slot="timeline-item" data-current="" data-last="" aria-current="step">
+          <span data-slot="timeline-marker"><StatusIcon status="queued" /></span>
+          <span data-slot="timeline-title"><b>jonas</b> added this to the merge queue · 2m</span>
+        </li>
+      </ol>
+    </Cell>
+  );
+}
+
 function Feedback() {
   return (
     <Section title="Feedback" note="banners, empty states, skeletons">
@@ -134,8 +226,8 @@ export function Data() {
       <Rows />
       <Display />
       <Grid columns={2}>
-        <Cell title="Diff and review thread" note="components/diff/">Sample arrives with pull request review.</Cell>
-        <Cell title="Checks and timeline">Samples arrive with the components that render them.</Cell>
+        <DiffExample />
+        <ActivityExamples />
       </Grid>
       <Feedback />
     </Sheet>

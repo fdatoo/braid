@@ -1,5 +1,5 @@
 import { useLocation } from "@solidjs/router";
-import { createSignal, For, onCleanup } from "solid-js";
+import { createSignal, For, onCleanup, onSettled } from "solid-js";
 import { Icon } from "../components/icon";
 import { Kbd } from "../components/kbd";
 import { Button } from "../components/ui/button";
@@ -22,12 +22,21 @@ import { Cell, galleryRoot, Grid, Section, Sheet } from "./sheet";
 
 function Buttons() {
   const [pending, setPending] = createSignal(false);
+  let mergeExample: HTMLSpanElement | undefined;
   let resolveMerge: (() => void) | undefined;
+  function startMerge() {
+    const action = Promise.withResolvers<void>();
+    resolveMerge = action.resolve;
+    setPending(true);
+    return action.promise;
+  }
   function finishMerge() {
     resolveMerge?.();
     resolveMerge = undefined;
     setPending(false);
   }
+  // Start the wrapper's real async action without stealing keyboard focus.
+  onSettled(() => { mergeExample?.querySelector("button")?.click(); });
   onCleanup(() => resolveMerge?.());
   return (
     <Section title="Button" note="@ui-sdk/solid/button · ui/button.tsx">
@@ -50,12 +59,16 @@ function Buttons() {
         <div class="b-row b-wrap">
           <span class="b-faint" style={{ width: "96px" }}>State</span>
           <Button variant="solid">Default</Button>
-          <Button variant="solid">Hover</Button>
-          <Button variant="solid">Focus visible</Button>
-          <Button variant="solid" onClick={() => {
-            setPending(true);
-            return new Promise<void>((resolve) => { resolveMerge = resolve; });
-          }}>Merging</Button>
+          <span data-gallery-state="hover" style={{ display: "inline-flex", filter: "brightness(1.08)" }}>
+            <Button variant="solid">Hover</Button>
+          </span>
+          <span data-gallery-state="focus-visible" style={{
+            display: "inline-flex", outline: "2px solid var(--b-accent)", "outline-offset": "2px",
+            "border-radius": "var(--b-r-md)",
+          }}>
+            <Button variant="solid">Focus visible</Button>
+          </span>
+          <span ref={mergeExample}><Button variant="solid" onClick={startMerge}>Merging</Button></span>
           <Button disabled={!pending()} onClick={finishMerge}>Finish merge</Button>
           <Button variant="solid" disabled>Disabled</Button>
           <Button>With shortcut <Kbd label="⌘⏎" /></Button>
@@ -75,10 +88,12 @@ function Fields() {
             <Input placeholder="my-project" />
           </Field>
         </Cell>
-        <Cell note="data-focused on focus">
-          <Field label="Repository name" description="Also the clone path.">
-            <Input defaultValue="braid-cli" />
-          </Field>
+        <Cell note="data-focused preview">
+          <div data-gallery-state="focused-field" data-focused="">
+            <Field label="Repository name" description="Also the clone path.">
+              <Input defaultValue="braid-cli" />
+            </Field>
+          </div>
         </Cell>
         <Cell note="data-invalid · FieldError">
           <Field label="Repository name" error="braid already exists in jonas.">
