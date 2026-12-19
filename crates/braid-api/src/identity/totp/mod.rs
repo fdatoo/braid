@@ -3,8 +3,8 @@
 
 use crate::credentials::{self, CredentialKind, CredentialSubject, MintedCredential};
 use braid_db::{
-    AccountStatus, EncryptedTotpSecret, IssuedCredential, NewRecoveryCode, RecoveryCodeHash,
-    TotpEnrollment, User, VerifiedTotpStep,
+    AccountStatus, DbError, EncryptedTotpSecret, IssuedCredential, NewRecoveryCode,
+    RecoveryCodeHash, User, VerifiedTotpStep,
 };
 use braid_rt::Rng;
 use braid_types::{RecoveryCodeId, Timestamp, UserId};
@@ -28,26 +28,33 @@ const MICROS_PER_SECOND: u64 = 1_000_000;
 const STEP_MICROS: u64 = STEP_SECONDS * MICROS_PER_SECOND;
 const RECOVERY_COUNT: usize = 10;
 
-/// Verifies TOTP using the supplied instance secret-encryption key.
-pub struct TotpService(XChaCha20Poly1305);
+mod lifecycle;
+
+pub use lifecycle::{EnrollmentSession, TotpDraftId};
+
+/// Verifies TOTP and manages pending enrollment for one instance process.
+pub struct TotpService {
+    cipher: XChaCha20Poly1305,
+    drafts: lifecycle::Drafts,
+}
 
 impl TotpService {
     /// Uses the instance key loaded by trusted wiring. Generating, storing
-    /// and rotating that key are outside this service.
+    /// and rotating that key are outside this service. Share the service
+    /// across requests; restarting it discards all pending drafts.
     pub fn new(instance_key: &[u8; 32]) -> Self {
-        Self(XChaCha20Poly1305::new(instance_key.into()))
+        Self {
+            cipher: XChaCha20Poly1305::new(instance_key.into()),
+            drafts: lifecycle::Drafts::default(),
+        }
     }
 
-    /// Prepares a fresh seed for the already-authorized account. Retain the
-    /// pending handle server-side and reveal only the provisioning data to
-    /// that account. The caller sets the exclusive deadline for the handle.
-    pub fn begin_enrollment(
+    fn prepare_provisioning(
         &self,
         account: &User,
         issuer: &str,
-        expires_at: Timestamp,
         rng: &impl Rng,
-    ) -> Result<(PendingTotpEnrollment, TotpProvisioning), TotpError> {
+    ) -> Result<(EncryptedTotpSecret, TotpProvisioning), TotpError> {
         let label = account.username.as_str();
         if [issuer, label].into_iter().any(|part| {
             part.trim().is_empty() || part.contains(':') || part.chars().any(char::is_control)
@@ -71,52 +78,13 @@ impl TotpService {
             .build();
         let secret = self.seal(account.id, &seed, rng)?;
         Ok((
-            PendingTotpEnrollment {
-                user: account.id,
-                auth_version: account.auth_version,
-                expires_at,
-                secret,
-            },
+            secret,
             TotpProvisioning {
                 manual_key,
                 uri,
                 qr_svg: Zeroizing::new(qr_svg),
             },
         ))
-    }
-
-    /// Prepares the enrollment write after a matching code. Use the same
-    /// account ID and auth version with `Db::enroll_totp` and release the
-    /// recovery codes only after that write commits. An invalid or expired
-    /// confirmation returns `None` and leaves the draft unchanged.
-    pub fn confirm_enrollment(
-        &self,
-        pending: &PendingTotpEnrollment,
-        account: &User,
-        code: &str,
-        now: Timestamp,
-        rng: &impl Rng,
-    ) -> Result<Option<(TotpEnrollment, RecoveryCodes)>, TotpError> {
-        if pending.user != account.id
-            || pending.auth_version != account.auth_version
-            || now >= pending.expires_at
-        {
-            return Ok(None);
-        }
-        let Some(mut step) = self.verify(account, &pending.secret, code, now)? else {
-            return Ok(None);
-        };
-        step.expires_at = step.expires_at.min(pending.expires_at);
-
-        let (recovery_codes, issuance) = mint_recovery_codes(account.id, now, rng)?;
-        Ok(Some((
-            TotpEnrollment {
-                secret: EncryptedTotpSecret::from_ciphertext(pending.secret.as_ciphertext().into()),
-                confirmed_step: step,
-                recovery_codes,
-            },
-            issuance,
-        )))
     }
 
     /// Verifies against a seed loaded for this account and computes the
@@ -149,7 +117,7 @@ impl TotpService {
         let mut nonce = XNonce::default();
         rng.fill_bytes(&mut nonce).map_err(TotpError::Entropy)?;
         let ciphertext = self
-            .0
+            .cipher
             .encrypt(
                 &nonce,
                 Payload {
@@ -173,7 +141,7 @@ impl TotpService {
         let (nonce, ciphertext) = bytes[1..].split_at(NONCE_BYTES);
         let nonce = XNonce::try_from(nonce).map_err(|_| TotpError::Storage)?;
         let seed = Zeroizing::new(
-            self.0
+            self.cipher
                 .decrypt(
                     &nonce,
                     Payload {
@@ -226,15 +194,6 @@ fn verified_step(
     }))
 }
 
-/// Unconfirmed encrypted seed bound to the account's auth version and
-/// enrollment deadline. This is neither a wire type nor a login factor.
-pub struct PendingTotpEnrollment {
-    user: UserId,
-    auth_version: u64,
-    expires_at: Timestamp,
-    secret: EncryptedTotpSecret,
-}
-
 /// Secret provisioning data. Do not log, cache or persist any representation.
 pub struct TotpProvisioning {
     manual_key: Zeroizing<String>,
@@ -259,11 +218,11 @@ impl TotpProvisioning {
     }
 }
 
-/// Issuance-only recovery code plaintext, separate from the hash-only write.
+/// Issuance-only recovery code plaintext from a committed enrollment.
 pub struct RecoveryCodes(Vec<MintedCredential>);
 
 impl RecoveryCodes {
-    /// Hand these to the account only after successful enrollment commit.
+    /// Deliver these only in the successful confirmation response.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
         self.0.iter().map(MintedCredential::bearer)
     }
@@ -328,6 +287,12 @@ pub enum TotpError {
     Clock,
     /// Entropy produced duplicate recovery code identifiers or digests.
     DuplicateRecoveryCode,
+    /// Too many live enrollment drafts. Try again after a draft expires.
+    DraftCapacity,
+    /// The process-local draft store is unavailable.
+    DraftStore,
+    /// Storage failed and may not know whether enrollment committed.
+    Database(DbError),
 }
 
 impl fmt::Display for TotpError {
@@ -338,6 +303,9 @@ impl fmt::Display for TotpError {
             Self::Storage => "could not seal or open TOTP seed",
             Self::Clock => "TOTP clock out of range",
             Self::DuplicateRecoveryCode => "duplicate recovery code generated",
+            Self::DraftCapacity => "too many pending TOTP enrollments",
+            Self::DraftStore => "TOTP draft store unavailable",
+            Self::Database(_) => "TOTP enrollment database operation failed",
         })
     }
 }
@@ -346,6 +314,7 @@ impl Error for TotpError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Entropy(error) => Some(error),
+            Self::Database(error) => Some(error),
             _ => None,
         }
     }

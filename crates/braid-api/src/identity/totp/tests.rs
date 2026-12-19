@@ -1,13 +1,14 @@
 use super::*;
 use braid_db::{
-    Db, InstanceRole, LoginKey, Mutation, NewUser, NewWebSession, PasswordAttempt, PasswordHash,
-    PasswordProof, Request, SetupTokenHash, SignInAttempt, SignInOutcome, WebSessionHash,
+    AuditAction, Db, DbError, InstanceRole, LoginKey, Mutation, NewUser, NewWebSession, PageLimit,
+    PageRequest, PasswordAttempt, PasswordHash, PasswordProof, Request, SetupTokenHash,
+    SignInAttempt, SignInOutcome, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Runtime};
 use braid_types::{Actor, RequestId, WebSessionId};
-use rt_sim::{Simulation, Step};
-use std::net::Ipv4Addr;
+use rt_sim::{SimRuntime, Simulation, Step};
+use std::{net::Ipv4Addr, sync::Arc};
 
 const RFC_SEED: [u8; SEED_BYTES] = *b"12345678901234567890";
 
@@ -23,6 +24,438 @@ fn account(n: u8) -> User {
         role: InstanceRole::Member,
         status: AccountStatus::Enabled,
         auth_version: 1,
+    }
+}
+
+fn request() -> Request {
+    Request {
+        id: RequestId::from_timestamp(at(0), [1; 10]).unwrap(),
+    }
+}
+
+fn session_id(n: u8) -> WebSessionId {
+    WebSessionId::from_timestamp(at(0), [n; 10]).unwrap()
+}
+
+fn new_session(n: u8) -> NewWebSession {
+    NewWebSession {
+        id: session_id(n),
+        hash: WebSessionHash::from_bytes([n; 32]),
+        display_hint: [n; 4],
+    }
+}
+
+fn page<C>() -> PageRequest<C> {
+    PageRequest {
+        after: None,
+        limit: PageLimit::new(32).unwrap(),
+    }
+}
+
+fn password_proof(user: &User) -> PasswordProof {
+    PasswordProof {
+        user: user.id,
+        auth_version: user.auth_version,
+        attempt: PasswordAttempt::new(user.username.clone(), Ipv4Addr::LOCALHOST.into()),
+        expires_at: at(10_000),
+    }
+}
+
+async fn provision(db: &MemDb) -> User {
+    let fixture = account(1);
+    db.rotate_setup_token(
+        request(),
+        IssuedCredential {
+            hash: SetupTokenHash::from_bytes([1; 32]),
+            display_hint: [1; 4],
+        },
+    )
+    .await
+    .unwrap();
+    db.create_first_admin(
+        request(),
+        SetupTokenHash::from_bytes([1; 32]),
+        NewUser {
+            id: fixture.id,
+            username: fixture.username,
+            email: None,
+            password: PasswordHash::from_phc("unused test record".into()),
+        },
+        new_session(1),
+    )
+    .await
+    .unwrap();
+    session_account(db, 1).await
+}
+
+async fn session_account(db: &MemDb, n: u8) -> User {
+    db.lookup_web_session(session_id(n), &WebSessionHash::from_bytes([n; 32]))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn authorized(account: &User, n: u8) -> EnrollmentSession<'_> {
+    EnrollmentSession {
+        id: session_id(n),
+        account,
+    }
+}
+
+fn simulate<F: Future<Output = ()> + Send + 'static>(
+    seed: u64,
+    workload: impl FnOnce(SimRuntime) -> F,
+) {
+    let mut sim = Simulation::new(seed);
+    sim.jump_wall(at(59).as_unix_micros());
+    let rt = sim.runtime();
+    rt.clone().spawn_detached(workload(rt));
+    for _ in 0..100 {
+        match sim.step() {
+            Step::Complete => return,
+            Step::Polled | Step::AdvancedTime => {}
+            Step::Stalled => panic!("enrollment workload stalled"),
+        }
+    }
+    panic!("enrollment workload did not settle");
+}
+
+#[test]
+fn ad_5_enrollment_confirmation_race_returns_one_committed_recovery_set() {
+    for seed in crate::simulation_seeds() {
+        simulate(seed, async move |rt| {
+            let db = Arc::new(MemDb::new(rt.clone()));
+            let service = Arc::new(TotpService::new(&[9; 32]));
+            let user = provision(&db).await;
+            let (draft, provisioning) = service
+                .begin_enrollment(authorized(&user, 1), "Braid", &rt)
+                .unwrap()
+                .unwrap();
+            let code = from_manual_key(&provisioning).generate(59).to_string();
+            let start = braid_rt::broadcast::channel(std::num::NonZeroUsize::MIN);
+            let contenders = [0; 3].map(|_| {
+                let (rt, db, service, user, code) = (
+                    rt.clone(),
+                    db.clone(),
+                    service.clone(),
+                    user.clone(),
+                    code.clone(),
+                );
+                let mut gate = start.subscribe();
+                rt.clone().spawn(async move {
+                    gate.recv().await.unwrap();
+                    service
+                        .confirm_enrollment(
+                            &*db,
+                            request(),
+                            authorized(&user, 1),
+                            draft,
+                            &code,
+                            &rt,
+                        )
+                        .await
+                        .unwrap()
+                })
+            });
+            assert!(start.publish(()));
+            let mut issued = Vec::new();
+            for contender in contenders {
+                issued.extend(contender.join().await.unwrap());
+            }
+            assert_eq!(issued.len(), 1);
+            let metadata = db.list_recovery_codes(user.id, page()).await.unwrap().items;
+            assert_eq!(metadata.len(), 10);
+            let mut stored_hints: Vec<_> = metadata
+                .iter()
+                .map(|row| hex::encode(row.display_hint))
+                .collect();
+            let mut issued_hints: Vec<_> = issued[0]
+                .iter()
+                .map(|bearer| bearer.strip_prefix("brd_recovery_").unwrap()[..8].to_owned())
+                .collect();
+            stored_hints.sort_unstable();
+            issued_hints.sort_unstable();
+            assert_eq!(stored_hints, issued_hints);
+
+            let audit = db.list_audit(page()).await.unwrap().items;
+            let events = db.read_outbox(page()).await.unwrap().items;
+            assert_eq!(audit.len(), 3);
+            assert_eq!(events.len(), 3);
+            assert_eq!(audit[2].action, AuditAction::TotpEnrolled(user.id));
+            assert_eq!(audit[2].seq, events[2].seq);
+            let login = db.lookup_login(&user.username).await.unwrap().unwrap();
+            assert_eq!(login.user.auth_version, user.auth_version + 1);
+            assert!(login.totp.is_some());
+        });
+    }
+}
+
+#[test]
+fn ad_5_failed_confirmation_does_not_publish_or_allow_reusing_the_draft() {
+    simulate(42, async |rt| {
+        let db = MemDb::new(rt.clone());
+        let service = TotpService::new(&[9; 32]);
+        let user = provision(&db).await;
+        let session = authorized(&user, 1);
+        let (draft, provisioning) = service
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
+            .unwrap();
+        let code = from_manual_key(&provisioning).generate(59).to_string();
+        let audit = db.list_audit(page()).await.unwrap().items;
+        let outbox = db.read_outbox(page()).await.unwrap().items;
+        db.fail_next_transaction().unwrap();
+        assert!(matches!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                .await,
+            Err(TotpError::Database(DbError::Storage(_)))
+        ));
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let login = db.lookup_login(&user.username).await.unwrap().unwrap();
+        assert!(login.totp.is_none());
+        assert_eq!(login.user.auth_version, user.auth_version);
+        assert!(
+            db.list_recovery_codes(user.id, page())
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert_eq!(db.list_audit(page()).await.unwrap().items, audit);
+        assert_eq!(db.read_outbox(page()).await.unwrap().items, outbox);
+    });
+}
+
+#[test]
+fn invalid_or_expired_confirmation_does_not_leave_a_live_draft() {
+    simulate(42, async |rt| {
+        let db = MemDb::new(rt.clone());
+        let service = TotpService::new(&[9; 32]);
+        let user = provision(&db).await;
+        let session = authorized(&user, 1);
+        let (draft, provisioning) = service
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
+            .unwrap();
+        let code = from_manual_key(&provisioning).generate(59).to_string();
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, "wrong", &rt)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let (draft, provisioning) = service
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
+            .unwrap();
+        rt.sleep(braid_rt::Duration::from_secs(300)).await;
+        let code = from_manual_key(&provisioning).generate(359).to_string();
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.lookup_login(&user.username)
+                .await
+                .unwrap()
+                .unwrap()
+                .totp
+                .is_none()
+        );
+        assert!(
+            db.list_recovery_codes(user.id, page())
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn ad_5_writer_rechecks_draft_deadline_even_while_the_code_is_valid() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    #[derive(Clone)]
+    struct WriterClock(Arc<AtomicI64>);
+    impl Clock for WriterClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_unix_micros(self.0.load(Ordering::Relaxed))
+        }
+        fn monotonic_micros(&self) -> u64 {
+            0
+        }
+    }
+    simulate(42, async |rt| {
+        let clock = WriterClock(Arc::new(AtomicI64::new(at(59).as_unix_micros())));
+        let db = MemDb::new(clock.clone());
+        let service = TotpService::new(&[9; 32]);
+        let user = provision(&db).await;
+        let session = authorized(&user, 1);
+        let (draft, provisioning) = service
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
+            .unwrap();
+        rt.sleep(braid_rt::Duration::from_secs(299)).await;
+        let app = from_manual_key(&provisioning);
+        let code = app.generate(358).to_string();
+        assert!(verified_step(&app, &code, at(359)).unwrap().is_some());
+        clock.0.store(at(359).as_unix_micros(), Ordering::Relaxed);
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.lookup_login(&user.username)
+                .await
+                .unwrap()
+                .unwrap()
+                .totp
+                .is_none()
+        );
+        assert_eq!(db.list_audit(page()).await.unwrap().items.len(), 2);
+    });
+}
+
+#[test]
+fn enrollment_draft_is_scoped_to_its_session_and_cannot_be_replayed_into_a_replacement() {
+    simulate(42, async |rt| {
+        let db = MemDb::new(rt.clone());
+        let service = TotpService::new(&[9; 32]);
+        let user = provision(&db).await;
+        assert!(matches!(
+            db.create_web_session(request(), password_proof(&user), new_session(2))
+                .await
+                .unwrap()
+                .value,
+            SignInOutcome::Granted(_)
+        ));
+        let other_login = session_account(&db, 2).await;
+        let session = authorized(&user, 1);
+        let other = authorized(&other_login, 2);
+        let (old, _) = service
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
+            .unwrap();
+        let (draft, provisioning) = service
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
+            .unwrap();
+        let code = from_manual_key(&provisioning).generate(59).to_string();
+        for (submitted_by, identifier) in [(other, draft), (session, old)] {
+            assert!(
+                service
+                    .confirm_enrollment(&db, request(), submitted_by, identifier, &code, &rt)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn ad_6_stale_draft_or_disabled_account_cannot_enroll() {
+    for disable in [false, true] {
+        simulate(42, async move |rt| {
+            let db = MemDb::new(rt.clone());
+            let service = TotpService::new(&[9; 32]);
+            let user = provision(&db).await;
+            let session = authorized(&user, 1);
+            let (draft, provisioning) = service
+                .begin_enrollment(session, "Braid", &rt)
+                .unwrap()
+                .unwrap();
+            let code = from_manual_key(&provisioning).generate(59).to_string();
+            let mutation = Mutation {
+                actor: Actor::User { user: user.id },
+                request: request(),
+            };
+            if disable {
+                db.disable_user(mutation, user.id).await.unwrap();
+            } else {
+                db.set_password(
+                    mutation,
+                    user.id,
+                    user.auth_version,
+                    PasswordHash::from_phc("new record".into()),
+                )
+                .await
+                .unwrap();
+                let fresh = session_account(&db, 1).await;
+                assert!(
+                    service
+                        .confirm_enrollment(
+                            &db,
+                            request(),
+                            authorized(&fresh, 1),
+                            draft,
+                            &code,
+                            &rt
+                        )
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            // Even an in-flight request authenticated before the update
+            // cannot enroll using the old account version.
+            let audit = db.list_audit(page()).await.unwrap().items;
+            assert!(
+                service
+                    .confirm_enrollment(&db, request(), session, draft, &code, &rt)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let login = db.lookup_login(&user.username).await.unwrap().unwrap();
+            assert!(login.totp.is_none());
+            assert_eq!(login.user.status == AccountStatus::Disabled, disable);
+            assert!(
+                db.list_recovery_codes(user.id, page())
+                    .await
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+            assert_eq!(db.list_audit(page()).await.unwrap().items, audit);
+        });
     }
 }
 
@@ -89,8 +522,8 @@ fn enrollment_provisions_the_same_seed_in_text_uri_and_encrypted_record() {
     let rng = rt.runtime();
     let user = account(1);
     let service = TotpService::new(&[9; 32]);
-    let (pending, provisioning) = service
-        .begin_enrollment(&user, "Braid Example", at(70), &rng)
+    let (encrypted, provisioning) = service
+        .prepare_provisioning(&user, "Braid Example", &rng)
         .unwrap();
     assert_eq!(provisioning.manual_key().len(), 32);
     assert!(
@@ -111,26 +544,7 @@ fn enrollment_provisions_the_same_seed_in_text_uri_and_encrypted_record() {
     assert!(!provisioning.qr_svg().contains(uri));
     let app = from_manual_key(&provisioning);
     let code = app.generate(59).to_string();
-    assert!(
-        service
-            .confirm_enrollment(&pending, &user, "wrong", at(59), &rng)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        service
-            .confirm_enrollment(&pending, &user, &code, at(70), &rng)
-            .unwrap()
-            .is_none()
-    );
-    let (enrollment, _) = service
-        .confirm_enrollment(&pending, &user, &code, at(59), &rng)
-        .unwrap()
-        .unwrap();
-    assert_eq!(enrollment.confirmed_step.step, 1);
-    // Queuing the write past the enrollment deadline cannot spend the step.
-    assert_eq!(enrollment.confirmed_step.expires_at, at(70));
-    let ciphertext = enrollment.secret.as_ciphertext();
+    let ciphertext = encrypted.as_ciphertext();
     assert!(
         !ciphertext
             .windows(SEED_BYTES)
@@ -153,11 +567,11 @@ fn enrollment_provisions_the_same_seed_in_text_uri_and_encrypted_record() {
         Err(TotpError::Storage)
     ));
     let (again, _) = service
-        .begin_enrollment(&user, "Braid Example", at(70), &rng)
+        .prepare_provisioning(&user, "Braid Example", &rng)
         .unwrap();
     assert_ne!(
         &ciphertext[1..1 + NONCE_BYTES],
-        &again.secret.as_ciphertext()[1..1 + NONCE_BYTES]
+        &again.as_ciphertext()[1..1 + NONCE_BYTES]
     );
 
     for invalid in [
@@ -186,35 +600,19 @@ fn changed(ciphertext: &[u8], index: usize) -> Vec<u8> {
 }
 
 #[test]
-fn ad_6_pending_enrollment_rejects_wrong_stale_or_disabled_accounts() {
+fn ad_6_verification_refuses_a_disabled_account() {
     let rt = Simulation::new(7);
     let rng = rt.runtime();
     let service = TotpService::new(&[9; 32]);
     let user = account(1);
-    let (draft, provisioning) = service
-        .begin_enrollment(&user, "Braid", at(100), &rng)
-        .unwrap();
+    let (secret, provisioning) = service.prepare_provisioning(&user, "Braid", &rng).unwrap();
     let app = from_manual_key(&provisioning);
     let code = app.generate(59).to_string();
-    let (enrollment, _) = service
-        .confirm_enrollment(&draft, &user, &code, at(59), &rng)
-        .unwrap()
-        .unwrap();
-    let mut stale = user.clone();
-    stale.auth_version += 1;
     let mut disabled = user;
     disabled.status = AccountStatus::Disabled;
-    for invalid in [account(2), stale, disabled.clone()] {
-        assert!(
-            service
-                .confirm_enrollment(&draft, &invalid, &code, at(59), &rng)
-                .unwrap()
-                .is_none()
-        );
-    }
     assert!(
         service
-            .verify(&disabled, &enrollment.secret, &code, at(59))
+            .verify(&disabled, &secret, &code, at(59))
             .unwrap()
             .is_none()
     );
@@ -224,20 +622,11 @@ fn ad_6_pending_enrollment_rejects_wrong_stale_or_disabled_accounts() {
 fn recovery_codes_match_the_shared_format_and_only_the_recovery_purpose() {
     let rt = Simulation::new(7);
     let rng = rt.runtime();
-    let service = TotpService::new(&[9; 32]);
     let user = account(1);
-    let (draft, provisioning) = service
-        .begin_enrollment(&user, "Braid", at(100), &rng)
-        .unwrap();
-    let app = from_manual_key(&provisioning);
-    let code = app.generate(59).to_string();
-    let (enrollment, codes) = service
-        .confirm_enrollment(&draft, &user, &code, at(59), &rng)
-        .unwrap()
-        .unwrap();
+    let (rows, codes) = mint_recovery_codes(user.id, at(59), &rng).unwrap();
     assert_eq!(codes.iter().len(), 10);
-    assert_eq!(enrollment.recovery_codes.len(), 10);
-    for (i, (code, row)) in codes.iter().zip(&enrollment.recovery_codes).enumerate() {
+    assert_eq!(rows.len(), 10);
+    for (i, (code, row)) in codes.iter().zip(&rows).enumerate() {
         let hex = code.strip_prefix("brd_recovery_").unwrap();
         assert_eq!(hex.len(), 64);
         assert!(
@@ -252,7 +641,7 @@ fn recovery_codes_match_the_shared_format_and_only_the_recovery_purpose() {
         assert_eq!(meta.kind, CredentialKind::RecoveryCode);
         assert!(meta.expires_at.is_none());
         assert!(
-            enrollment.recovery_codes[..i]
+            rows[..i]
                 .iter()
                 .all(|other| other.id != row.id && !hash.ct_eq(&other.issued.hash))
         );
@@ -269,71 +658,26 @@ fn recovery_codes_match_the_shared_format_and_only_the_recovery_purpose() {
 
 #[test]
 fn ad_5_writer_spends_confirmation_and_only_grants_one_session_for_the_next_step() {
-    let mut sim = Simulation::new(42);
-    sim.jump_wall(at(59).as_unix_micros());
-    let rt = sim.runtime();
-    rt.clone().spawn_detached(async move {
+    simulate(42, async |rt| {
         let db = MemDb::new(rt.clone());
-        let fixture = account(1);
-        let request = Request {
-            id: RequestId::from_timestamp(at(0), [1; 10]).unwrap(),
-        };
-        let session = |n| NewWebSession {
-            id: WebSessionId::from_timestamp(at(0), [n; 10]).unwrap(),
-            hash: WebSessionHash::from_bytes([n; 32]),
-            display_hint: [n; 4],
-        };
-        db.rotate_setup_token(
-            request,
-            IssuedCredential {
-                hash: SetupTokenHash::from_bytes([1; 32]),
-                display_hint: [1; 4],
-            },
-        )
-        .await
-        .unwrap();
-        db.create_first_admin(
-            request,
-            SetupTokenHash::from_bytes([1; 32]),
-            NewUser {
-                id: fixture.id,
-                username: fixture.username.clone(),
-                email: None,
-                password: PasswordHash::from_phc("unused test record".into()),
-            },
-            session(1),
-        )
-        .await
-        .unwrap();
-        let account = db
-            .lookup_login(&fixture.username)
-            .await
-            .unwrap()
-            .unwrap()
-            .user;
+        let account = provision(&db).await;
         let service = TotpService::new(&[9; 32]);
+        let session = authorized(&account, 1);
         let (draft, provisioning) = service
-            .begin_enrollment(&account, "Braid", at(100), &rt)
+            .begin_enrollment(session, "Braid", &rt)
+            .unwrap()
             .unwrap();
         let app = from_manual_key(&provisioning);
         let confirm = app.generate(59).to_string();
-        let (enrollment, _) = service
-            .confirm_enrollment(&draft, &account, &confirm, rt.now(), &rt)
-            .unwrap()
-            .unwrap();
-        db.enroll_totp(
-            Mutation {
-                actor: Actor::User { user: account.id },
-                request,
-            },
-            account.id,
-            account.auth_version,
-            enrollment,
-        )
-        .await
-        .unwrap();
+        assert!(
+            service
+                .confirm_enrollment(&db, request(), session, draft, &confirm, &rt)
+                .await
+                .unwrap()
+                .is_some()
+        );
 
-        let login = db.lookup_login(&fixture.username).await.unwrap().unwrap();
+        let login = db.lookup_login(&account.username).await.unwrap().unwrap();
         let seed = login.totp.unwrap();
         let next = app.generate(60).to_string();
         for (id, code, should_grant) in [(2, &confirm, false), (3, &next, true), (4, &next, false)]
@@ -342,24 +686,13 @@ fn ad_5_writer_spends_confirmation_and_only_grants_one_session_for_the_next_step
                 .verify(&login.user, &seed, code, rt.now())
                 .unwrap()
                 .unwrap();
-            let proposed = session(id);
+            let proposed = new_session(id);
             let cookie_id = proposed.id;
             let outcome = db
                 .redeem_totp_step(
-                    request,
+                    request(),
                     SignInAttempt::Prepared {
-                        proof: (
-                            PasswordProof {
-                                user: login.user.id,
-                                auth_version: login.user.auth_version,
-                                attempt: PasswordAttempt::new(
-                                    fixture.username.clone(),
-                                    Ipv4Addr::LOCALHOST.into(),
-                                ),
-                                expires_at: at(100),
-                            },
-                            factor,
-                        ),
+                        proof: (password_proof(&login.user), factor),
                         session: proposed,
                     },
                 )
@@ -380,6 +713,4 @@ fn ad_5_writer_spends_confirmation_and_only_grants_one_session_for_the_next_step
             );
         }
     });
-    assert_eq!(sim.step(), Step::Polled);
-    assert_eq!(sim.step(), Step::Complete);
 }
