@@ -1,0 +1,15 @@
+# AD-9: no crate, including braid-net, may disable verification.
+disallowed-methods = [
+    "reqwest::ClientBuilder::danger_accept_invalid_certs",
+    "reqwest::ClientBuilder::danger_accept_invalid_hostnames",
+    "reqwest::ClientBuilder::tls_danger_accept_invalid_certs",
+    "reqwest::ClientBuilder::tls_danger_accept_invalid_hostnames",
+    "reqwest::blocking::ClientBuilder::danger_accept_invalid_certs",
+    "reqwest::blocking::ClientBuilder::danger_accept_invalid_hostnames",
+    "reqwest::blocking::ClientBuilder::tls_danger_accept_invalid_certs",
+    "reqwest::blocking::ClientBuilder::tls_danger_accept_invalid_hostnames",
+    "native_tls::TlsConnectorBuilder::danger_accept_invalid_certs",
+    "native_tls::TlsConnectorBuilder::danger_accept_invalid_hostnames",
+    "rustls::client::danger::DangerousClientConfig::set_certificate_verifier",
+    "rustls::client::danger::DangerousClientConfigBuilder::with_custom_certificate_verifier",
+]

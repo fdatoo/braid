@@ -12,6 +12,11 @@ license = "AGPL-3.0-or-later"
 # braid-net, braid-api and tokio out of their dependency graphs.
 [workspace.dependencies]
 braid-types = { path = "crates/braid-types" }
+subtle = "2.6.1"
 
 [workspace.lints.rust]
 missing_docs = "warn"
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"

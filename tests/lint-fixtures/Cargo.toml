@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "lint-fixtures"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[features]
+tls = []
+
+[dependencies]
+getrandom = "0.4"
+getrandom02 = { package = "getrandom", version = "0.2" }
+hyper014 = { package = "hyper", version = "0.14", features = ["client", "http1", "tcp"] }
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+native-tls = "0.2"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["fs", "net", "rt", "time", "sync"] }
