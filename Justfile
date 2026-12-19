@@ -15,7 +15,7 @@ macos: build rust
 deny:
     cargo deny --locked check
 
-dst: (_pending-suite "DST" "Runtime replay and credential revocation. Whole-system workloads are pending (BRA-31, BRA-58).")
+dst: (_pending-suite "DST" "Runtime replay, credential revocation and database interleavings. Whole-system workloads are pending (BRA-31, BRA-58).")
     python3 -B -m unittest discover -s scripts -p test_dst.py
     python3 scripts/dst.py just dst-seed
 
@@ -25,10 +25,12 @@ replay $seed:
 dst-seed:
     cargo test --locked -p rt-sim --test simulation replay_hash_and_output_are_seeded -- --exact
     cargo test --locked -p braid-api --lib wa_5_
+    cargo test --locked -p braid-db-mem --test conformance simulated_m0_interleavings
 
-pbt: (_pending-suite "PBT" "Authorization and credential matrices. Database properties are pending (BRA-26).")
+pbt: (_pending-suite "PBT" "Authorization, credentials and memory database checks. SQLite comparisons are pending (BRA-21).")
     cargo test --locked -p braid-authz --test matrix
     cargo test --locked -p braid-api --lib wa_6_
+    cargo test --locked -p braid-db-mem --test conformance
 
 diff: (_pending-suite "DIFF" "No Git differential suite is wired (Git M1).")
 
