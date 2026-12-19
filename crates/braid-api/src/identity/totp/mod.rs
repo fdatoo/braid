@@ -3,8 +3,8 @@
 
 use crate::credentials::{self, CredentialKind, CredentialSubject, MintedCredential};
 use braid_db::{
-    AccountStatus, DbError, EncryptedTotpSecret, IssuedCredential, NewRecoveryCode,
-    RecoveryCodeHash, User, VerifiedTotpStep,
+    AccountStatus, DbError, EncryptedTotpSecret, IssuedCredential, NewRecoveryCode, PasswordFactor,
+    PendingPasswordContext, RecoveryCodeHash, User, VerifiedTotpStep,
 };
 use braid_rt::Rng;
 use braid_types::{RecoveryCodeId, Timestamp, UserId};
@@ -102,7 +102,38 @@ impl TotpService {
         if account.status != AccountStatus::Enabled {
             return Ok(None);
         }
-        let totp = profile(self.open(account.id, encrypted)?)
+        self.verify_seed(account.id, encrypted, code, now)
+    }
+
+    /// Verifies a code using the context returned by `Db::lookup_pending_password`.
+    /// The factor retains the seed owner's auth version for the writer's live
+    /// check. A matching code is not a session grant.
+    pub fn verify_pending(
+        &self,
+        context: &PendingPasswordContext,
+        code: &str,
+        now: Timestamp,
+    ) -> Result<Option<PasswordFactor>, TotpError> {
+        let Some(seed) = &context.totp else {
+            return Ok(None);
+        };
+        Ok(self
+            .verify_seed(context.user, seed, code, now)?
+            .map(|step| PasswordFactor::Totp {
+                user: context.user,
+                auth_version: context.auth_version,
+                step,
+            }))
+    }
+
+    fn verify_seed(
+        &self,
+        user: UserId,
+        encrypted: &EncryptedTotpSecret,
+        code: &str,
+        now: Timestamp,
+    ) -> Result<Option<VerifiedTotpStep>, TotpError> {
+        let totp = profile(self.open(user, encrypted)?)
             .build()
             .expect("fixed TOTP profile with a 20-byte seed");
         verified_step(&totp, code, now)

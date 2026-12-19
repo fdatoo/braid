@@ -2,15 +2,17 @@ use super::Account;
 use crate::{Process, Violation};
 use braid_api::credentials::{
     CredentialKind, CredentialSubject, MintedCredential, authenticate_web_session, mint,
+    present_pending_password,
 };
 use braid_db::{
-    AccountStatus, Db, DbError, InstanceRole, IssuedCredential, LoginKey, Mutation, NewUser,
-    NewWebSession, PageLimit, PasswordAttempt, PasswordHash, PasswordProof, Request,
-    SetupTokenHash, SignInOutcome, SubscriberId, User, WebSession, WebSessionHash,
+    AccountStatus, Db, DbError, InstanceRole, IssuedCredential, LoginKey, Mutation,
+    NewPendingPassword, NewUser, NewWebSession, PageLimit, PasswordAttempt, PasswordCompletion,
+    PasswordFactor, PasswordHash, PasswordProof, PasswordStart, PendingPasswordHash, Request,
+    SetupTokenHash, SignInAttempt, SignInOutcome, SubscriberId, User, WebSession, WebSessionHash,
 };
 use braid_outbox::Wake;
 use braid_rt::Clock;
-use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
+use braid_types::{Actor, PendingPasswordId, RequestId, Timestamp, UserId, WebSessionId};
 use std::net::Ipv4Addr;
 
 impl Account {
@@ -153,19 +155,60 @@ pub(super) async fn provision(process: &Process) -> Result<Credentials, Violatio
         .map_err(fixture_error)?
         .value;
 
-    // Seed a session with prepared proof at the trusted Db port. This is
-    // fixture setup, not a password verifier or a client authentication path.
+    // Supply prepared first-factor evidence for fixture setup. Even the
+    // fixture needs a committed continuation before it can get a session.
     let member = Cookie::mint(process, Member)?;
+    let expires_at =
+        Timestamp::from_unix_micros(now.as_unix_micros().checked_add(1_000_000).unwrap());
+    let source = Ipv4Addr::LOCALHOST.into();
     let proof = PasswordProof {
         user: member_user.id,
         auth_version: member_user.auth_version,
-        attempt: PasswordAttempt::new(member_user.username, Ipv4Addr::LOCALHOST.into()),
-        expires_at: Timestamp::from_unix_micros(
-            now.as_unix_micros().checked_add(1_000_000).unwrap(),
-        ),
+        attempt: PasswordAttempt::new(member_user.username, source),
+        expires_at,
     };
+    let minted = mint(
+        CredentialKind::PendingPassword,
+        CredentialSubject::Account(member_user.id),
+        Some(expires_at),
+        &process.runtime,
+    )
+    .map_err(|err| Violation::new("shell-fixture", err.to_string()))?;
+    let selector = PendingPasswordId::from_timestamp(now, [Member.number(); 10]).unwrap();
+    let stored = minted.stored();
+    let started = db
+        .begin_password_sign_in(
+            request(4),
+            proof,
+            NewPendingPassword {
+                id: selector,
+                issued: IssuedCredential {
+                    hash: PendingPasswordHash::from_bytes(*stored.digest().as_bytes()),
+                    display_hint: stored.metadata().display_hint,
+                },
+            },
+        )
+        .await
+        .map_err(fixture_error)?;
+    if started.value != PasswordStart::Pending {
+        return Err(Violation::new(
+            "shell-fixture",
+            "member continuation was not issued",
+        ));
+    }
+    let pending = present_pending_password(selector, minted.bearer(), source)
+        .ok_or_else(|| Violation::new("shell-fixture", "invalid minted continuation"))?;
     let result = db
-        .create_web_session(request(4), proof, member.grant())
+        .complete_password_sign_in(
+            request(5),
+            SignInAttempt::Prepared {
+                proof: PasswordCompletion {
+                    pending,
+                    factor: PasswordFactor::PasswordOnly,
+                },
+                session: member.grant(),
+            },
+        )
         .await
         .map_err(fixture_error)?;
     if !matches!(result.value, SignInOutcome::Granted(session) if session.id == member.id) {

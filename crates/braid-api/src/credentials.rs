@@ -2,11 +2,14 @@
 //! storage. The owning domain persists the verifier and metadata in the same
 //! transaction as the grant, and publishes the bearer only after commit.
 
-use braid_db::{Db, DbError, InviteSelector, User, WebSessionHash};
+use braid_db::{
+    Db, DbError, InviteSelector, PendingPasswordHash, PendingPasswordPresentation, User,
+    WebSessionHash,
+};
 use braid_rt::Rng;
-use braid_types::{Timestamp, UserId, WebSessionId};
+use braid_types::{PendingPasswordId, Timestamp, UserId, WebSessionId};
 use sha2::{Digest, Sha256};
-use std::io;
+use std::{io, net::IpAddr};
 use subtle::ConstantTimeEq;
 
 const SECRET_BYTES: usize = 32;
@@ -252,6 +255,22 @@ pub fn mint(
             },
             digest: kind.hash(&secret),
         },
+    })
+}
+
+/// Prepares a continuation presentation from its selector and purpose-tagged
+/// bearer. The caller supplies the current trusted request source, never a
+/// value from the request body. This does not verify the continuation.
+pub fn present_pending_password(
+    id: PendingPasswordId,
+    bearer: &str,
+    source: IpAddr,
+) -> Option<PendingPasswordPresentation> {
+    let digest = CredentialKind::PendingPassword.digest(bearer)?;
+    Some(PendingPasswordPresentation {
+        id,
+        hash: PendingPasswordHash::from_bytes(*digest.as_bytes()),
+        source,
     })
 }
 

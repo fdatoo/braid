@@ -13,31 +13,34 @@ pub async fn wa_5_enrollment_session_recheck<D: Db>(
     db.create_user(admin_mutation(3), new_user(2))
         .await
         .unwrap();
-    assert!(matches!(
-        db.create_web_session(request(4), proof(2, 1, 1, NOW + 1), session(2))
-            .await
-            .unwrap()
-            .value,
-        SignInOutcome::Granted(_)
-    ));
-    clock.set(NOW + 1);
-    let live = db
-        .create_web_session(request(5), proof(1, 1, 1, NOW + 2), session(3))
+    for (id, user, browser, now) in [(4, 2, 2, NOW), (5, 1, 3, NOW + 1), (6, 1, 4, NOW + 1)] {
+        clock.set(now);
+        assert_eq!(
+            start_password(&db, id, proof(user, 1, 1, now + 1))
+                .await
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+        let granted = complete_password(
+            &db,
+            request(id),
+            pending_presentation(id, 1),
+            PasswordFactor::PasswordOnly,
+            session(browser),
+        )
         .await
         .unwrap();
-    assert!(matches!(live.value, SignInOutcome::Granted(_)));
-    assert!(matches!(
-        db.create_web_session(request(6), proof(1, 1, 1, NOW + 2), session(4))
-            .await
-            .unwrap()
-            .value,
-        SignInOutcome::Granted(_)
-    ));
+        assert!(
+            matches!(granted.value, SignInOutcome::Granted(grant) if grant.id == session_id(browser))
+        );
+    }
     let revoked = db
         .revoke_web_session(admin_mutation(7), owner, session_id(4))
         .await
         .unwrap();
-    let submit = |id, monotonic_deadline| {
+    let session_expiry = NOW + 30 * 24 * 60 * 60;
+    let submit = |id, monotonic_deadline, expires_at| {
         db.enroll_totp(
             admin_mutation(8),
             owner,
@@ -46,7 +49,7 @@ pub async fn wa_5_enrollment_session_recheck<D: Db>(
                 session: session_id(id),
                 monotonic_deadline,
                 confirmed_step: VerifiedTotpStep {
-                    expires_at: time(NOW + 30 * 24 * 60 * 60 + 1),
+                    expires_at,
                     ..totp(10)
                 },
                 ..enrollment()
@@ -55,19 +58,23 @@ pub async fn wa_5_enrollment_session_recheck<D: Db>(
     };
     for id in [2, 4, 9] {
         assert!(matches!(
-            submit(id, u64::MAX).await,
+            submit(id, u64::MAX, time(session_expiry + 1)).await,
             Err(DbError::AuthenticationRejected)
         ));
     }
     assert!(matches!(
-        submit(3, clock.monotonic_micros()).await,
+        submit(3, clock.monotonic_micros(), time(session_expiry + 1)).await,
+        Err(DbError::AuthenticationRejected)
+    ));
+    assert!(matches!(
+        submit(3, u64::MAX, clock.now()).await,
         Err(DbError::AuthenticationRejected)
     ));
     // At the exact expiry of the original web session, the newer session is
     // still live. The code and draft remain valid in the writer's two clocks.
-    clock.set(NOW + 30 * 24 * 60 * 60);
+    clock.set(session_expiry);
     assert!(matches!(
-        submit(1, u64::MAX).await,
+        submit(1, u64::MAX, time(session_expiry + 1)).await,
         Err(DbError::AuthenticationRejected)
     ));
     assert_changes(&db, revoked.seq, vec![]).await;
@@ -81,7 +88,7 @@ pub async fn wa_5_enrollment_session_recheck<D: Db>(
             .items
             .is_empty()
     );
-    submit(3, u64::MAX).await.unwrap();
+    submit(3, u64::MAX, time(session_expiry + 1)).await.unwrap();
 }
 
 /// Checks owner boundaries, display metadata, cursors, and terminal states.

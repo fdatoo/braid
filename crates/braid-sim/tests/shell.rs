@@ -8,8 +8,8 @@ fn production_health_and_session_workload_replays_with_two_grants() {
     for seed in [0, 1, 42, u64::MAX] {
         let report = shell::replay(seed).unwrap();
         assert_eq!(report, shell::replay(seed).unwrap());
-        let [rotation, claim, provision, grant] = report.received_events() else {
-            panic!("the four fixture transactions must be observed");
+        let [rotation, claim, provision, pending, grant] = report.received_events() else {
+            panic!("the five fixture transactions must be observed");
         };
         assert_eq!(
             rotation.kind,
@@ -22,6 +22,10 @@ fn production_health_and_session_workload_replays_with_two_grants() {
             panic!("missing member fixture");
         };
         assert_ne!(admin, member);
+        assert_eq!(
+            pending.kind,
+            OutboxKind::Change(AuditAction::PasswordAccepted(member))
+        );
         assert!(matches!(
             grant.kind,
             OutboxKind::Change(AuditAction::SignedIn(owner, _)) if owner == member

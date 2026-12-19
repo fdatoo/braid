@@ -1,12 +1,13 @@
 use super::*;
 use braid_db::{
-    AuditAction, Db, DbError, InstanceRole, LoginKey, Mutation, NewUser, NewWebSession, PageLimit,
-    PageRequest, PasswordAttempt, PasswordHash, PasswordProof, Request, SetupTokenHash,
-    SignInAttempt, SignInOutcome, WebSessionHash,
+    AuditAction, Db, DbError, InstanceRole, LoginKey, Mutation, NewPendingPassword, NewUser,
+    NewWebSession, PageLimit, PageRequest, PasswordAttempt, PasswordCompletion, PasswordHash,
+    PasswordProof, PasswordStart, PendingPasswordHash, PendingPasswordPresentation, Request,
+    SetupTokenHash, SignInAttempt, SignInOutcome, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Runtime};
-use braid_types::{Actor, RequestId, WebSessionId};
+use braid_types::{Actor, PendingPasswordId, RequestId, WebSessionId};
 use rt_sim::{SimRuntime, Simulation, Step};
 use std::{net::Ipv4Addr, sync::Arc};
 
@@ -52,13 +53,66 @@ fn page<C>() -> PageRequest<C> {
     }
 }
 
-fn password_proof(user: &User) -> PasswordProof {
-    PasswordProof {
-        user: user.id,
-        auth_version: user.auth_version,
-        attempt: PasswordAttempt::new(user.username.clone(), Ipv4Addr::LOCALHOST.into()),
-        expires_at: at(10_000),
-    }
+async fn start_continuation(
+    db: &MemDb,
+    user: &User,
+    id: u8,
+    rt: &SimRuntime,
+) -> PendingPasswordPresentation {
+    let source = Ipv4Addr::LOCALHOST.into();
+    let expires_at = at(100);
+    let minted = credentials::mint(
+        CredentialKind::PendingPassword,
+        CredentialSubject::Account(user.id),
+        Some(expires_at),
+        rt,
+    )
+    .unwrap();
+    let id = PendingPasswordId::from_timestamp(rt.now(), [id; 10]).unwrap();
+    let stored = minted.stored();
+    assert_eq!(
+        db.begin_password_sign_in(
+            request(),
+            PasswordProof {
+                user: user.id,
+                auth_version: user.auth_version,
+                attempt: PasswordAttempt::new(user.username.clone(), source),
+                expires_at,
+            },
+            NewPendingPassword {
+                id,
+                issued: IssuedCredential {
+                    hash: PendingPasswordHash::from_bytes(*stored.digest().as_bytes()),
+                    display_hint: stored.metadata().display_hint,
+                },
+            },
+        )
+        .await
+        .unwrap()
+        .value,
+        PasswordStart::Pending
+    );
+    credentials::present_pending_password(id, minted.bearer(), source).unwrap()
+}
+
+async fn grant_second_session(db: &MemDb, user: &User, rt: &SimRuntime) {
+    let pending = start_continuation(db, user, 2, rt).await;
+    assert!(matches!(
+        db.complete_password_sign_in(
+            request(),
+            SignInAttempt::Prepared {
+                proof: PasswordCompletion {
+                    pending,
+                    factor: PasswordFactor::PasswordOnly
+                },
+                session: new_session(2),
+            },
+        )
+        .await
+        .unwrap()
+        .value,
+        SignInOutcome::Granted(_)
+    ));
 }
 
 async fn provision(db: &MemDb) -> User {
@@ -398,13 +452,7 @@ fn wa_5_revocation_during_confirmation_prevents_enrollment_and_plaintext() {
         let db = MemDb::new(rt.clone());
         let service = TotpService::new(&[9; 32]);
         let user = provision(&db).await;
-        assert!(matches!(
-            db.create_web_session(request(), password_proof(&user), new_session(2))
-                .await
-                .unwrap()
-                .value,
-            SignInOutcome::Granted(_)
-        ));
+        grant_second_session(&db, &user, &rt).await;
         let session = authorized(&user, 1);
         let (draft, provisioning) = service
             .begin_enrollment(session, "Braid", &rt)
@@ -427,13 +475,13 @@ fn wa_5_revocation_during_confirmation_prevents_enrollment_and_plaintext() {
         assert!(on_mint.fired.load(Ordering::Relaxed));
         let audit = db.list_audit(page()).await.unwrap().items;
         let events = db.read_outbox(page()).await.unwrap().items;
-        assert_eq!(audit.len(), 4);
-        assert_eq!(events.len(), 4);
+        assert_eq!(audit.len(), 5);
+        assert_eq!(events.len(), 5);
         assert_eq!(
-            audit[3].action,
+            audit[4].action,
             AuditAction::WebSessionRevoked(user.id, session_id(1))
         );
-        assert_eq!(events[3].seq, audit[3].seq);
+        assert_eq!(events[4].seq, audit[4].seq);
         assert_eq!(session_account(&db, 2).await, user);
         assert!(
             db.lookup_login(&user.username)
@@ -459,13 +507,7 @@ fn enrollment_draft_is_scoped_to_its_session_and_cannot_be_replayed_into_a_repla
         let db = MemDb::new(rt.clone());
         let service = TotpService::new(&[9; 32]);
         let user = provision(&db).await;
-        assert!(matches!(
-            db.create_web_session(request(), password_proof(&user), new_session(2))
-                .await
-                .unwrap()
-                .value,
-            SignInOutcome::Granted(_)
-        ));
+        grant_second_session(&db, &user, &rt).await;
         let other_login = session_account(&db, 2).await;
         let session = authorized(&user, 1);
         let other = authorized(&other_login, 2);
@@ -792,21 +834,22 @@ fn ad_5_writer_spends_confirmation_and_only_grants_one_session_for_the_next_step
         );
 
         let login = db.lookup_login(&account.username).await.unwrap().unwrap();
-        let seed = login.totp.unwrap();
         let next = app.generate(60).to_string();
         for (id, code, should_grant) in [(2, &confirm, false), (3, &next, true), (4, &next, false)]
         {
+            let pending = start_continuation(&db, &login.user, id, &rt).await;
+            let context = db.lookup_pending_password(&pending).await.unwrap().unwrap();
             let factor = service
-                .verify(&login.user, &seed, code, rt.now())
+                .verify_pending(&context, code, rt.now())
                 .unwrap()
                 .unwrap();
             let proposed = new_session(id);
             let cookie_id = proposed.id;
             let outcome = db
-                .redeem_totp_step(
+                .complete_password_sign_in(
                     request(),
                     SignInAttempt::Prepared {
-                        proof: (password_proof(&login.user), factor),
+                        proof: PasswordCompletion { pending, factor },
                         session: proposed,
                     },
                 )

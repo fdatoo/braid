@@ -1,9 +1,12 @@
 use super::*;
-use braid_api::credentials::{CredentialKind, CredentialSubject, mint};
+use braid_api::credentials::{
+    CredentialKind, CredentialSubject, authenticate_web_session, mint, present_pending_password,
+};
 use braid_api::identity::{Password, Protocol, hash_password};
 use braid_db::{
     AuditAction, IssuedCredential, LoginKey, NewUser, NewWebSession, PageLimit, PageRequest,
-    PasswordAttempt, PasswordStatus, Request, SetupTokenHash, WebSession, WebSessionHash,
+    PasswordAttempt, PasswordCompletion, PasswordFactor, PasswordStatus, Request, SetupTokenHash,
+    SignInAttempt, SignInOutcome, WebSession, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration};
@@ -129,10 +132,23 @@ fn live_service_checks_real_and_dummy_records() {
                 PasswordOutcome::InvalidCredentials { remaining: 4 }
             ));
             let correct = body(r#"{"login":"admin","password":"correct password"}"#);
-            assert!(matches!(
-                service.start(request(), correct).await.unwrap(),
-                PasswordOutcome::Pending { .. }
-            ));
+            let PasswordOutcome::Pending { continuation, .. } =
+                service.start(request(), correct).await.unwrap()
+            else {
+                panic!("worker did not issue a password continuation");
+            };
+            let sessions = db
+                .list_web_sessions(
+                    user,
+                    PageRequest {
+                        after: None,
+                        limit: PageLimit::new(16).unwrap(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(sessions.items.len(), 1);
+            assert_eq!(sessions.items[0].id, session_id);
             assert_eq!(
                 status(&db, "admin").await,
                 PasswordStatus::Ready { remaining: 4 }
@@ -159,6 +175,59 @@ fn live_service_checks_real_and_dummy_records() {
                         AuditAction::PasswordFailure,
                         AuditAction::PasswordAccepted(user)
                     ])
+            );
+
+            let pending = present_pending_password(
+                continuation.selector(),
+                continuation.bearer(),
+                request().source,
+            )
+            .unwrap();
+            let context = db.lookup_pending_password(&pending).await.unwrap().unwrap();
+            assert_eq!(context.user, user);
+            assert!(context.totp.is_none());
+            let now = rt.now();
+            let id = WebSessionId::from_timestamp(now, [2; 10]).unwrap();
+            let issued = mint(
+                CredentialKind::WebSession,
+                CredentialSubject::Account(user),
+                Some(WebSession::for_grant(id, now, [0; 4]).unwrap().expires_at),
+                &rt,
+            )
+            .unwrap();
+            let committed = db
+                .complete_password_sign_in(
+                    request().request,
+                    SignInAttempt::Prepared {
+                        proof: PasswordCompletion {
+                            pending,
+                            factor: PasswordFactor::PasswordOnly,
+                        },
+                        session: NewWebSession {
+                            id,
+                            hash: WebSessionHash::from_bytes(*issued.stored().digest().as_bytes()),
+                            display_hint: issued.stored().metadata().display_hint,
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(matches!(committed.value, SignInOutcome::Granted(session) if session.id == id));
+            assert_eq!(
+                authenticate_web_session(db.as_ref(), id, issued.bearer())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                user
+            );
+            assert_eq!(
+                status(&db, "admin").await,
+                PasswordStatus::Ready { remaining: 5 }
+            );
+            assert_eq!(
+                status(&db, "missing").await,
+                PasswordStatus::Ready { remaining: 4 }
             );
         }))
         .unwrap();
