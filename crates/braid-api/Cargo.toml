@@ -9,6 +9,7 @@ license.workspace = true
 argon2.workspace = true
 braid-authz = { path = "../braid-authz" }
 braid-db = { path = "../braid-db" }
+braid-outbox = { path = "../braid-outbox" }
 braid-rt.workspace = true
 braid-types = { workspace = true, features = ["api-schema"] }
 bytes.workspace = true

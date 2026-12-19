@@ -260,7 +260,15 @@ fn hash() -> WebSessionHash {
 
 async fn claim(db: &impl Db) -> UserId {
     let token = || SetupTokenHash::from_bytes([2; 32]);
-    db.rotate_setup_token(request(), token()).await.unwrap();
+    db.rotate_setup_token(
+        request(),
+        braid_db::IssuedCredential {
+            hash: token(),
+            display_hint: [2; 4],
+        },
+    )
+    .await
+    .unwrap();
     db.create_first_admin(
         request(),
         token(),
@@ -268,6 +276,7 @@ async fn claim(db: &impl Db) -> UserId {
         NewWebSession {
             id: session(1),
             hash: hash(),
+            display_hint: [1; 4],
         },
     )
     .await

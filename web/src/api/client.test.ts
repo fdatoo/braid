@@ -15,9 +15,27 @@ test("the registered liveness call returns typed data and a request ID", async (
 
   const result = await client.GET("/healthz");
   expectTypeOf(result.data).toEqualTypeOf<{ ok: boolean } | undefined>();
-  expectTypeOf<Parameters<typeof client.GET>[0]>().toEqualTypeOf<"/healthz">();
+  expectTypeOf<"/healthz">().toExtend<Parameters<typeof client.GET>[0]>();
+  expectTypeOf<"/not-registered">().not.toExtend<Parameters<typeof client.GET>[0]>();
   expect(result.data).toEqual({ ok: true });
   expect(requestId(result)).toBe(id);
+});
+
+test("the event topics call uses the connection ID and typed topic list", async () => {
+  const client = createApiClient({
+    baseUrl: "https://braid.example",
+    async fetch(request) {
+      expect(request.method).toBe("POST");
+      expect(request.url).toBe(`https://braid.example/api/v1/events/${id}/topics`);
+      expect(await request.json()).toEqual({ topics: ["account"] });
+      return Response.json({ topics: ["account"] });
+    },
+  });
+  const result = await client.POST("/api/v1/events/{stream_id}/topics", {
+    params: { path: { stream_id: id } },
+    body: { topics: ["account"] },
+  });
+  expect(result.data?.topics).toEqual(["account"]);
 });
 
 test("an error exposes the wire code and request ID", async () => {

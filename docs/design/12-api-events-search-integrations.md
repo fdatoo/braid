@@ -42,6 +42,28 @@ Events come from the outbox, so they carry the instance sequence number. On reco
 
 The offline banner is driven by this stream’s state. Server-sent events and POST are the only transports in the system, for browsers, runners and attached agents alike (D17).
 
+In M0 the stream takes a browser session cookie and supports only the viewer's
+`account` topic. Each successful GET starts with a named `stream` frame and
+the JSON data `{"stream_id":"<uuid>"}`. After each connection, including an
+automatic reconnect, POST `{"topics":["account"]}` to
+`/api/v1/events/{stream_id}/topics` with valid CSRF proof. The response
+echoes the replacement. `{"topics":[]}` pauses delivery. Each stream belongs
+to its viewer account, and a missing or foreign stream returns the same 404.
+The UI owns one connection per tab. The server permits eight per account
+and 1,024 overall.
+
+The `stream` frame establishes the instance cursor, either the head captured
+at fresh admission or the exact position from `Last-Event-ID`. No changes
+are sent before topics arrive. A `change` frame carries only `resource_key`
+(`account:<user_id>`), `kind` (`account_changed`) and `sequence` (a decimal
+string matching the SSE `id`). Resume is exclusive. If history was pruned,
+the named `refetch` frame carries `{"reason":"cursor_expired"}` and sets the
+SSE ID to the committed head. Refetch account state when that frame arrives,
+then continue listening. Invalid or future cursors return a typed 400.
+Keepalives are SSE comments and do not change the cursor. A failed live
+session or authorization check closes the stream, and disconnects release
+their registrations. Stream IDs and topics are never persisted.
+
 ## Notifications and inbox
 
 `braid-notify` turns outbox events into notifications using subscriptions (author, reviewer, assignee, mentioned, watching) and the routing in `notify.toml`. A notification row belongs to one user and references its subject through the subject’s parent. It has `unread`, `done` and `snoozed_until`. The inbox’s split view loads the subject through the normal API, so approve and request changes from the inbox are ordinary review calls.

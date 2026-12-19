@@ -2,6 +2,8 @@
 //! authenticate the request and apply the route's limits before dispatch.
 
 pub mod credentials;
+/// Wire types and authorized handlers for the browser event routes.
+mod events;
 mod form;
 pub mod http;
 pub mod identity;

@@ -4,6 +4,38 @@
  */
 
 export interface paths {
+    "/api/v1/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["OpenEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/events/{stream_id}/topics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ReplaceEventTopics"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -35,11 +67,35 @@ export interface components {
         };
         /** @description Machine-readable API error codes. The JSON spellings are stable. */
         ErrorCode: "invalid_request" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "payload_too_large" | "headers_too_large" | "rate_limited" | "deadline_exceeded" | "unavailable" | "internal";
+        /** @enum {string} */
+        EventKind: "account_changed";
+        /** @description The JSON data of a named SSE frame. The SSE envelope carries the name and ID. */
+        EventPayload: {
+            stream_id: components["schemas"]["RequestId"];
+        } | {
+            kind: components["schemas"]["EventKind"];
+            resource_key: string;
+            sequence: string;
+        } | {
+            reason: components["schemas"]["RefetchReason"];
+        };
+        EventTopics: {
+            topics: components["schemas"]["Topic"][];
+        };
         Health: {
             ok: boolean;
         };
+        "Input.EventTopics": {
+            topics: components["schemas"]["Input.Topic"][];
+        };
+        /** @enum {string} */
+        "Input.Topic": "account";
+        /** @enum {string} */
+        RefetchReason: "cursor_expired";
         /** @description A request correlation identifier. */
         RequestId: components["schemas"]["V7"];
+        /** @enum {string} */
+        Topic: "account";
         /** Format: uuid */
         V7: string;
     };
@@ -77,6 +133,62 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    OpenEvents: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exclusive instance sequence. An expired cursor produces a named refetch event. */
+                "Last-Event-ID"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["EventPayload"];
+                };
+            };
+            default: components["responses"]["ApiError"];
+        };
+    };
+    ReplaceEventTopics: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An optional retry key for the same write. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                stream_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Input.EventTopics"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventTopics"];
+                };
+            };
+            default: components["responses"]["ApiError"];
+        };
+    };
     Health: {
         parameters: {
             query?: never;

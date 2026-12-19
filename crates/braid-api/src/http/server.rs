@@ -5,17 +5,21 @@ use super::{
     output, routes,
 };
 use crate::{
-    CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, RequestMetadata, Route, RouteResponse,
-    RouteSpec, Services,
+    CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, RequestMetadata, Route, RouteSpec,
+    Services, events, registry::Reply,
 };
 use braid_authz::Principal;
 use braid_db::Db;
-use braid_rt::{Duration, Runtime, TcpListener, oneshot};
+use braid_outbox::{
+    Wake,
+    live::{Cursor, Frame, Live, Stream},
+};
+use braid_rt::{Duration, Runtime, TcpListener, mpsc, oneshot};
 use braid_types::{Actor, ErrorCode, RequestId, Timestamp, WebSessionId};
 use futures_util::{
     StreamExt,
     future::{Either, select},
-    stream::FuturesUnordered,
+    stream::{FuturesUnordered, unfold},
 };
 use http::{HeaderMap, Uri, header, request::Parts};
 use http_body_util::BodyExt;
@@ -24,17 +28,28 @@ use hyper::{
     server::conn::http1,
     service::service_fn,
 };
-use std::{cell::Cell, io, net::SocketAddr, pin::pin};
+use std::{
+    cell::Cell,
+    future::pending,
+    io,
+    net::SocketAddr,
+    num::NonZeroUsize,
+    pin::pin,
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+};
 
 /// Default HTTP port for `braid serve`.
 pub const DEFAULT_PORT: u16 = 7420;
 
-const MAX_CONNECTIONS: usize = 256;
+const MAX_REQUEST_CONNECTIONS: usize = 256;
 const MAX_HTTP_BUFFER: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_HEADER_BYTES: usize = 12 * 1024;
 const HEADER_DEADLINE: Duration = Duration::from_secs(5);
 const RESPONSE_GRACE: Duration = Duration::from_secs(5);
+// An authorized live stream sends a frame at least every 15 seconds. Check
+// progress on the socket, not on production of body frames into HTTP buffers.
+const STREAM_PROGRESS_CHECK: Duration = Duration::from_secs(30);
 
 /// Request data available to the configured credential and CSRF verifier.
 pub struct VerifyRequest<'a> {
@@ -80,6 +95,8 @@ impl Verified {
 /// rate limits. The transport imposes the route deadline on this work too.
 pub trait Verifier: Send + Sync {
     /// Establish request identity and CSRF proof before dispatch.
+    /// Live delivery calls this again with the original GET credential.
+    /// Do not cache browser session or account liveness across calls.
     fn verify(
         &self,
         db: &impl Db,
@@ -118,6 +135,7 @@ pub struct Server<R: Runtime, D, V> {
     db: D,
     verifier: V,
     rate_limits: RateLimits,
+    live: Live,
 }
 
 impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
@@ -141,7 +159,15 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             db,
             verifier,
             rate_limits,
+            live: Live::new(Wake::default()),
         })
+    }
+
+    /// Lets transactional producers share this listener's outbox wake hints.
+    /// Commits without a hint are still delivered by polling the same outbox.
+    pub fn with_event_wake(mut self, wake: Wake) -> Self {
+        self.live = Live::new(wake);
+        self
     }
 
     /// Bound socket address.
@@ -158,19 +184,33 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             db,
             verifier,
             rate_limits,
+            live,
         } = self;
         let app = App {
             rt: &rt,
             services: Services { db: &db },
             verifier: &verifier,
             limiter: Limiter::new(rate_limits),
+            live: &live,
+        };
+        let (promote, mut promoted) = mpsc::channel(NonZeroUsize::MIN);
+        let streaming = StreamingConnections {
+            count: AtomicUsize::new(0),
+            promote,
         };
         let mut active = FuturesUnordered::new();
         loop {
             let accepted = if active.is_empty() {
                 listener.accept().await
-            } else if active.len() == MAX_CONNECTIONS {
+            } else if active.len() == MAX_REQUEST_CONNECTIONS + Live::MAX_STREAMS {
                 active.next().await;
+                continue;
+            } else if active.len() - streaming.count.load(Ordering::Relaxed)
+                >= MAX_REQUEST_CONNECTIONS
+            {
+                // Keep the existing budget for unadmitted sockets and
+                // ordinary requests. A verified SSE response frees a slot.
+                select(active.next(), pin!(promoted.recv())).await;
                 continue;
             } else {
                 // Releasing slots first keeps ready accepts from starving
@@ -181,7 +221,7 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
                 }
             };
             match accepted {
-                Ok((stream, peer)) => active.push(app.connection(stream, peer)),
+                Ok((stream, peer)) => active.push(app.connection(stream, peer, &streaming)),
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -193,11 +233,25 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
     }
 }
 
+struct StreamingConnections {
+    count: AtomicUsize,
+    promote: mpsc::Sender<()>,
+}
+
+struct StreamingSlot<'a>(&'a AtomicUsize);
+
+impl Drop for StreamingSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub(super) struct App<'a, R, D: Db, V> {
     pub(super) rt: &'a R,
     pub(super) services: Services<'a, D>,
     pub(super) verifier: &'a V,
     pub(super) limiter: Limiter,
+    pub(super) live: &'a Live,
 }
 
 enum DispatchError {
@@ -217,12 +271,30 @@ impl From<RetryAfter> for DispatchError {
     }
 }
 
+// Hyper owns a 'static body. Its one-slot demand channel lets the connection
+// do the Db and verifier work without detaching a task or queuing events.
+pub(super) struct EventFeed {
+    stream: Stream,
+    head: Parts,
+    route: &'static RouteSpec,
+    pull: mpsc::Receiver<oneshot::Sender<Frame>>,
+}
+
 impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
-    async fn connection(&self, stream: R::TcpStream, peer: SocketAddr) {
+    async fn connection(
+        &self,
+        stream: R::TcpStream,
+        peer: SocketAddr,
+        streaming: &StreamingConnections,
+    ) {
         let (ready, parsed) = oneshot::channel();
         let ready = Cell::new(Some(ready));
+        let (admit, stream_admitted) = oneshot::channel();
+        let admit = Cell::new(Some(admit));
+        let written = AtomicU64::new(0);
         let service = service_fn(move |request: http::Request<Incoming>| {
             let ready = ready.take();
+            let admit = admit.take();
             async move {
                 let id = request_id(self.rt)?;
                 let matched = match_request(&request);
@@ -232,7 +304,8 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 if let Some(ready) = ready {
                     let _ = ready.send((id, budget));
                 }
-                Ok::<_, io::Error>(self.respond(id, peer, matched, request).await)
+                let response = self.respond(id, peer, matched, request, admit).await;
+                Ok::<_, io::Error>(response)
             }
         });
         let mut conn = pin!(
@@ -244,7 +317,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 .max_header_size(MAX_HTTP_BUFFER)
                 .max_buf_size(MAX_HTTP_BUFFER)
                 .header_read_timeout(None)
-                .serve_connection(HyperIo(stream), service)
+                .serve_connection(HyperIo(stream, &written), service)
         );
         let head = self
             .rt
@@ -260,12 +333,15 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             .await;
         let (id, result) = match head {
             Ok(Either::Left((id, result))) => (id, Ok(result)),
-            Ok(Either::Right(Ok((id, budget)))) => (
-                Some(id),
-                self.rt
-                    .timeout(budget.saturating_add(RESPONSE_GRACE), conn)
-                    .await,
-            ),
+            Ok(Either::Right(Ok((id, budget)))) => {
+                let deadline =
+                    self.response_deadline(budget, id, peer, stream_admitted, &written, streaming);
+                let result = match select(pin!(deadline), conn).await {
+                    Either::Left((reason, _)) => Err(reason),
+                    Either::Right((result, _)) => Ok(result),
+                };
+                (Some(id), result)
+            }
             Ok(Either::Right(Err(_))) => {
                 log_transport_failure(None, "connection_closed");
                 return;
@@ -288,7 +364,54 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 };
                 log_transport_failure(id, reason);
             }
-            Err(_) => log_transport_failure(id, "response_deadline"),
+            Err(reason) => log_transport_failure(id, reason),
+        }
+    }
+
+    async fn response_deadline(
+        &self,
+        budget: Duration,
+        id: RequestId,
+        peer: SocketAddr,
+        admitted: oneshot::Receiver<EventFeed>,
+        written: &AtomicU64,
+        streaming: &StreamingConnections,
+    ) -> &'static str {
+        let admitted = async {
+            match admitted.await {
+                Ok(feed) => feed,
+                // JSON responses keep the ordinary write deadline.
+                Err(_) => pending().await,
+            }
+        };
+        let Ok(feed) = self
+            .rt
+            .timeout(budget.saturating_add(RESPONSE_GRACE), admitted)
+            .await
+        else {
+            return "response_deadline";
+        };
+        streaming.count.fetch_add(1, Ordering::Relaxed);
+        let _slot = StreamingSlot(&streaming.count);
+        let _ = streaming.promote.try_send(());
+        let watchdog = async {
+            let mut previous = written.load(Ordering::Relaxed);
+            loop {
+                self.rt.sleep(STREAM_PROGRESS_CHECK).await;
+                let current = written.load(Ordering::Relaxed);
+                if current == previous {
+                    return "stream_write_idle";
+                }
+                previous = current;
+            }
+        };
+        let pump = async {
+            self.pump_events(feed, id, peer).await;
+            // Closing the feed wakes Hyper so it can finish HTTP framing.
+            pending().await
+        };
+        match select(pin!(watchdog), pin!(pump)).await {
+            Either::Left((reason, _)) | Either::Right((reason, _)) => reason,
         }
     }
 
@@ -296,8 +419,9 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         &self,
         id: RequestId,
         peer: SocketAddr,
-        matched: Result<&Route, ErrorCode>,
+        matched: Result<&'static Route, ErrorCode>,
         request: http::Request<B>,
+        streaming: Option<oneshot::Sender<EventFeed>>,
     ) -> output::WireResponse {
         let (head, body) = request.into_parts();
         let result = match matched {
@@ -312,16 +436,82 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             Err(error) => Err(error.into()),
         };
         let (response, error) = match result {
-            Ok(reply) => (output::success(id, reply), None),
             Err(DispatchError::Api(code)) => (output::error(id, code), Some(code)),
             Err(DispatchError::Limited(delay)) => (
                 output::rate_limited(id, delay),
                 Some(ErrorCode::RateLimited),
             ),
+            Ok(Reply::Json(json)) => (output::success(id, json), None),
+            Ok(Reply::Events(stream)) if let Some(streaming) = streaming => {
+                let spec = matched.expect("stream from a registered route").spec();
+                let (demand, pull) = mpsc::channel(NonZeroUsize::MIN);
+                let _ = streaming.send(EventFeed {
+                    stream,
+                    head,
+                    route: spec,
+                    pull,
+                });
+                let frames = unfold(demand, |demand| async move {
+                    let (send, receive) = oneshot::channel();
+                    demand.try_send(send).ok()?;
+                    let frame = receive.await.ok()?;
+                    Some((frame, demand))
+                });
+                (output::events(id, frames), None)
+            }
+            Ok(Reply::Events(_)) => (
+                output::error(id, ErrorCode::Unavailable),
+                Some(ErrorCode::Unavailable),
+            ),
         };
         let path = matched.ok().map(|route| route.spec().path);
         tracing::info!(request_id = %id, route = ?path, status = response.status().as_u16(), ?error, "HTTP request");
         response
+    }
+
+    async fn pump_events(&self, feed: EventFeed, id: RequestId, peer: SocketAddr) {
+        let EventFeed {
+            mut stream,
+            head,
+            route,
+            mut pull,
+        } = feed;
+        while let Some(send) = pull.recv().await {
+            let next = stream
+                .next(self.services.db, self.rt, || async {
+                    let verified = self
+                        .verifier
+                        .verify(
+                            self.services.db,
+                            VerifyRequest {
+                                id,
+                                peer,
+                                route,
+                                uri: &head.uri,
+                                headers: &head.headers,
+                            },
+                        )
+                        .await?;
+                    // The registry has the original viewer; the shell checks
+                    // this fresh principal against it with EventsRead.
+                    match verified.actor {
+                        Actor::User { user } => Ok(verified.principal.filter(|p| p.user == user)),
+                        _ => Ok(None),
+                    }
+                })
+                .await;
+            match next {
+                Ok(frame) => {
+                    if send.send(frame).is_err() {
+                        break;
+                    }
+                }
+                Err(code) => {
+                    tracing::debug!(request_id = %id, ?code, "HTTP event stream closed");
+                    break;
+                }
+            }
+        }
     }
 
     async fn dispatch<B: Body<Data = bytes::Bytes> + Send + Unpin>(
@@ -331,7 +521,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         body: B,
         id: RequestId,
         peer: SocketAddr,
-    ) -> Result<RouteResponse, DispatchError> {
+    ) -> Result<Reply, DispatchError> {
         let spec = route.spec();
         let ip = peer.ip();
         self.limiter.before_verify(spec.rate, ip, self.rt)?;
@@ -392,10 +582,15 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 return Err(ErrorCode::InvalidRequest.into());
             }
         }
+        let cursor = if spec.server_sent_events {
+            input::event_cursor(&head.headers)?
+        } else {
+            Cursor::Fresh
+        };
         // Keep the transport-to-registry adaptation here so matching,
         // deadlines and authentication do not depend on the dispatch shape.
         route
-            .dispatch(
+            .dispatch_reply(
                 &self.services,
                 Request {
                     context: LoadContext {
@@ -415,6 +610,10 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                         page: page.as_ref(),
                     },
                 },
+                Some(events::Call {
+                    live: self.live,
+                    cursor,
+                }),
             )
             .await
             .map_err(Into::into)

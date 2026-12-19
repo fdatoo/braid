@@ -11,6 +11,7 @@ macro_rules! routes {
             $(child: $child:ident ($parent:ident) = $load_child:path,)*
             body: $format:ident $(($body:ty))?,
             response: $response:ty,
+            $(stream: $stream:ty,)?
             rate: $rate:expr,
             deadline: $deadline:expr,
             body_cap: $cap:expr,
@@ -18,6 +19,7 @@ macro_rules! routes {
             $(pagination: $pagination:ident,)?
             $(precondition: $precondition:ident,)?
             handle: $handle:path,
+            $(event_service: $events:ident,)?
             replay: $replay:path,
         }
     )+) => {
@@ -54,6 +56,7 @@ macro_rules! routes {
                         ),
                         cursor_paged: $crate::route_macro::routes!(@pagination $($pagination)?),
                         requires_if_match: $crate::route_macro::routes!(@precondition $($precondition)?),
+                        server_sent_events: $crate::route_macro::routes!(@is_stream $($stream)?),
                         request_type: $crate::route_macro::routes!(@request_type $format $(($body))?),
                         request_schema: $crate::route_macro::routes!(@request_schema $format $(($body))?),
                         response_schema: schemars::SchemaGenerator::subschema_for::<$response>,
@@ -70,7 +73,7 @@ macro_rules! routes {
                 &self.spec
             }
 
-            /// Dispatch the authenticated, matched request and return its typed reply.
+            /// Dispatch an authenticated JSON request without a live stream registry.
             /// The adapter owns request IDs, error rendering, streaming body caps,
             /// credential and CSRF verification, rate limiting and deadlines.
             pub async fn dispatch(
@@ -78,6 +81,18 @@ macro_rules! routes {
                 services: &$crate::registry::Services<'_, impl braid_db::Db>,
                 request: $crate::registry::Request<'_>,
             ) -> Result<$crate::registry::RouteResponse, braid_types::ErrorCode> {
+                match self.dispatch_reply(services, request, None).await? {
+                    $crate::registry::Reply::Json(body) => Ok(body),
+                    $crate::registry::Reply::Events(_) => Err(braid_types::ErrorCode::Unavailable),
+                }
+            }
+
+            pub(crate) async fn dispatch_reply(
+                &self,
+                services: &$crate::registry::Services<'_, impl braid_db::Db>,
+                request: $crate::registry::Request<'_>,
+                events: Option<$crate::events::Call<'_>>,
+            ) -> Result<$crate::registry::Reply, braid_types::ErrorCode> {
                 $crate::registry::check_request(&self.spec, &request)?;
                 let ctx = &request.context;
                 match self.id {
@@ -103,11 +118,13 @@ macro_rules! routes {
                                 metadata: request.metadata,
                                 operation: self.spec.operation_id,
                             };
-                            let response: $crate::registry::SessionResponse<$response> =
-                                ($handle)(services, &authorized, $root.value, $($child.value,)* body)
-                                    .await?.into();
+                            let response: $crate::route_macro::routes!(@handler_output $response $(, $stream)?) =
+                                ($handle)(
+                                    services, &authorized, $root.value, $($child.value,)* body,
+                                    $($crate::route_macro::routes!(@event_arg events, $events),)?
+                                ).await?.into();
                             $crate::route_macro::routes!(@check_page request.metadata, response $(, $pagination)?);
-                            response.encode()
+                            $crate::route_macro::routes!(@reply response $(, $stream)?)
                         }
                     )+
                 }
@@ -128,6 +145,15 @@ macro_rules! routes {
     (@request_type json($body:ty)) => { Some(core::any::type_name::<$body>) };
     (@request_schema empty) => { None };
     (@request_schema json($body:ty)) => { Some(schemars::SchemaGenerator::subschema_for::<$body>) };
+    (@event_arg $service:ident, events) => { $service.ok_or(braid_types::ErrorCode::Unavailable)? };
+    (@is_stream) => { false };
+    (@is_stream $stream:ty) => { true };
+    (@handler_output $response:ty) => { $crate::registry::SessionResponse<$response> };
+    (@handler_output $response:ty, $stream:ty) => { $stream };
+    (@reply $response:ident) => {
+        $response.encode().map($crate::registry::Reply::Json)
+    };
+    (@reply $response:ident, $stream:ty) => { Ok($crate::registry::Reply::Events($response)) };
     (@exemption) => { None };
     (@exemption $reason:literal) => { Some($reason) };
     (@pagination) => { false };

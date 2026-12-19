@@ -4,6 +4,9 @@ and functions as a route author.
 
 ```standalone_crate
 # mod http { pub use braid_api::http::SessionHeaders; }
+# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
+# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
+# use form::FormObject;
 # mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
@@ -32,6 +35,9 @@ route_macro::routes! { Valid {
 
 ```compile_fail
 # mod http { pub use braid_api::http::SessionHeaders; }
+# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
+# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
+# use form::FormObject;
 # mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
@@ -58,6 +64,9 @@ route_macro::routes! { Wa3MissingAction {
 
 ```compile_fail
 # mod http { pub use braid_api::http::SessionHeaders; }
+# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
+# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
+# use form::FormObject;
 # mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
@@ -85,6 +94,9 @@ parent, not a key from the URL.
 
 ```compile_fail,E0425
 # mod http { pub use braid_api::http::SessionHeaders; }
+# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
+# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
+# use form::FormObject;
 # mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
@@ -127,6 +139,9 @@ the request context and body cannot be used for a child.
 
 ```compile_fail,E0061
 # mod http { pub use braid_api::http::SessionHeaders; }
+# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
+# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
+# use form::FormObject;
 # mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {

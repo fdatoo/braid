@@ -10,6 +10,10 @@ use braid_db::{
     WebSessionClient, WebSessionHash,
 };
 use braid_db_mem::MemDb;
+use braid_outbox::{
+    Wake,
+    live::{Cursor, Live},
+};
 use braid_rt::{Clock, Runtime};
 use braid_types::{
     AgentId, BraidComponent, DeployKeyId, JobId, PushRule, RepoId, RequestId, SessionGrants,
@@ -134,7 +138,7 @@ where
     panic!("route simulation exceeded the step limit:\n{}", sim.trace())
 }
 
-fn status(result: Result<RouteResponse, ErrorCode>) -> u16 {
+fn status<T>(result: Result<T, ErrorCode>) -> u16 {
     match result {
         Ok(_) => 200,
         Err(ErrorCode::Unauthenticated) => 401,
@@ -168,17 +172,35 @@ fn replay(routes: &'static [Route]) {
                         _ => 403,
                     },
                 };
-                let expected = if spec.authentication == Authentication::Required
-                    && actor == Actor::Anonymous
-                {
-                    401
-                } else {
-                    expected
+                let expected = match spec.authentication {
+                    Authentication::Required if actor == Actor::Anonymous => 401,
+                    Authentication::WebSession if !matches!(actor, Actor::User { .. }) => 401,
+                    _ => expected,
                 };
                 let page = PageRequest::new(PageLimit::new(50).unwrap(), None).unwrap();
                 let mut request = fixture.request;
                 request.metadata.page = spec.cursor_paged.then_some(&page);
-                let actual = route.dispatch(&Services { db: &db }, request).await;
+                let live = Live::new(Wake::default());
+                let _stream = if let Some(id) = request.context.param("stream_id") {
+                    let id: RequestId = id.parse().unwrap();
+                    Some(
+                        live.open(&db, id.into(), principal().user, Cursor::Fresh)
+                            .await
+                            .unwrap(),
+                    )
+                } else {
+                    None
+                };
+                let actual = route
+                    .dispatch_reply(
+                        &Services { db: &db },
+                        request,
+                        Some(crate::events::Call {
+                            live: &live,
+                            cursor: Cursor::Fresh,
+                        }),
+                    )
+                    .await;
                 assert_eq!(
                     status(actual),
                     expected,
@@ -226,6 +248,31 @@ fn route(method: Method, path: &str) -> &'static Route {
         .iter()
         .find(|route| route.spec().method == method && route.spec().path == path)
         .expect("registered route")
+}
+
+pub(super) fn open_events_fixture(actor: &Actor) -> Replay<'_> {
+    events_fixture(request(actor, &[], b"", CsrfProof::MissingOrInvalid))
+}
+
+pub(super) fn replace_topics_fixture(actor: &Actor) -> Replay<'_> {
+    events_fixture(request(
+        actor,
+        &[("stream_id", REPO)],
+        br#"{"topics":["account"]}"#,
+        CsrfProof::Verified,
+    ))
+}
+
+fn events_fixture(request: Request<'_>) -> Replay<'_> {
+    Replay {
+        resource: Resource {
+            principal: request.context.principal,
+            ..Resource::new(Target::Account(principal().user))
+        },
+        request,
+        visibility: None,
+        database: DatabaseFixture::Empty,
+    }
 }
 
 pub(super) fn request<'a>(
@@ -629,6 +676,26 @@ fn openapi_documents_the_shared_error_envelope_and_correlation_id() {
         json!({"type": "integer", "minimum": 1})
     );
     assert_eq!(resolve(&doc, id)["format"], "uuid");
+}
+
+#[test]
+fn openapi_publishes_sse_and_cookie_only_topics() {
+    let doc = crate::openapi::document(ROUTES);
+    let get = &doc["paths"]["/api/v1/events"]["get"];
+    assert_eq!(get["security"], json!([{"session": []}]));
+    assert_eq!(get["parameters"][0]["name"], "Last-Event-ID");
+    let media = &get["responses"]["200"]["content"];
+    assert!(media.get("application/json").is_none());
+    let data = resolve(&doc, &media["text/event-stream"]["schema"]);
+    assert_eq!(data["anyOf"].as_array().unwrap().len(), 3);
+    let post = &doc["paths"]["/api/v1/events/{stream_id}/topics"]["post"];
+    assert_eq!(post["security"], get["security"]);
+    assert_eq!(post["x-braid-csrf-required"], true);
+    let body = resolve(
+        &doc,
+        &post["requestBody"]["content"]["application/json"]["schema"],
+    );
+    assert_eq!(body["properties"]["topics"]["maxItems"], 1);
 }
 
 #[test]

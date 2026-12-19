@@ -3,12 +3,13 @@ use hyper::rt::{Read, ReadBufCursor, Write};
 use std::{
     io,
     pin::Pin,
+    sync::atomic::{AtomicU64, Ordering},
     task::{Context, Poll, ready},
 };
 
-pub(super) struct HyperIo<T>(pub T);
+pub(super) struct HyperIo<'a, T>(pub T, pub &'a AtomicU64);
 
-impl<T: AsyncRead + Unpin> Read for HyperIo<T> {
+impl<T: AsyncRead + Unpin> Read for HyperIo<'_, T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -24,13 +25,15 @@ impl<T: AsyncRead + Unpin> Read for HyperIo<T> {
     }
 }
 
-impl<T: AsyncWrite + Unpin> Write for HyperIo<T> {
+impl<T: AsyncWrite + Unpin> Write for HyperIo<'_, T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, bytes)
+        let len = ready!(Pin::new(&mut self.0).poll_write(cx, bytes))?;
+        self.1.fetch_add(len as u64, Ordering::Relaxed);
+        Poll::Ready(Ok(len))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

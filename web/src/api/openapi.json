@@ -132,6 +132,74 @@
           }
         ]
       },
+      "EventKind": {
+        "enum": [
+          "account_changed"
+        ],
+        "type": "string"
+      },
+      "EventPayload": {
+        "anyOf": [
+          {
+            "properties": {
+              "stream_id": {
+                "$ref": "#/components/schemas/RequestId"
+              }
+            },
+            "required": [
+              "stream_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/EventKind"
+              },
+              "resource_key": {
+                "type": "string"
+              },
+              "sequence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "resource_key",
+              "kind",
+              "sequence"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/RefetchReason"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "The JSON data of a named SSE frame. The SSE envelope carries the name and ID."
+      },
+      "EventTopics": {
+        "additionalProperties": false,
+        "properties": {
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/Topic"
+            },
+            "maxItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "topics"
+        ],
+        "type": "object"
+      },
       "Health": {
         "properties": {
           "ok": {
@@ -143,9 +211,43 @@
         ],
         "type": "object"
       },
+      "Input.EventTopics": {
+        "additionalProperties": false,
+        "properties": {
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/Input.Topic"
+            },
+            "maxItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "topics"
+        ],
+        "type": "object"
+      },
+      "Input.Topic": {
+        "enum": [
+          "account"
+        ],
+        "type": "string"
+      },
+      "RefetchReason": {
+        "enum": [
+          "cursor_expired"
+        ],
+        "type": "string"
+      },
       "RequestId": {
         "$ref": "#/components/schemas/V7",
         "description": "A request correlation identifier."
+      },
+      "Topic": {
+        "enum": [
+          "account"
+        ],
+        "type": "string"
       },
       "V7": {
         "format": "uuid",
@@ -170,6 +272,119 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/events": {
+      "get": {
+        "operationId": "OpenEvents",
+        "parameters": [
+          {
+            "description": "Exclusive instance sequence. An expired cursor produces a named refetch event.",
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "pattern": "^(0|[1-9][0-9]{0,18})$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPayload"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "EventsRead",
+        "x-braid-body-cap": 0,
+        "x-braid-deadline-ms": 2000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/events/{stream_id}/topics": {
+      "post": {
+        "operationId": "ReplaceEventTopics",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stream_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "An optional retry key for the same write.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input.EventTopics"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventTopics"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "EventsRead",
+        "x-braid-body-cap": 128,
+        "x-braid-csrf-required": true,
+        "x-braid-deadline-ms": 2000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "Health",

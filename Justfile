@@ -41,6 +41,7 @@ dst-seed:
     cargo test --locked -p braid-api --lib op_1_admission_
     cargo test --locked -p braid-api --lib dst_session_wire_
     cargo test --locked -p braid-api --lib setup::tests::dst_d48_
+    cargo test --locked -p braid-api --test live_events dst_live_events_over_simulated_http
     cargo test --locked -p braid-sim --test live_events
     cargo test --locked -p braid-db-mem --test conformance simulated_m0_interleavings
     cargo test --locked -p braid-sim --test outbox crash_replays_commits_and_effects_without_a_checkpoint -- --exact
@@ -67,6 +68,7 @@ adv:
     cargo test --locked -p braid-api --lib wa_7_
     cargo test --locked -p braid-api --lib ad_4_
     cargo test --locked -p braid-api --test http_transport
+    cargo test --locked -p braid-api --test live_events
 
 load-constrained: (_pending-suite "LOAD-constrained" "No constrained load suite is wired (BRA-52, BRA-59).")
 

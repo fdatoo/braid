@@ -115,7 +115,7 @@ fn operation(
             "200": {
                 "description": "Success.",
                 "headers": request_id_header(),
-                "content": json_content((spec.response_schema)(outputs)),
+                "content": response_content(spec, outputs),
             },
             "default": { "$ref": "#/components/responses/ApiError" },
             "429": { "$ref": "#/components/responses/RateLimited" },
@@ -163,6 +163,15 @@ fn path_parameters(path: &str) -> Vec<Value> {
 
 fn parameters(spec: &RouteSpec) -> Vec<Value> {
     let mut parameters = path_parameters(spec.path);
+    if spec.server_sent_events {
+        parameters.push(json!({
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "description": "Exclusive instance sequence. An expired cursor produces a named refetch event.",
+            "schema": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$" },
+        }));
+    }
     if spec.cursor_paged {
         parameters.extend([
             json!({
@@ -207,6 +216,16 @@ fn security(authentication: Authentication) -> Value {
         Authentication::Public => json!([]),
         Authentication::Optional => json!([{}, {"bearer": []}, {"session": []}]),
         Authentication::Required => json!([{"bearer": []}, {"session": []}]),
+        Authentication::WebSession => json!([{"session": []}]),
+    }
+}
+
+fn response_content(spec: &RouteSpec, outputs: &mut SchemaGenerator) -> Value {
+    let schema = (spec.response_schema)(outputs);
+    if spec.server_sent_events {
+        json!({ "text/event-stream": { "schema": schema } })
+    } else {
+        json_content(schema)
     }
 }
 

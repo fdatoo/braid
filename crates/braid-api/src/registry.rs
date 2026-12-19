@@ -5,6 +5,7 @@ pub(crate) mod tests;
 use crate::{http::SessionHeaders, request_meta::RequestMetadata, route_macro};
 use braid_authz::{Action, Decision, Principal, Resource, Target, decide, visible_result};
 use braid_db::Db;
+use braid_outbox::live::Stream;
 use braid_types::{Actor, ErrorCode};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
@@ -61,6 +62,8 @@ pub enum Authentication {
     Optional,
     /// A credential is required in addition to live authorization.
     Required,
+    /// An authenticated browser session is required.
+    WebSession,
 }
 
 /// CSRF policy recorded in the route declaration.
@@ -223,6 +226,8 @@ pub struct RouteSpec {
     pub cursor_paged: bool,
     /// The operation requires a version in `If-Match`.
     pub requires_if_match: bool,
+    /// The response is a server-sent event stream, not a JSON document.
+    pub server_sent_events: bool,
     /// Rust JSON body type name, or `None` for an empty body.
     pub request_type: Option<fn() -> &'static str>,
     pub(crate) request_schema: Option<fn(&mut SchemaGenerator) -> Schema>,
@@ -248,19 +253,27 @@ fn check_request(spec: &RouteSpec, request: &Request<'_>) -> Result<(), ErrorCod
 }
 
 pub(crate) fn require_credentials(spec: &RouteSpec, actor: &Actor) -> Result<(), ErrorCode> {
-    if spec.authentication == Authentication::Required && *actor == Actor::Anonymous {
-        return Err(ErrorCode::Unauthenticated);
+    match spec.authentication {
+        Authentication::Required if *actor == Actor::Anonymous => Err(ErrorCode::Unauthenticated),
+        Authentication::WebSession if !matches!(actor, Actor::User { .. }) => {
+            Err(ErrorCode::Unauthenticated)
+        }
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+pub(crate) enum Reply {
+    Json(RouteResponse),
+    Events(Stream),
 }
 
 /// A loaded domain value and the trusted facts from the same lookup. For a
 /// concealable resource, supply the read action and facts for the narrowest
 /// visibility boundary. Use `None` only for a target whose existence is public.
-struct Loaded<'a, T> {
-    value: T,
-    resource: Resource<'a>,
-    visibility: Option<(Action, Resource<'a>)>,
+pub(crate) struct Loaded<'a, T> {
+    pub(crate) value: T,
+    pub(crate) resource: Resource<'a>,
+    pub(crate) visibility: Option<(Action, Resource<'a>)>,
 }
 
 fn authorize<T>(actor: &Actor, action: Action, loaded: &Loaded<'_, T>) -> Result<(), ErrorCode> {
@@ -277,7 +290,7 @@ fn authorize<T>(actor: &Actor, action: Action, loaded: &Loaded<'_, T>) -> Result
     }
 }
 
-struct NoBody;
+pub(crate) struct NoBody;
 
 #[cfg(test)]
 struct Replay<'a> {
@@ -343,6 +356,35 @@ route_macro::routes! {
         body_cap: 0,
         handle: health,
         replay: health_fixture,
+    }
+    OpenEvents {
+        Get "/api/v1/events";
+        action: Action::EventsRead,
+        auth: Authentication::WebSession,
+        load: viewer = crate::events::load_viewer,
+        body: empty,
+        response: crate::events::EventPayload,
+        stream: Stream,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(2),
+        body_cap: 0,
+        handle: crate::events::open,
+        event_service: events,
+        replay: tests::open_events_fixture,
+    }
+    ReplaceEventTopics {
+        Post "/api/v1/events/{stream_id}/topics";
+        action: Action::EventsRead,
+        auth: Authentication::WebSession,
+        load: viewer = crate::events::load_subscription,
+        body: json(crate::events::EventTopics),
+        response: crate::events::EventTopics,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(2),
+        body_cap: 128,
+        handle: crate::events::replace,
+        event_service: events,
+        replay: tests::replace_topics_fixture,
     }
     #[cfg(test)]
     TestEdit {

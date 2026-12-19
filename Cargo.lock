@@ -119,6 +119,7 @@ dependencies = [
  "braid-authz",
  "braid-db",
  "braid-db-mem",
+ "braid-outbox",
  "braid-rt",
  "braid-types",
  "bytes",

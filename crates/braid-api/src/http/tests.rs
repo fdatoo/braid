@@ -11,6 +11,10 @@ use crate::{
 use braid_authz::Principal;
 use braid_db::{Db, PageLimit, PageRequest as DbPageRequest};
 use braid_db_mem::MemDb;
+use braid_outbox::{
+    Wake,
+    live::{Cursor, Live},
+};
 use braid_rt::{Clock, Rng, Runtime};
 use braid_types::{Actor, ApiError, ErrorCode, RequestId, UserId};
 use bytes::Bytes;
@@ -89,16 +93,30 @@ async fn respond(
     auth: &TestAuth,
     request: Request<Full<Bytes>>,
 ) -> (StatusCode, HeaderMap, Bytes) {
+    respond_with_live(rt, db, auth, request, &Live::new(Wake::default())).await
+}
+
+async fn respond_with_live(
+    rt: &SimRuntime,
+    db: &MemDb,
+    auth: &TestAuth,
+    request: Request<Full<Bytes>>,
+    live: &Live,
+) -> (StatusCode, HeaderMap, Bytes) {
     let app = App {
         rt,
         services: Services { db },
         verifier: auth,
         limiter: Limiter::new(RateLimits::default()),
+        live,
     };
     let id: RequestId = FIXTURE_ID.parse().unwrap();
     let peer: SocketAddr = "127.0.0.1:26000".parse().unwrap();
     let matched = match_request(&request);
-    let (parts, payload) = app.respond(id, peer, matched, request).await.into_parts();
+    let (parts, payload) = app
+        .respond(id, peer, matched, request, None)
+        .await
+        .into_parts();
     (
         parts.status,
         parts.headers,
@@ -145,6 +163,7 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
             rt: &rt,
             services: Services { db: &db },
             verifier: &verifier,
+            live: &Live::new(Wake::default()),
             limiter: Limiter::new(RateLimits {
                 anonymous: low,
                 read: low,
@@ -171,7 +190,7 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
             }
             let request = request.body(Full::new(Bytes::from_static(body))).unwrap();
             let route = match_request(&request);
-            app.respond(FIXTURE_ID.parse().unwrap(), peer, route, request)
+            app.respond(FIXTURE_ID.parse().unwrap(), peer, route, request, None)
         };
         let post = |path, peer, body| send(http::Method::POST, path, peer, None::<&str>, body);
         let page = |peer, credential| {
@@ -255,6 +274,11 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
             .map(|r| r.spec())
             .filter(|spec| spec.path.starts_with("/api/v1/") && spec.request_type.is_some())
         {
+            if route.path == "/api/v1/events/{stream_id}/topics" {
+                check_topic_form(&rt).await;
+                exercised += 1;
+                continue;
+            }
             assert_eq!(
                 route.path, EDIT_TEMPLATE,
                 "add a form fixture for {}",
@@ -290,6 +314,52 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
         }
         assert!(exercised > 0);
     });
+}
+
+async fn check_topic_form(rt: &SimRuntime) {
+    let live = Live::new(Wake::default());
+    let db = MemDb::new(rt.clone());
+    let owner: UserId = OWNER.parse().unwrap();
+    let id: RequestId = FIXTURE_ID.parse().unwrap();
+    let _stream = live
+        .open(&db, id.into(), owner, Cursor::Fresh)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/events/{id}/topics");
+    let auth = TestAuth(Some(owner));
+    let post = |body: &'static str| {
+        respond_with_live(
+            rt,
+            &db,
+            &auth,
+            Request::post(&path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Full::new(Bytes::from_static(body.as_bytes())))
+                .unwrap(),
+            &live,
+        )
+    };
+    let (status, _, body) = post(r#"{"topics":["account"]}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, r#"{"topics":["account"]}"#);
+    for invalid in [
+        r#"["account"]"#,
+        r#"{"topics":"account"}"#,
+        r#"{"topics":["account"],"topics":[]}"#,
+        r#"{"topics":[],"topic\u0073":[]}"#,
+        r#"{"topics":[],"extra":1}"#,
+        r#"{"topics":[["account"]]}"#,
+        r#"{"topics":null}"#,
+        r#"{"topics":[{"kind":"account"}]}"#,
+        r#"{}"#,
+    ] {
+        let (status, _, body) = post(invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+        assert_eq!(
+            serde_json::from_slice::<ApiError>(&body).unwrap().code,
+            ErrorCode::InvalidRequest
+        );
+    }
 }
 
 #[test]

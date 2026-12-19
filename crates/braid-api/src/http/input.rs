@@ -1,7 +1,8 @@
 use crate::request_meta::{
     DEFAULT_PAGE_SIZE, IdempotencyKey, MAX_CURSOR_BYTES, PageRequest, Version,
 };
-use braid_db::{PageLimit, WebSessionClient};
+use braid_db::{OutboxSeq, PageLimit, WebSessionClient};
+use braid_outbox::live::Cursor;
 use braid_types::ErrorCode;
 use http::{HeaderMap, HeaderValue, header};
 use std::borrow::Cow;
@@ -14,6 +15,22 @@ pub(super) fn device_description(headers: &HeaderMap) -> Option<&str> {
     let value = unique_header(headers, &header::USER_AGENT).ok()??;
     let description = str::from_utf8(value.as_bytes()).ok()?;
     Some(&description[..description.floor_char_boundary(WebSessionClient::MAX_DEVICE_BYTES)])
+}
+
+pub(super) fn event_cursor(headers: &HeaderMap) -> Result<Cursor, ErrorCode> {
+    let Some(value) = unique_header(headers, &header::HeaderName::from_static("last-event-id"))?
+    else {
+        return Ok(Cursor::Fresh);
+    };
+    let text = value.to_str().map_err(|_| INVALID)?;
+    if text == "0" {
+        return Ok(Cursor::After(None));
+    }
+    if text.len() > 19 || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(INVALID);
+    }
+    let seq = text.parse().ok().and_then(OutboxSeq::new).ok_or(INVALID)?;
+    Ok(Cursor::After(Some(seq)))
 }
 
 pub(super) fn idempotency_key(
