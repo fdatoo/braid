@@ -3,10 +3,11 @@
 
 use crate::credentials::{self, CredentialKind, CredentialSubject, MintedCredential};
 use braid_db::{
-    AccountStatus, EncryptedTotpSecret, RecoveryCodeHash, TotpEnrollment, User, VerifiedTotpStep,
+    AccountStatus, EncryptedTotpSecret, IssuedCredential, NewRecoveryCode, RecoveryCodeHash,
+    TotpEnrollment, User, VerifiedTotpStep,
 };
 use braid_rt::Rng;
-use braid_types::{Timestamp, UserId};
+use braid_types::{RecoveryCodeId, Timestamp, UserId};
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
@@ -107,7 +108,7 @@ impl TotpService {
         };
         step.expires_at = step.expires_at.min(pending.expires_at);
 
-        let (recovery_codes, issuance) = mint_recovery_codes(account.id, rng)?;
+        let (recovery_codes, issuance) = mint_recovery_codes(account.id, now, rng)?;
         Ok(Some((
             TotpEnrollment {
                 secret: EncryptedTotpSecret::from_ciphertext(pending.secret.as_ciphertext().into()),
@@ -278,9 +279,10 @@ pub fn recovery_code_hash(code: &str) -> Option<RecoveryCodeHash> {
 
 fn mint_recovery_codes(
     user: UserId,
+    now: Timestamp,
     rng: &impl Rng,
-) -> Result<(Vec<RecoveryCodeHash>, RecoveryCodes), TotpError> {
-    let mut hashes = Vec::<RecoveryCodeHash>::with_capacity(RECOVERY_COUNT);
+) -> Result<(Vec<NewRecoveryCode>, RecoveryCodes), TotpError> {
+    let mut rows = Vec::<NewRecoveryCode>::with_capacity(RECOVERY_COUNT);
     let mut issuance = Vec::with_capacity(RECOVERY_COUNT);
     for _ in 0..RECOVERY_COUNT {
         let minted = credentials::mint(
@@ -290,14 +292,27 @@ fn mint_recovery_codes(
             rng,
         )
         .map_err(TotpError::Entropy)?;
-        let hash = RecoveryCodeHash::from_bytes(*minted.stored().digest().as_bytes());
-        if hashes.iter().any(|other| hash.ct_eq(other)) {
+        let mut entropy = [0; 10];
+        rng.fill_bytes(&mut entropy).map_err(TotpError::Entropy)?;
+        let id = RecoveryCodeId::from_timestamp(now, entropy).map_err(|_| TotpError::Clock)?;
+        let stored = minted.stored();
+        let hash = RecoveryCodeHash::from_bytes(*stored.digest().as_bytes());
+        if rows
+            .iter()
+            .any(|prior| prior.id == id || prior.issued.hash.ct_eq(&hash))
+        {
             return Err(TotpError::DuplicateRecoveryCode);
         }
-        hashes.push(hash);
+        rows.push(NewRecoveryCode {
+            id,
+            issued: IssuedCredential {
+                hash,
+                display_hint: stored.metadata().display_hint,
+            },
+        });
         issuance.push(minted);
     }
-    Ok((hashes, RecoveryCodes(issuance)))
+    Ok((rows, RecoveryCodes(issuance)))
 }
 
 /// Infrastructure or preparation failure, distinct from a rejected code.
@@ -311,7 +326,7 @@ pub enum TotpError {
     Storage,
     /// The wall clock or proof window falls outside the supported time range.
     Clock,
-    /// Entropy produced duplicate recovery codes. Nothing may be issued.
+    /// Entropy produced duplicate recovery code identifiers or digests.
     DuplicateRecoveryCode,
 }
 

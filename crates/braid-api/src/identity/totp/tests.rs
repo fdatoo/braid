@@ -237,18 +237,24 @@ fn recovery_codes_match_the_shared_format_and_only_the_recovery_purpose() {
         .unwrap();
     assert_eq!(codes.iter().len(), 10);
     assert_eq!(enrollment.recovery_codes.len(), 10);
-    for (i, (code, hash)) in codes.iter().zip(&enrollment.recovery_codes).enumerate() {
+    for (i, (code, row)) in codes.iter().zip(&enrollment.recovery_codes).enumerate() {
         let hex = code.strip_prefix("brd_recovery_").unwrap();
         assert_eq!(hex.len(), 64);
         assert!(
             hex.bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         );
+        let hash = &row.issued.hash;
         assert!(hash.ct_eq(&recovery_code_hash(code).unwrap()));
+        assert_eq!(hex::encode(row.issued.display_hint), hex[..8]);
+        let meta = codes.0[i].stored().metadata();
+        assert_eq!(meta.subject, CredentialSubject::Account(user.id));
+        assert_eq!(meta.kind, CredentialKind::RecoveryCode);
+        assert!(meta.expires_at.is_none());
         assert!(
             enrollment.recovery_codes[..i]
                 .iter()
-                .all(|other| !hash.ct_eq(other))
+                .all(|other| other.id != row.id && !hash.ct_eq(&other.issued.hash))
         );
         for &kind in CredentialKind::ALL {
             if kind != CredentialKind::RecoveryCode {
@@ -275,10 +281,17 @@ fn ad_5_writer_spends_confirmation_and_only_grants_one_session_for_the_next_step
         let session = |n| NewWebSession {
             id: WebSessionId::from_timestamp(at(0), [n; 10]).unwrap(),
             hash: WebSessionHash::from_bytes([n; 32]),
+            display_hint: [n; 4],
         };
-        db.rotate_setup_token(request, SetupTokenHash::from_bytes([1; 32]))
-            .await
-            .unwrap();
+        db.rotate_setup_token(
+            request,
+            IssuedCredential {
+                hash: SetupTokenHash::from_bytes([1; 32]),
+                display_hint: [1; 4],
+            },
+        )
+        .await
+        .unwrap();
         db.create_first_admin(
             request,
             SetupTokenHash::from_bytes([1; 32]),
