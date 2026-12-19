@@ -4,8 +4,8 @@ use braid_db::{
     LoginKey, Mutation, NewUser, NewWebSession, OutboxEvent, OutboxSeq, Page, PageRequest, Passkey,
     PasskeyId, PasskeyProof, PasskeyState, PasswordAttempt, PasswordHash, PasswordProof,
     PasswordStart, PasswordStatus, PendingPasswordHash, RecoveryCodeHash, Request, SetupTokenHash,
-    SignInAttempt, SignInOutcome, SubscriberId, TotpEnrollment, TotpRemovalProof, User,
-    VerifiedTotpStep, Versioned, WebSession, WebSessionHash,
+    SignInAttempt, SignInMethod, SignInOutcome, SubscriberId, TotpEnrollment, TotpRemovalProof,
+    User, VerifiedTotpStep, Versioned, WebSession, WebSessionHash,
 };
 use braid_types::{Timestamp, UserId, WebSessionId};
 
@@ -97,6 +97,13 @@ impl Db for SqliteDb {
     ) -> Result<Committed<PasswordStatus>, DbError> {
         self.write(move |tx, now| sign_in::record_password_failure(tx, now, request, attempt))
             .await
+    }
+
+    async fn record_password_denial(&self, request: Request) -> Result<Committed<()>, DbError> {
+        self.write(move |tx, now| {
+            sign_in::record_denial(tx, now, request, SignInMethod::Password, ())
+        })
+        .await
     }
 
     async fn set_password(

@@ -435,6 +435,25 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
     });
 }
 
+#[test]
+fn password_denial_rolls_back_outbox_when_audit_insert_fails() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        execute_test_sql(&db, "CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
+        assert!(matches!(db.record_password_denial(request(1)).await, Err(DbError::Storage(_))));
+        assert!(db.list_audit(page(None, 10)).await.unwrap().items.is_empty());
+        assert!(db.read_outbox(page(None, 10)).await.unwrap().items.is_empty());
+        execute_test_sql(&db, "DROP TRIGGER fail_audit").await;
+
+        let committed = db.record_password_denial(request(2)).await.unwrap();
+        assert_eq!(committed.seq.get(), 1);
+        assert!(!db.is_claimed().await.unwrap());
+        assert_eq!(db.list_audit(page(None, 10)).await.unwrap().items.len(), 1);
+        assert_eq!(db.read_outbox(page(None, 10)).await.unwrap().items.len(), 1);
+    });
+}
+
 fn pending_hash(n: u8) -> PendingPasswordHash {
     PendingPasswordHash::from_bytes([n; 32])
 }

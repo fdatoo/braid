@@ -243,7 +243,7 @@ pub(crate) fn audited_sign_in<P>(
     record_denial(tx, now, request, method, outcome)
 }
 
-fn record_denial<T>(
+pub(crate) fn record_denial<T>(
     tx: &Transaction<'_>,
     now: Timestamp,
     request: Request,
