@@ -96,11 +96,21 @@ fn replay(seed: u64, draw_entropy: bool) -> (Vec<u8>, u64, String) {
 fn replay_hash_and_output_are_seeded() {
     let run = replay(42, false);
     assert_eq!(run.1, 0xcaed_c7e5_9245_41e2);
-    assert_eq!(run, replay(42, false));
-    assert_eq!(run, replay(42, true), "shell entropy perturbed scheduling");
     let different = replay(43, false);
     assert_ne!(run.0, different.0);
     assert_ne!(run.1, different.1);
+    let seed = match std::env::var("BRAID_SEED") {
+        Ok(value) => value.parse().expect("BRAID_SEED must be a u64"),
+        Err(std::env::VarError::NotPresent) => 42,
+        Err(error) => panic!("invalid BRAID_SEED: {error}"),
+    };
+    let run = replay(seed, false);
+    assert_eq!(run, replay(seed, false), "seed {seed}");
+    assert_eq!(
+        run,
+        replay(seed, true),
+        "shell entropy perturbed seed {seed}"
+    );
     let mut arrived = run.0;
     arrived.sort_unstable();
     assert_eq!(arrived, [0, 0, 1, 1, 2, 2, 3, 3]);

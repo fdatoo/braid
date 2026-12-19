@@ -15,7 +15,7 @@ macos: build rust
 deny:
     cargo deny --locked check
 
-dst: (_pending-suite "DST" "No simulator workload is wired (BRA-31, BRA-58). This job exercises only the seed harness.")
+dst: (_pending-suite "DST" "Runtime replay only. Whole-system workloads are pending (BRA-31, BRA-58).")
     python3 -B -m unittest discover -s scripts -p test_dst.py
     python3 scripts/dst.py just dst-seed
 
@@ -23,7 +23,7 @@ replay $seed:
     python3 scripts/dst.py --seed "$seed" just dst-seed
 
 dst-seed:
-    @echo "DST workload not present yet (seed $BRAID_SEED)."
+    cargo test --locked -p rt-sim --test simulation replay_hash_and_output_are_seeded -- --exact
 
 pbt: (_pending-suite "PBT" "No property test suite is wired (BRA-17, BRA-26).")
 

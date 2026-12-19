@@ -9,7 +9,7 @@ the `Justfile`, so the same entry points run locally.
 | `just rust` | Formatting, Clippy, runtime and TLS fixtures, and workspace tests. CI runs this on Linux x86-64 and arm64. |
 | `just macos` | Workspace build followed by the same Rust checks on macOS, including platform-specific code. |
 | `just deny` | `cargo deny` checks, including RustSec advisories. There are no advisory exceptions. |
-| `just dst` | Seed runner regression tests followed by fixed and fresh seed dispatch. No simulator workload yet. |
+| `just dst` | Seed runner regression tests and runtime replay with fixed and fresh seeds. |
 | `just pbt`, `just diff`, `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |
 | `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
 
@@ -22,8 +22,9 @@ Linux with `CI=true`, it also installs Chromium's system dependencies.
 `BRAID_FRESH_SEEDS` to override the fresh count. The first failure stops the run,
 prints the seed and writes the replay command to the CI job summary. Run
 `just replay <seed>` to use the same `dst-seed` recipe with just that seed.
-`dst-seed` currently only reports the seed. When the simulator workload lands,
-wire it into that recipe and read `BRAID_SEED` as an unsigned 64-bit integer.
+`dst-seed` compares scheduler traces and channel output for repeated runs
+with the same `BRAID_SEED`, including a run with extra entropy draws.
+This checks the runtime, not the whole server.
 
 ## Pending correctness suites
 
