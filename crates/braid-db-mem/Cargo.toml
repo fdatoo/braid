@@ -11,7 +11,9 @@ braid-rt.workspace = true
 braid-types.workspace = true
 
 [dev-dependencies]
+braid-db = { path = "../braid-db", features = ["conformance"] }
 rt-sim = { path = "../braid-rt/rt-sim" }
+rt-tokio = { path = "../braid-rt/rt-tokio" }
 
 [lints]
 workspace = true

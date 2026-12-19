@@ -1,0 +1,288 @@
+//! Backend-independent M0 database contract tests.
+//!
+//! Call the runners from backend integration tests. Each factory opens a fresh
+//! logical database at its normal schema version, using the supplied clock for
+//! domain time. The caller owns any scratch space and the executor. Use the
+//! real in-memory adapter as the separate reference for the generated workload.
+
+mod concurrency;
+mod redemption;
+mod sequential;
+
+pub use concurrency::concurrent_m0_operations;
+pub use redemption::{
+    ad_5_concurrent_invite, ad_5_concurrent_recovery_code, ad_5_concurrent_totp_step,
+};
+pub use sequential::pbt_m0_operations;
+
+use crate::*;
+use braid_rt::{Clock, Runtime, broadcast};
+use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
+use std::{
+    net::Ipv4Addr,
+    num::{NonZeroU16, NonZeroUsize},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, AtomicUsize, Ordering},
+    },
+};
+
+const NOW: i64 = 1_700_000_000;
+
+/// Writer clock passed to the factory. The suite controls its wall time;
+/// monotonic time comes from the test runtime.
+#[derive(Clone)]
+pub struct TestClock {
+    wall: Arc<AtomicI64>,
+    monotonic: Arc<dyn Clock>,
+}
+
+impl TestClock {
+    fn new(rt: &impl Runtime) -> Self {
+        Self {
+            wall: Arc::new(AtomicI64::new(NOW)),
+            monotonic: Arc::new(rt.clone()),
+        }
+    }
+
+    fn set(&self, seconds: i64) {
+        self.wall.store(seconds, Ordering::SeqCst);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        time(self.wall.load(Ordering::SeqCst))
+    }
+
+    fn monotonic_micros(&self) -> u64 {
+        self.monotonic.monotonic_micros()
+    }
+}
+
+// SplitMix64. The workload stream is separate from runtime scheduling and
+// never used for credentials outside these fixtures.
+struct Seed(u64);
+
+impl Seed {
+    fn pick(&mut self, count: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % count as u64) as usize
+    }
+}
+
+fn time(seconds: i64) -> Timestamp {
+    Timestamp::from_unix_micros(seconds * 1_000_000)
+}
+
+fn entropy(id: u64) -> [u8; 10] {
+    let mut bytes = [0; 10];
+    bytes[2..].copy_from_slice(&id.to_be_bytes());
+    bytes
+}
+
+fn request(id: u64) -> Request {
+    Request {
+        id: RequestId::from_timestamp(time(NOW), entropy(id)).unwrap(),
+    }
+}
+
+fn user_id(id: u64) -> UserId {
+    UserId::from_timestamp(time(NOW), entropy(id)).unwrap()
+}
+
+fn session_id(id: u64) -> WebSessionId {
+    WebSessionId::from_timestamp(time(NOW), entropy(id)).unwrap()
+}
+
+fn mutation(id: u64) -> Mutation {
+    Mutation {
+        actor: Actor::Braid {
+            component: BraidComponent::Settings,
+        },
+        request: request(id),
+    }
+}
+
+fn admin_mutation(id: u64) -> Mutation {
+    Mutation {
+        actor: Actor::User { user: user_id(1) },
+        request: request(id),
+    }
+}
+
+fn login(id: u64) -> LoginKey {
+    LoginKey::new(&format!("user-{id}")).unwrap()
+}
+
+fn alias(id: u64) -> LoginKey {
+    LoginKey::new(&format!("user-{id}@example.test")).unwrap()
+}
+
+fn new_user(id: u64) -> NewUser {
+    NewUser {
+        id: user_id(id),
+        username: login(id),
+        email: Some(alias(id)),
+        password: password(id),
+    }
+}
+
+fn password(value: u64) -> PasswordHash {
+    PasswordHash::from_phc(format!("opaque fixture {value}"))
+}
+
+fn session_hash(id: u64) -> WebSessionHash {
+    let mut hash = [0; 32];
+    hash[..8].copy_from_slice(&id.to_be_bytes());
+    WebSessionHash::from_bytes(hash)
+}
+
+fn session(id: u64) -> NewWebSession {
+    NewWebSession {
+        id: session_id(id),
+        hash: session_hash(id),
+    }
+}
+
+fn attempt(user: u64, source: u8) -> PasswordAttempt {
+    PasswordAttempt::new(login(user), Ipv4Addr::new(192, 0, 2, source).into())
+}
+
+fn proof(user: u64, version: u64, source: u8, until: i64) -> PasswordProof {
+    PasswordProof {
+        user: user_id(user),
+        auth_version: version,
+        attempt: attempt(user, source),
+        expires_at: time(until),
+    }
+}
+
+fn totp(step: u64) -> VerifiedTotpStep {
+    VerifiedTotpStep {
+        step,
+        valid_from: time(NOW - 1),
+        expires_at: time(NOW + 30),
+    }
+}
+
+fn enrollment() -> TotpEnrollment {
+    TotpEnrollment {
+        secret: EncryptedTotpSecret::from_ciphertext(vec![1, 2, 3]),
+        confirmed_step: totp(10),
+        recovery_codes: vec![recovery(1), recovery(2)],
+    }
+}
+
+fn recovery(code: u8) -> RecoveryCodeHash {
+    RecoveryCodeHash::from_bytes([code; 32])
+}
+
+fn setup_token(token: u8) -> SetupTokenHash {
+    SetupTokenHash::from_bytes([token; 32])
+}
+
+fn invite_token(token: u8) -> InviteTokenHash {
+    InviteTokenHash::from_bytes([token; 32])
+}
+
+fn seq(position: i64) -> OutboxSeq {
+    OutboxSeq::new(position).unwrap()
+}
+
+fn page<C>(after: Option<C>, size: u16) -> PageRequest<C> {
+    PageRequest {
+        after,
+        limit: PageLimit::new(size).unwrap(),
+    }
+}
+
+fn settings(value: u64) -> InstanceSettings {
+    InstanceSettings {
+        public_url: format!("https://forge-{value}.example.test"),
+        ssh_host: format!("ssh-{value}.example.test"),
+        ssh_port: NonZeroU16::new(2222).unwrap(),
+        content_origin: (value % 2 == 1).then(|| "https://content.example.test".into()),
+    }
+}
+
+async fn outbox_since(db: &impl Db, mut after: Option<OutboxSeq>) -> Vec<OutboxEvent> {
+    let mut out = Vec::new();
+    loop {
+        let result = db.read_outbox(page(after, 7)).await.unwrap();
+        assert!(result.items.len() <= 7, "outbox page exceeds the limit");
+        let has_items = !result.items.is_empty();
+        for event in result.items {
+            let previous = after.map_or(0, OutboxSeq::get);
+            assert_eq!(event.seq.get(), previous + 1, "outbox is not gapless");
+            after = Some(event.seq);
+            out.push(event);
+        }
+        match result.next {
+            None => return out,
+            Some(next) => assert_eq!(Some(next), after.filter(|_| has_items)),
+        }
+    }
+}
+
+async fn audit_since(db: &impl Db, mut after: Option<OutboxSeq>) -> Vec<AuditEntry> {
+    let mut out = Vec::new();
+    loop {
+        let result = db.list_audit(page(after, 5)).await.unwrap();
+        assert!(result.items.len() <= 5, "audit page exceeds the limit");
+        let has_items = !result.items.is_empty();
+        for entry in result.items {
+            assert!(Some(entry.seq) > after, "audit is not in sequence order");
+            after = Some(entry.seq);
+            out.push(entry);
+        }
+        match result.next {
+            None => return out,
+            Some(next) => assert_eq!(Some(next), after.filter(|_| has_items)),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Call<T> {
+    invoked: usize,
+    returned: usize,
+    value: T,
+}
+
+/// Spawn all calls before releasing them. Each invocation/response pair
+/// records actual order on this executor, not order in the input vector.
+async fn race_calls<F: Future<Output: Send> + Send + 'static>(
+    rt: &impl Runtime,
+    calls: impl IntoIterator<Item = F>,
+) -> Vec<Call<F::Output>> {
+    let tick = Arc::new(AtomicUsize::new(0));
+    let start = broadcast::channel(NonZeroUsize::MIN);
+    let handles: Vec<_> = calls
+        .into_iter()
+        .map(|call| {
+            let mut wait = start.subscribe();
+            let tick = tick.clone();
+            rt.spawn(async move {
+                wait.recv().await.unwrap();
+                let invoked = tick.fetch_add(1, Ordering::SeqCst);
+                let value = call.await;
+                let returned = tick.fetch_add(1, Ordering::SeqCst);
+                Call {
+                    invoked,
+                    returned,
+                    value,
+                }
+            })
+        })
+        .collect();
+    assert!(start.publish(()));
+    let mut history = Vec::with_capacity(handles.len());
+    for handle in handles {
+        history.push(handle.join().await.unwrap());
+    }
+    history
+}

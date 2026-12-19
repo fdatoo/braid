@@ -1,0 +1,89 @@
+//! Runs the shared database suite against the in-memory adapter.
+
+use braid_db::conformance::{self, TestClock};
+use braid_db_mem::MemDb;
+use braid_rt::Runtime;
+use rt_sim::{Simulation, Step};
+use rt_tokio::Executor;
+
+async fn open(clock: TestClock) -> MemDb {
+    MemDb::new(clock)
+}
+
+fn seeds() -> Vec<u64> {
+    match std::env::var("BRAID_SEED") {
+        Ok(seed) => vec![
+            seed.parse()
+                .expect("BRAID_SEED must be an unsigned integer"),
+        ],
+        Err(std::env::VarError::NotPresent) => vec![0, 1, 7, 42, 43, 97, 170, u64::MAX],
+        Err(error) => panic!("invalid BRAID_SEED: {error}"),
+    }
+}
+
+#[test]
+fn pbt_m0_operations() {
+    let executor = Executor::new().unwrap();
+    for seed in seeds() {
+        executor.block_on(conformance::pbt_m0_operations(
+            &executor.handle(),
+            open,
+            open,
+            seed,
+        ));
+    }
+}
+
+#[test]
+fn concurrent_m0_operations() {
+    let executor = Executor::new().unwrap();
+    for seed in seeds() {
+        executor.block_on(conformance::concurrent_m0_operations(
+            &executor.handle(),
+            open,
+            seed,
+        ));
+    }
+}
+
+#[test]
+fn simulated_m0_interleavings() {
+    for seed in seeds() {
+        let mut sim = Simulation::new(seed);
+        let rt = sim.runtime();
+        rt.clone().spawn_detached(async move {
+            conformance::concurrent_m0_operations(&rt, open, seed).await;
+        });
+        let outcome = (0..1_000)
+            .map(|_| sim.step())
+            .find(|step| matches!(step, Step::Complete | Step::Stalled));
+        assert_eq!(outcome, Some(Step::Complete), "seed {seed}");
+    }
+}
+
+#[test]
+fn ad_5_concurrent_totp_step() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::ad_5_concurrent_totp_step(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
+fn ad_5_concurrent_recovery_code() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::ad_5_concurrent_recovery_code(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
+fn ad_5_concurrent_invite() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::ad_5_concurrent_invite(
+        &executor.handle(),
+        open,
+    ));
+}

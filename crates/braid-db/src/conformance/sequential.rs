@@ -1,0 +1,566 @@
+use super::*;
+
+// Evaluate the same owned inputs twice without adding Clone or Debug to the
+// credential types in the port. Compare non-opaque results, including errors.
+macro_rules! same {
+    ($pair:expr, |$db:ident| $call:expr) => {{
+        let expected = {
+            let $db = &$pair.reference;
+            domain($call)
+        };
+        let actual = {
+            let $db = &$pair.backend;
+            domain($call)
+        };
+        assert_eq!(actual, expected, "{}", stringify!($call));
+        actual
+    }};
+}
+
+/// Compares a seeded M0 workload against a separate, fresh reference database.
+/// The seed determines operation order, key contention, and fixture contents.
+/// Use the in-memory adapter as the reference. Physical schema versions are
+/// backend-specific, so the suite checks that they are readable and stable.
+///
+/// Panics on the first mismatch. The failing seed and operation are printed.
+pub async fn pbt_m0_operations<B: Db, R: Db>(
+    rt: &impl Runtime,
+    backend: impl AsyncFn(TestClock) -> B,
+    reference: impl AsyncFn(TestClock) -> R,
+    seed: u64,
+) {
+    eprintln!("M0 sequence seed {seed}");
+    let clock = TestClock::new(rt);
+    let mut pair = Pair {
+        backend: backend(clock.clone()).await,
+        reference: reference(clock.clone()).await,
+        head: None,
+    };
+    let backend_schema = pair.backend.schema_version().await.unwrap();
+    let reference_schema = pair.reference.schema_version().await.unwrap();
+    pair.bootstrap().await;
+    pair.changes().await;
+
+    // Each lane prepares a realistic sequence on one account. Interleave
+    // lane steps with operations on instance-wide keys and consumers.
+    let mut generator = Seed(seed);
+    let mut lanes: Vec<_> = (2..6).map(|id| (id, 0)).collect();
+    let mut step = 0;
+    while !lanes.is_empty() {
+        if generator.pick(3) == 0 {
+            eprintln!("step {step}: instance");
+            pair.instance(step, &mut generator).await;
+            pair.changes().await;
+            step += 1;
+        }
+        let choice = generator.pick(lanes.len());
+        let (user, phase) = &mut lanes[choice];
+        let operation = ACCOUNT_OPERATIONS[*phase];
+        eprintln!("step {step}: user {user}, {operation:?}");
+        pair.account(*user, operation, &mut generator).await;
+        *phase += 1;
+        if *phase == ACCOUNT_OPERATIONS.len() {
+            lanes.swap_remove(choice);
+        }
+        pair.changes().await;
+        step += 1;
+    }
+    for variant in 0..12 {
+        pair.instance(step + variant, &mut generator).await;
+        pair.changes().await;
+    }
+
+    // Read with no intervening writes at the throttle deadline, then after
+    // session expiry. Changes to the injected writer clock are data, not sleeps.
+    clock.set(NOW + 15 * 60 - 1);
+    let _ = same!(pair, |db| db.password_status(&attempt(999, 1)).await);
+    clock.set(NOW + 15 * 60);
+    let _ = same!(pair, |db| db.password_status(&attempt(999, 1)).await);
+    clock.set(NOW + 30 * 24 * 60 * 60);
+    let _ = same!(pair, |db| {
+        db.lookup_web_session(session_id(1), &session_hash(1)).await
+    });
+    let _ = same!(pair, |db| db
+        .list_web_sessions(user_id(1), page(None, 1))
+        .await);
+    let _ = same!(pair, |db| {
+        db.redeem_invite(
+            request(900),
+            InviteSelector([99; 16]),
+            invite_token(99),
+            new_user(99),
+        )
+        .await
+    });
+    pair.changes().await;
+    assert_eq!(pair.backend.schema_version().await.unwrap(), backend_schema);
+    assert_eq!(
+        pair.reference.schema_version().await.unwrap(),
+        reference_schema
+    );
+
+    // Re-read the whole logs. A new write may not overwrite a visible prefix.
+    assert_eq!(
+        outbox_since(&pair.backend, None).await,
+        outbox_since(&pair.reference, None).await
+    );
+    assert_eq!(
+        audit_since(&pair.backend, None).await,
+        audit_since(&pair.reference, None).await
+    );
+}
+
+struct Pair<B, R> {
+    backend: B,
+    reference: R,
+    head: Option<OutboxSeq>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AccountOp {
+    Provision,
+    Throttle,
+    PasswordSignIn,
+    ReplacePassword,
+    EnrollTotp,
+    UseSecondFactors,
+    Passkeys,
+    RevokeSession,
+    Disable,
+}
+
+const ACCOUNT_OPERATIONS: [AccountOp; 9] = [
+    AccountOp::Provision,
+    AccountOp::Throttle,
+    AccountOp::PasswordSignIn,
+    AccountOp::ReplacePassword,
+    AccountOp::EnrollTotp,
+    AccountOp::UseSecondFactors,
+    AccountOp::Passkeys,
+    AccountOp::RevokeSession,
+    AccountOp::Disable,
+];
+
+impl<B: Db, R: Db> Pair<B, R> {
+    async fn bootstrap(&self) {
+        let _ = same!(self, |db| db.is_claimed().await);
+        let _ = same!(self, |db| db
+            .create_user(admin_mutation(1), new_user(1))
+            .await);
+        for token in [1, 2] {
+            same!(self, |db| db
+                .rotate_setup_token(request(token.into()), setup_token(token))
+                .await)
+            .unwrap();
+        }
+        let _ = same!(self, |db| {
+            db.create_first_admin(request(3), setup_token(1), new_user(1), session(1))
+                .await
+        });
+        same!(self, |db| {
+            db.create_first_admin(request(4), setup_token(2), new_user(1), session(1))
+                .await
+        })
+        .unwrap();
+        let _ = same!(self, |db| db.is_claimed().await);
+        let _ = same!(self, |db| db
+            .rotate_setup_token(request(5), setup_token(3))
+            .await);
+        let _ = same!(self, |db| {
+            db.create_first_admin(request(6), setup_token(2), new_user(9), session(9))
+                .await
+        });
+        same!(self, |db| {
+            db.issue_invite(
+                admin_mutation(7),
+                InviteSelector([99; 16]),
+                invite_token(99),
+                time(NOW + 30),
+            )
+            .await
+        })
+        .unwrap();
+        for id in 10..17 {
+            let _ = same!(self, |db| db
+                .record_password_failure(request(id), attempt(999, 1))
+                .await);
+        }
+    }
+
+    async fn changes(&mut self) {
+        let events = outbox_since(&self.backend, self.head).await;
+        let audit = audit_since(&self.backend, self.head).await;
+        assert_eq!(events, outbox_since(&self.reference, self.head).await);
+        assert_eq!(audit, audit_since(&self.reference, self.head).await);
+        if let Some(last) = events.last() {
+            self.head = Some(last.seq);
+        }
+    }
+
+    async fn account(&self, user: u64, operation: AccountOp, generator: &mut Seed) {
+        let base = user * 100;
+        let owner = user_id(user);
+        let meta = |slot| admin_mutation(base + slot);
+        let req = |slot| request(base + slot);
+        let sid = |slot| session(base + slot);
+        match operation {
+            AccountOp::Provision => {
+                if generator.pick(2) == 0 {
+                    same!(self, |db| db.create_user(meta(0), new_user(user)).await).unwrap();
+                } else {
+                    let tag = user as u8;
+                    let selector = InviteSelector([tag; 16]);
+                    same!(self, |db| {
+                        db.issue_invite(meta(0), selector, invite_token(tag), time(NOW + 10))
+                            .await
+                    })
+                    .unwrap();
+                    same!(self, |db| {
+                        db.redeem_invite(req(1), selector, invite_token(tag), new_user(user))
+                            .await
+                    })
+                    .unwrap();
+                }
+                let duplicate = || NewUser {
+                    username: alias(user),
+                    ..new_user(base + 2)
+                };
+                let _ = same!(self, |db| db.create_user(meta(2), duplicate()).await);
+            }
+            AccountOp::Throttle => {
+                for source in 1..=2 {
+                    let bucket = attempt(user, source);
+                    for failure in 0..generator.pick(8) {
+                        let _ = same!(self, |db| {
+                            db.record_password_failure(
+                                req(3 + u64::from(source) * 8 + failure as u64),
+                                bucket.clone(),
+                            )
+                            .await
+                        });
+                    }
+                    let _ = same!(self, |db| db.password_status(&bucket).await);
+                }
+            }
+            AccountOp::PasswordSignIn => {
+                let version = self.auth_version(user).await;
+                let source = 1 + generator.pick(3) as u8;
+                let _ = same!(self, |db| {
+                    db.create_web_session(req(28), proof(user, version, source, NOW + 10), sid(28))
+                        .await
+                });
+                let bucket = attempt(user, source);
+                let _ = same!(self, |db| db.password_status(&bucket).await);
+                // This pair was not throttled. Keep one known live session to
+                // exercise parent scoping and revocation later in the lane.
+                let _ = same!(self, |db| {
+                    db.create_web_session(req(29), proof(user, version, 4, NOW + 10), sid(29))
+                        .await
+                })
+                .unwrap();
+                for hash in [base + 29, base + 30] {
+                    let _ = same!(self, |db| {
+                        db.lookup_web_session(session_id(base + 29), &session_hash(hash))
+                            .await
+                    });
+                }
+            }
+            AccountOp::ReplacePassword => {
+                let stale = self.auth_version(user).await;
+                let value = generator.pick(1_000) as u64;
+                same!(self, |db| db
+                    .set_password(meta(30), owner, stale, password(value))
+                    .await)
+                .unwrap();
+                let _ = same!(self, |db| {
+                    db.create_web_session(req(31), proof(user, stale, 4, NOW + 10), sid(31))
+                        .await
+                });
+            }
+            AccountOp::EnrollTotp => {
+                let version = self.auth_version(user).await;
+                let empty = || TotpEnrollment {
+                    recovery_codes: vec![],
+                    ..enrollment()
+                };
+                let _ = same!(self, |db| db
+                    .enroll_totp(meta(32), owner, version, empty())
+                    .await);
+                same!(self, |db| db
+                    .enroll_totp(meta(33), owner, version, enrollment())
+                    .await)
+                .unwrap();
+                let _ = same!(self, |db| db
+                    .remove_totp(
+                        meta(34),
+                        owner,
+                        version,
+                        TotpRemovalProof::RecoveryCode(recovery(2))
+                    )
+                    .await);
+            }
+            AccountOp::UseSecondFactors => {
+                let version = self.auth_version(user).await;
+                for (slot, step) in [(35, 10), (36, 11), (37, 11)] {
+                    let _ = same!(self, |db| {
+                        db.redeem_totp_step(
+                            req(slot),
+                            SignInAttempt::Prepared {
+                                proof: (proof(user, version, 4, NOW + 10), totp(step)),
+                                session: sid(slot),
+                            },
+                        )
+                        .await
+                    });
+                }
+                for (slot, code) in [(38, 3), (39, 1), (40, 1)] {
+                    let _ = same!(self, |db| {
+                        db.redeem_recovery_code(
+                            req(slot),
+                            SignInAttempt::Prepared {
+                                proof: (proof(user, version, 4, NOW + 10), recovery(code)),
+                                session: sid(slot),
+                            },
+                        )
+                        .await
+                    });
+                }
+                same!(self, |db| db
+                    .remove_totp(
+                        meta(41),
+                        owner,
+                        version,
+                        TotpRemovalProof::RecoveryCode(recovery(2))
+                    )
+                    .await)
+                .unwrap();
+            }
+            AccountOp::Passkeys => self.passkeys(user, generator).await,
+            AccountOp::RevokeSession => {
+                let target = session_id(base + 29);
+                let _ = same!(self, |db| db
+                    .revoke_web_session(meta(60), user_id(1), target)
+                    .await);
+                same!(self, |db| db
+                    .revoke_web_session(meta(61), owner, target)
+                    .await)
+                .unwrap();
+                let _ = same!(self, |db| db
+                    .revoke_web_session(meta(62), owner, target)
+                    .await);
+            }
+            AccountOp::Disable => {
+                same!(self, |db| db.disable_user(meta(63), owner).await).unwrap();
+                let _ = same!(self, |db| db.disable_user(meta(64), owner).await);
+                let version = self.auth_version(user).await;
+                let _ = same!(self, |db| {
+                    db.create_web_session(req(65), proof(user, version, 4, NOW + 10), sid(65))
+                        .await
+                });
+            }
+        }
+        let _ = self.auth_version(user).await;
+        let _ = same!(self, |db| login_view(db.lookup_login(&alias(user)).await));
+        let mut cursor = None;
+        loop {
+            let result = same!(self, |db| db
+                .list_web_sessions(owner, page(cursor, 1))
+                .await)
+            .unwrap();
+            let Some(next) = result.next else { break };
+            assert!(Some(next) > cursor, "session cursor did not advance");
+            cursor = Some(next);
+        }
+    }
+
+    async fn auth_version(&self, user: u64) -> u64 {
+        same!(self, |db| login_view(db.lookup_login(&login(user)).await))
+            .unwrap()
+            .unwrap()
+            .0
+            .auth_version
+    }
+
+    async fn passkeys(&self, user: u64, generator: &mut Seed) {
+        let base = user * 100;
+        let owner = user_id(user);
+        let key = |i| PasskeyId::from_bytes(vec![user as u8, i]);
+        let pack = generator.pick(256) as u8;
+        for (i, id) in [42, 43].into_iter().enumerate() {
+            let version = self.auth_version(user).await;
+            same!(self, |db| {
+                db.register_passkey(
+                    admin_mutation(base + id),
+                    owner,
+                    version,
+                    key(i as u8),
+                    PasskeyState::from_bytes(vec![pack, i as u8]),
+                    time(NOW + 30),
+                )
+                .await
+            })
+            .unwrap();
+        }
+        let passkey = same!(self, |db| passkey_view(
+            db.get_passkey(owner, &key(0)).await
+        ))
+        .unwrap()
+        .unwrap();
+        let _ = same!(self, |db| passkey_view(
+            db.get_passkey(user_id(1), &key(0)).await
+        ));
+        for cursor in [None, Some(key(0)), Some(key(1))] {
+            let _ = same!(self, |db| passkey_page(
+                db.list_passkeys(owner, page(cursor.clone(), 1)).await
+            ));
+        }
+        for id in [44, 45, 46] {
+            let snapshot = same!(self, |db| passkey_view(
+                db.get_passkey(owner, &key(0)).await
+            ))
+            .unwrap()
+            .unwrap();
+            // Replay the challenge even with the new versions from a live read.
+            let version = if id == 46 { passkey.2 } else { snapshot.2 };
+            let mut challenge_id = [0; 32];
+            challenge_id[..3].copy_from_slice(&[user as u8, pack, u8::from(id == 46)]);
+            let _ = same!(self, |db| {
+                db.use_passkey(
+                    request(base + id),
+                    SignInAttempt::Prepared {
+                        proof: PasskeyProof {
+                            user: owner,
+                            auth_version: snapshot.1,
+                            key: key(0),
+                            key_version: version,
+                            challenge_id,
+                            expires_at: time(NOW + 30),
+                            updated_state: PasskeyState::from_bytes(vec![pack, id as u8]),
+                        },
+                        session: session(base + id),
+                    },
+                )
+                .await
+            });
+        }
+        let _ = same!(self, |db| db
+            .use_passkey(request(base + 47), SignInAttempt::Rejected)
+            .await);
+        let _ = same!(self, |db| {
+            db.remove_passkey(admin_mutation(base + 48), user_id(1), &key(0))
+                .await
+        });
+        same!(self, |db| db
+            .remove_passkey(admin_mutation(base + 49), owner, &key(0))
+            .await)
+        .unwrap();
+        let _ = same!(self, |db| passkey_view(
+            db.get_passkey(owner, &key(0)).await
+        ));
+    }
+
+    async fn instance(&self, step: u64, generator: &mut Seed) {
+        let metadata = mutation(1_000 + step);
+        let current = same!(self, |db| db.instance_settings().await).unwrap();
+        let expected = current.as_ref().map(|v| v.version);
+        let next = generator.pick(1_000) as u64;
+        let _ = same!(self, |db| db
+            .set_instance_settings(metadata.clone(), expected, settings(next))
+            .await);
+        let _ = same!(self, |db| db
+            .set_instance_settings(metadata.clone(), expected, settings(next + 1))
+            .await);
+        let _ = same!(self, |db| db.instance_settings().await);
+
+        let name = ["conformance-alpha", "conformance-beta"][generator.pick(2)];
+        let expected = same!(self, |db| db.feature_flag(name).await)
+            .unwrap()
+            .map(|v| v.version);
+        let value = generator.pick(2) == 0;
+        let _ = same!(self, |db| db
+            .set_feature_flag(metadata.clone(), name, expected, value)
+            .await);
+        let _ = same!(self, |db| db.feature_flag(name).await);
+        let appended = same!(self, |db| db.append_outbox(metadata.clone()).await).unwrap();
+
+        let consumer = SubscriberId::new(format!("worker-{}", generator.pick(3))).unwrap();
+        let prior = same!(self, |db| db.subscriber_cursor(&consumer).await).unwrap();
+        for (expected, through) in [
+            (prior, seq(appended.seq.get() + 1)),
+            (prior, appended.seq),
+            (None, appended.seq),
+            (Some(appended.seq), appended.seq),
+            (Some(appended.seq), seq(1)),
+        ] {
+            let _ = same!(self, |db| db
+                .advance_subscriber_cursor(&consumer, expected, through)
+                .await);
+        }
+        let _ = same!(self, |db| db.subscriber_cursor(&consumer).await);
+        let limit = 1 + generator.pick(5) as u16;
+        let after = OutboxSeq::new(generator.pick(appended.seq.get() as usize + 2) as i64);
+        let _ = same!(self, |db| db.read_outbox(page(after, limit)).await);
+        let _ = same!(self, |db| db.list_audit(page(after, limit)).await);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Rejection {
+    NotFound,
+    Conflict,
+    AuthenticationRejected,
+    PasswordPaused(Timestamp),
+    InvalidInput,
+    InvalidCursor,
+    CursorExpired(OutboxSeq),
+}
+
+fn domain<T>(result: Result<T, DbError>) -> Result<T, Rejection> {
+    result.map_err(|error| match error {
+        DbError::NotFound => Rejection::NotFound,
+        DbError::Conflict => Rejection::Conflict,
+        DbError::AuthenticationRejected => Rejection::AuthenticationRejected,
+        DbError::PasswordPaused { until } => Rejection::PasswordPaused(until),
+        DbError::InvalidInput => Rejection::InvalidInput,
+        DbError::InvalidCursor => Rejection::InvalidCursor,
+        DbError::CursorExpired { resume_after } => Rejection::CursorExpired(resume_after),
+        error => panic!("unexpected infrastructure error: {error:?}"),
+    })
+}
+
+type LoginView = (User, String, Option<Vec<u8>>);
+type KeyView = (PasskeyId, u64, u64, Vec<u8>);
+
+fn login_view(result: Result<Option<Login>, DbError>) -> Result<Option<LoginView>, DbError> {
+    result.map(|value| {
+        value.map(|login| {
+            (
+                login.user,
+                login.password.as_phc().to_owned(),
+                login.totp.map(|secret| secret.as_ciphertext().to_vec()),
+            )
+        })
+    })
+}
+
+fn passkey_fields(key: Passkey) -> KeyView {
+    (
+        key.id,
+        key.auth_version,
+        key.version,
+        key.state.as_bytes().to_vec(),
+    )
+}
+
+fn passkey_view(result: Result<Option<Passkey>, DbError>) -> Result<Option<KeyView>, DbError> {
+    result.map(|value| value.map(passkey_fields))
+}
+
+fn passkey_page(
+    result: Result<Page<Passkey, PasskeyId>, DbError>,
+) -> Result<Page<KeyView, PasskeyId>, DbError> {
+    result.map(|page| Page {
+        items: page.items.into_iter().map(passkey_fields).collect(),
+        next: page.next,
+    })
+}

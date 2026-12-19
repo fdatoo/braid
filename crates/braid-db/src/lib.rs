@@ -4,6 +4,9 @@
 mod identity;
 mod records;
 
+#[cfg(feature = "conformance")]
+pub mod conformance;
+
 pub use identity::*;
 pub use records::*;
 
