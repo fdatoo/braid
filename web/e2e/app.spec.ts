@@ -1,13 +1,17 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 
 const inboxViewport = { width: 1440, height: 820 };
 
-async function expectAccessible(page: Page) {
+async function expectAccessible(page: Page, state = "page") {
   await page.evaluate(() => document.fonts.ready);
   const { passes, violations, incomplete } = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();
+  const path = test.info().outputPath(`axe-${state}.json`);
+  await writeFile(path, JSON.stringify({ passes: passes.map(({ id }) => id), violations, incomplete }, null, 2));
+  await test.info().attach(`axe-${state}`, { path, contentType: "application/json" });
   expect(passes.length, "axe ran applicable rules").toBeGreaterThan(0);
   expect(violations, "WCAG A/AA violations").toEqual([]);
   expect(incomplete, "axe findings that require manual review").toEqual([]);
@@ -23,7 +27,9 @@ test("the empty Inbox is the landing page, without future feature controls", asy
   await expect(inbox).toHaveAttribute("aria-current", "page");
   await expect(main.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
   await expect(main.getByRole("heading", { name: "You're all caught up", level: 2 })).toBeVisible();
-  await expect(main.getByRole("button")).toHaveCount(1);
+  await expect(main.getByRole("button")).toHaveCount(2);
+  await expect(main.getByRole("button", { name: "Command menu" })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Keyboard shortcuts" })).toBeVisible();
   await expect(main.getByRole("link")).toHaveCount(0);
   await expect(main.getByRole("radiogroup")).toHaveCount(0);
   await expect(page.locator('[data-slot="preferences"]')).toHaveCount(1);
@@ -47,7 +53,6 @@ test("Tab reaches the sidebar and header; shortcuts trap and restore focus", asy
   await page.goto("/");
 
   const inbox = page.getByRole("link", { name: "Inbox", exact: true });
-  // The browser's load event can precede the mount after the dev gallery import.
   await expect(inbox).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(inbox).toBeFocused();
@@ -55,6 +60,8 @@ test("Tab reaches the sidebar and header; shortcuts trap and restore focus", asy
   await expect(inbox).toHaveCSS("outline-width", "2px");
 
   const trigger = page.getByRole("button", { name: "Keyboard shortcuts" });
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Command menu" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveCSS("outline-style", "solid");
@@ -65,13 +72,16 @@ test("Tab reaches the sidebar and header; shortcuts trap and restore focus", asy
   await expect(dialog).toBeVisible();
   await expect(dialog).toBeInViewport({ ratio: 1 });
   await expect(dialog).toHaveAttribute("aria-modal", "true");
-  const close = dialog.getByRole("button", { name: "Close" });
+  const filter = dialog.getByRole("textbox", { name: "Filter shortcuts" });
+  const close = dialog.getByRole("button", { name: "Close keyboard shortcuts" });
   const toggle = dialog.getByRole("checkbox", { name: "Single-key shortcuts" });
+  await expect(filter).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(close).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(toggle).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(close).toBeFocused();
+  await expect(filter).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -85,7 +95,9 @@ test("the question-mark shortcut can be turned off on this device", async ({ pag
   await expect(trigger).toHaveAttribute("aria-keyshortcuts", "?");
   await page.keyboard.press("Shift+Slash");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("Open keyboard shortcuts")).toBeVisible();
+  await expect(
+    dialog.getByRole("region", { name: "Everywhere" }).getByText("Keyboard shortcuts", { exact: true }),
+  ).toBeVisible();
 
   const toggle = dialog.getByRole("checkbox", { name: "Single-key shortcuts" });
   await toggle.press("Space");
@@ -94,10 +106,18 @@ test("the question-mark shortcut can be turned off on this device", async ({ pag
   await expect(dialog).toHaveCount(0);
   await page.reload();
   await expect(trigger).not.toHaveAttribute("aria-keyshortcuts", "?");
+  await expect(trigger.locator("kbd")).toHaveCount(0);
   await page.keyboard.press("Shift+Slash");
   await expect(dialog).toHaveCount(0);
 
-  await trigger.press("Enter");
+  await page.keyboard.press("ControlOrMeta+k");
+  const palette = page.getByRole("dialog", { name: "Command menu" });
+  const help = palette.getByRole("option", { name: "Keyboard shortcuts" });
+  await expect(help).toBeVisible();
+  await expect(help.locator("kbd")).toHaveCount(0);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
   await expect(toggle).not.toBeChecked();
   await toggle.press("Space");
   await expect(toggle).toBeChecked();
@@ -105,6 +125,28 @@ test("the question-mark shortcut can be turned off on this device", async ({ pag
   await expect(trigger).toHaveAttribute("aria-keyshortcuts", "?");
   await page.keyboard.press("Shift+Slash");
   await expect(dialog).toBeVisible();
+});
+
+test("the shell opens the command palette and runs a command by keyboard", async ({ page }) => {
+  await page.goto("/");
+  const trigger = page.getByRole("button", { name: "Command menu" });
+  await expect(trigger.locator("kbd")).toHaveText(/Ctrl\+K|⌘K/);
+  await trigger.press("Enter");
+  const palette = page.getByRole("dialog", { name: "Command menu" });
+  const search = palette.getByRole("combobox", { name: "Search commands" });
+  await expect(search).toBeFocused();
+  await search.fill("no matching command");
+  await expect(palette.getByText("No matching commands")).toBeVisible();
+  await search.fill("keyboard shortcuts");
+  const help = palette.getByRole("option", { name: "Keyboard shortcuts" });
+  await expect(help.locator("kbd")).toHaveText(/\?/);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(dialog.getByRole("textbox", { name: "Filter shortcuts" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 });
 
 test("theme follows the browser until the device has a saved choice", async ({ page }) => {
@@ -145,7 +187,7 @@ test("Inbox navigation stays in the shell and supports browser history", async (
   await expect(title).toHaveText("Merge queue");
 });
 
-test.describe("Inbox and shortcuts accessibility", () => {
+test.describe("Inbox and command dialogs accessibility", () => {
   test.use({ reducedMotion: "reduce" });
 
   const cases = [
@@ -162,20 +204,32 @@ test.describe("Inbox and shortcuts accessibility", () => {
       await page.goto(url);
       await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
       await expect(page.getByRole("main")).toHaveCSS("color-scheme", colorScheme);
-      await test.step("Scan empty Inbox", () => expectAccessible(page));
+      await test.step("Scan empty Inbox", () => expectAccessible(page, "inbox"));
+
+      await page.getByRole("button", { name: "Command menu" }).click();
+      const palette = page.getByRole("dialog", { name: "Command menu" });
+      await expect(palette.getByRole("combobox", { name: "Search commands" })).toBeFocused();
+      await expect(palette).toBeInViewport({ ratio: 1 });
+      await test.step("Scan open command palette", () => expectAccessible(page, "command-palette"));
+      await page.keyboard.press("Escape");
+      await expect(palette).toHaveCount(0);
 
       await page.getByRole("button", { name: "Keyboard shortcuts" }).click();
       const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
       const toggle = dialog.getByRole("checkbox", { name: "Single-key shortcuts" });
-      await expect(dialog).toBeVisible();
+      await expect(dialog).toBeInViewport({ ratio: 1 });
       await expect(toggle).toBeChecked();
-      await expect(dialog.getByText("Open keyboard shortcuts")).toBeVisible();
-      await test.step("Scan open dialog with shortcuts enabled", () => expectAccessible(page));
+      const bindings = dialog.getByRole("region", { name: "Everywhere" });
+      await expect(bindings.getByText("Keyboard shortcuts", { exact: true })).toBeVisible();
+      await test.step("Scan open dialog with shortcuts enabled", () => expectAccessible(page, "shortcuts-on"));
 
       await toggle.press("Space");
       await expect(toggle).not.toBeChecked();
-      await expect(dialog.getByText("Open keyboard shortcuts")).toHaveCount(0);
-      await test.step("Scan open dialog with shortcuts disabled", () => expectAccessible(page));
+      await page.reload();
+      await page.getByRole("button", { name: "Keyboard shortcuts" }).click();
+      await expect(toggle).not.toBeChecked();
+      await expect(bindings.getByText("Keyboard shortcuts", { exact: true })).toHaveCount(0);
+      await test.step("Scan open dialog with saved single-key setting off", () => expectAccessible(page, "shortcuts-off"));
     });
   }
 });
@@ -222,7 +276,7 @@ for (const [url, title] of stubs) {
     const main = page.getByRole("main");
     await expect(main.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
     await expect(main.getByRole("heading")).toHaveCount(1);
-    await expect(main.getByRole("button")).toHaveCount(1);
+    await expect(main.getByRole("button")).toHaveCount(2);
     await expect(main.getByRole("link")).toHaveCount(0);
     await expect(main.locator("form")).toHaveCount(0);
     await expect(page).toHaveTitle(`${title} | Braid`);

@@ -10,7 +10,11 @@ type KbdProps =
 export function Kbd(props: KbdProps) {
   if (props.command !== undefined) {
     const commands = useCommands();
-    return <For each={commands.get(props.command ?? "")?.shortcut}>{(keys) => <Kbd keys={keys} />}</For>;
+    const shortcut = () => {
+      const command = commands.get(props.command ?? "");
+      return command && commands.shortcutFor(command);
+    };
+    return <For each={shortcut()}>{(keys) => <Kbd keys={keys} />}</For>;
   }
   const hint = useShortcutHint(() => props.keys ?? "");
   return <kbd>{props.label ?? hint.text()}</kbd>;

@@ -9,7 +9,6 @@ import { ConfirmHost } from "./components/ui/alert-dialog";
 import { ToastRegion } from "./components/ui/toast";
 import { AppShell } from "./features/shell/app-shell";
 import { AppPreferences } from "./features/shell/preferences";
-import { ShortcutsDialog } from "./features/shell/shortcuts-dialog";
 import AccountSettings from "./routes/account-settings";
 import Blob from "./routes/blob";
 import Branches from "./routes/branches";
@@ -96,9 +95,7 @@ const Router = createRouter({
 render(
   () => (
     <AppPreferences>
-      <ShortcutsDialog>
-        <Router />
-      </ShortcutsDialog>
+      <Router />
       <ToastRegion />
       <ConfirmHost />
     </AppPreferences>

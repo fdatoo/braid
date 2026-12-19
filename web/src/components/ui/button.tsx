@@ -3,7 +3,7 @@ import { Button as SdkButton } from "@ui-sdk/solid/button";
 import { Show } from "solid-js";
 import { Spinner } from "./spinner";
 
-type ButtonProps = {
+type ButtonProps = Pick<JSX.HTMLAttributes<HTMLButtonElement>, "aria-haspopup" | "aria-keyshortcuts"> & {
   children: JSX.Element;
   variant?: "default" | "solid" | "ghost" | "destructive" | "outline-destructive";
   size?: "sm" | "md" | "lg";
@@ -20,6 +20,8 @@ export function Button(props: ButtonProps) {
       data-size={props.size === "md" ? undefined : props.size}
       data-icon={props.iconOnly ? "" : undefined}
       aria-label={props.label}
+      aria-haspopup={props["aria-haspopup"]}
+      aria-keyshortcuts={props["aria-keyshortcuts"]}
       disabled={props.disabled}
       onClick={props.onClick}
     >

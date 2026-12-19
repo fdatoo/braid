@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { expect, test, vi } from "vitest";
-import { createCommandRegistry, type Command } from "./registry";
+import { createCommandRegistry, enabledShortcut, type Command } from "./registry";
 
 const command = (id: string, scope: Command["scope"], ...shortcut: Command["shortcut"]): Command => ({
   id, scope, shortcut, label: id, run: vi.fn(),
@@ -49,4 +49,13 @@ test("the help shortcut and its shifted physical key cannot both be assigned", (
   const registry = createCommandRegistry();
   registry.register(command("help", "global", "?"));
   expect(() => registry.register(command("insert", "session", "shift+/"))).toThrow(/help.*insert/);
+});
+
+test("the device can disable printable chords and prefixes without removing modified bindings", () => {
+  expect(enabledShortcut(["?"], false)).toBeUndefined();
+  expect(enabledShortcut(["x shift+x"], false)).toBeUndefined();
+  expect(enabledShortcut(["g", "q"], false)).toBeUndefined();
+  expect(enabledShortcut(["x mod+x"], false)).toEqual(["mod+x"]);
+  expect(enabledShortcut(["mod+k"], false)).toEqual(["mod+k"]);
+  expect(enabledShortcut(["g", "q"], true)).toEqual(["g", "q"]);
 });

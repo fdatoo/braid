@@ -23,8 +23,11 @@ export function useShortcut() {
     prefix = undefined;
   };
   const candidates = () => {
-    const active = registry.entries().filter((command) => !command.local && !command.disabled?.());
-    return prefix ? prefix.candidates.filter((command) => active.includes(command)) : active;
+    return registry.entries().flatMap((command) => {
+      if (command.local || command.disabled?.() || (prefix && !prefix.candidates.includes(command))) return [];
+      const shortcut = registry.shortcutFor(command);
+      return shortcut ? [{ command, shortcut }] : [];
+    });
   };
   const next = () => prefix?.next ?? 0;
 
@@ -37,11 +40,11 @@ export function useShortcut() {
         const position = next();
         const matching = candidates().filter((command) => matchesShortcut(event, command.shortcut[position]));
         reset();
-        const complete = matching.find((command) => command.shortcut.length === position + 1);
+        const complete = matching.find((entry) => entry.shortcut.length === position + 1);
         if (complete) {
-          registry.run(complete.id);
+          registry.run(complete.command.id);
         } else if (matching.length) {
-          prefix = { candidates: matching, next: position + 1 };
+          prefix = { candidates: matching.map(({ command }) => command), next: position + 1 };
           timer = setTimeout(reset, sequenceTimeoutMs);
         }
       },

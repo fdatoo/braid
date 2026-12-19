@@ -24,6 +24,22 @@ export type Command = {
   local?: true;
 };
 
+export const commandDialogs = {
+  menu: { id: "command-menu", label: "Command menu", shortcut: ["mod+k"] },
+  help: { id: "keyboard-shortcuts", label: "Keyboard shortcuts", shortcut: ["?"] },
+} as const;
+
+export function enabledShortcut(shortcut: Command["shortcut"], singleKeys: boolean): Command["shortcut"] | undefined {
+  if (singleKeys) return shortcut;
+  // Shift can be required to type a character, so it is not a way to opt
+  // back into a single-character shortcut. Apply the same rule to prefixes.
+  const first = shortcut[0].split(/\s+/).filter((key) =>
+    !/^(?:Shift\+)?\S$/u.test(ariaKeyshortcuts(key, false)),
+  ).join(" ");
+  if (!first) return undefined;
+  return first === shortcut[0] ? shortcut : [first, ...shortcut.slice(1)];
+}
+
 const shiftedPunctuation: Partial<Record<string, string>> = {
   ",": "<", ".": ">", "/": "?", ";": ":", "'": '"', "[": "{", "]": "}",
   "-": "_", "=": "+", "`": "~", "\\": "|",
