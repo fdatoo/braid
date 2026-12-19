@@ -14,10 +14,12 @@ the `Justfile`, so the same entry points run locally.
 | `just diff` | Compare SQLite operation results and committed logs against the memory reference. |
 | `just adv` | Check exact form types, parser budgets, body caps and deadlines over live and simulated HTTP. |
 | `just load-constrained` | Bootstrap slot for constrained load testing. |
-| `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
+| `just ledger-report` | Test the ledger checker and report missing rows. CI uses this during M0 development. |
+| `just ledger` | Fail on missing coverage through the current milestone. Required at M0 exit. |
+| `just web` | Frozen pnpm install, lint, typecheck, unit tests, production build and Playwright. |
 
 Install `just`, Rust via rustup (the version is in `rust-toolchain.toml`),
-`cargo-deny` and Python 3.8 or later. For web checks, use Node 24 and the pnpm
+`cargo-deny` and Python 3.11 or later. For web checks, use Node 24 and the pnpm
 version in `web/package.json`. `just web` installs Chromium for Playwright. On
 Linux with `CI=true`, it also installs Chromium's system dependencies.
 
