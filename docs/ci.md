@@ -10,7 +10,7 @@ the `Justfile`, so the same entry points run locally.
 | `just macos` | Workspace build followed by the same Rust checks on macOS, including platform-specific code. |
 | `just deny` | `cargo deny` checks, including RustSec advisories. There are no advisory exceptions. |
 | `just dst` | Seed runner regression tests and runtime replay with fixed and fresh seeds. |
-| `just pbt` | Compare the authorization table with its independent model and check that credentials only narrow live authority. |
+| `just pbt` | Compare authorization with its independent model and run the database conformance suite against the memory adapter. |
 | `just diff`, `just adv`, `just load-constrained` | Bootstrap slots for pending suites. |
 | `just web` | Frozen pnpm install, lint when defined, typecheck, unit tests, production build and Playwright. Skips before the web scaffold exists. |
 
@@ -25,7 +25,8 @@ prints the seed and writes the replay command to the CI job summary. Run
 `just replay <seed>` to use the same `dst-seed` recipe with just that seed.
 `dst-seed` compares scheduler traces and channel output for repeated runs
 with the same `BRAID_SEED`, including a run with extra entropy draws.
-This checks the runtime, not the whole server.
+It also exercises concurrent in-memory database operations on the seeded
+scheduler. This checks the runtime and reference store, not the whole server.
 
 ## Pending correctness suites
 
@@ -37,7 +38,7 @@ check seed selection, dispatch and replay reporting, not simulator behavior.
 | Slot | Work that wires in the suite |
 | --- | --- |
 | DST | BRA-31, BRA-58 |
-| PBT | Authorization runs now. Database conformance joins in BRA-26. |
+| PBT | Authorization and the memory self-check run now. Cross-backend comparisons require SQLite. |
 | DIFF | Git M1 |
 | ADV | BRA-29 |
 | LOAD-constrained | BRA-52, BRA-59 |

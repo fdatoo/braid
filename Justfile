@@ -24,9 +24,11 @@ replay $seed:
 
 dst-seed:
     cargo test --locked -p rt-sim --test simulation replay_hash_and_output_are_seeded -- --exact
+    cargo test --locked -p braid-db-mem --test conformance simulated_m0_interleavings
 
-pbt: (_pending-suite "PBT" "Authorization matrix only. Database properties are pending (BRA-26).")
+pbt: (_pending-suite "PBT" "Authorization and memory database checks only. SQLite comparisons are pending (BRA-21).")
     cargo test --locked -p braid-authz --test matrix
+    cargo test --locked -p braid-db-mem --test conformance
 
 diff: (_pending-suite "DIFF" "No Git differential suite is wired (Git M1).")
 
