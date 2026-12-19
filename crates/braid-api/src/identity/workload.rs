@@ -2,8 +2,9 @@ use super::*;
 use crate::credentials::CredentialKind;
 use braid_db::{
     AccountStatus, AuditAction, AuditResult, Db, DbError, LoginKey, Mutation, NewUser,
-    NewWebSession, PageLimit, PageRequest, PasswordAttempt, PasswordHash, PasswordProof,
-    PasswordStatus, PendingPasswordHash, Request, SetupTokenHash, SignInMethod, WebSessionHash,
+    NewWebSession, OutboxKind, PageLimit, PageRequest, PasswordAttempt, PasswordHash,
+    PasswordProof, PasswordStatus, PendingPasswordHash, Request, SetupTokenHash, SignInMethod,
+    WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration, Runtime};
@@ -12,6 +13,10 @@ use rt_sim::{SimRuntime, Simulation, Step};
 use std::{
     io,
     net::{IpAddr, Ipv4Addr},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8));
@@ -25,6 +30,27 @@ impl PasswordVerifier for ScriptVerifier {
     async fn verify(&self, _job: PasswordVerification) -> io::Result<bool> {
         self.rt.sleep(Duration::from_millis(2)).await;
         Ok(self.matches)
+    }
+}
+
+struct DetachedMismatch {
+    rt: SimRuntime,
+    completed: Arc<AtomicUsize>,
+}
+
+impl PasswordVerifier for DetachedMismatch {
+    async fn verify(&self, job: PasswordVerification) -> io::Result<bool> {
+        let (rt, completed) = (self.rt.clone(), Arc::clone(&self.completed));
+        self.rt
+            .spawn(async move {
+                rt.sleep(Duration::from_millis(2)).await;
+                drop(job);
+                completed.fetch_add(1, Ordering::Relaxed);
+                false
+            })
+            .join()
+            .await
+            .map_err(io::Error::other)
     }
 }
 
@@ -86,22 +112,41 @@ async fn provision(db: &MemDb) {
 
 async fn submit(
     service: &PasswordSignIn,
-    db: &MemDb,
+    db: &Arc<MemDb>,
     rt: &SimRuntime,
     protocol: Protocol,
     login: &str,
     matches: bool,
 ) -> Result<PasswordOutcome, PasswordSignInError> {
+    submit_with(
+        service,
+        db,
+        rt,
+        protocol,
+        login,
+        Arc::new(ScriptVerifier {
+            rt: rt.clone(),
+            matches,
+        }),
+    )
+    .await
+}
+
+async fn submit_with(
+    service: &PasswordSignIn,
+    db: &Arc<MemDb>,
+    rt: &SimRuntime,
+    protocol: Protocol,
+    login: &str,
+    verifier: Arc<impl PasswordVerifier + 'static>,
+) -> Result<PasswordOutcome, PasswordSignInError> {
     let body =
         serde_json::to_vec(&serde_json::json!({"login": login, "password": "secret"})).unwrap();
     service
         .start(
-            db,
+            Arc::clone(db),
             rt,
-            &ScriptVerifier {
-                rt: rt.clone(),
-                matches,
-            },
+            verifier,
             PasswordRequest {
                 request: request(),
                 source: SOURCE,
@@ -110,6 +155,77 @@ async fn submit(
             PasswordSignInBody::parse_json(&body).unwrap(),
         )
         .await
+}
+
+#[test]
+fn dst_d47_cancelled_attempts_still_commit_pause_and_audit() {
+    for seed in SEEDS {
+        simulate(seed, async |rt, db| {
+            provision(&db).await;
+            let service = PasswordSignIn::default();
+            let completed = Arc::new(AtomicUsize::new(0));
+            let verifier = Arc::new(DetachedMismatch {
+                rt: rt.clone(),
+                completed: Arc::clone(&completed),
+            });
+            for attempt in 1..=5 {
+                let reply = rt
+                    .timeout(
+                        Duration::from_millis(1),
+                        submit_with(
+                            &service,
+                            &db,
+                            &rt,
+                            Protocol::WebPassword,
+                            "person",
+                            Arc::clone(&verifier),
+                        ),
+                    )
+                    .await;
+                assert!(
+                    reply.is_err(),
+                    "the request must cancel before verification finishes"
+                );
+                assert_eq!(completed.load(Ordering::Relaxed), attempt - 1);
+                rt.sleep(Duration::from_millis(2)).await;
+                assert_eq!(completed.load(Ordering::Relaxed), attempt);
+            }
+
+            let recovered = Arc::new(db.crash_and_restart(rt.clone()).unwrap());
+            let deadline = Timestamp::from_unix_micros(900_014_000);
+            assert_eq!(
+                recovered.password_status(&attempt("person")).await.unwrap(),
+                PasswordStatus::Paused { until: deadline },
+            );
+            let audit = recovered.list_audit(page()).await.unwrap();
+            let outbox = recovered.read_outbox(page()).await.unwrap();
+            let failure_rows: Vec<_> = audit
+                .items
+                .iter()
+                .filter(|row| {
+                    row.action == AuditAction::PasswordFailure
+                        && row.actor == Actor::Anonymous
+                        && row.result == AuditResult::Denied
+                })
+                .collect();
+            assert_eq!(failure_rows.len(), 5);
+            assert_eq!(
+                outbox
+                    .items
+                    .iter()
+                    .filter_map(|event| {
+                        (event.kind == OutboxKind::Change(AuditAction::PasswordFailure))
+                            .then_some(event.seq)
+                    })
+                    .collect::<Vec<_>>(),
+                failure_rows.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            );
+            assert!(matches!(
+                submit(&service, &recovered, &rt, Protocol::WebPassword, "person", true).await.unwrap(),
+                PasswordOutcome::Paused { until } if until == deadline
+            ));
+        });
+    }
 }
 
 fn settle(sim: &mut Simulation) {
@@ -125,11 +241,11 @@ fn settle(sim: &mut Simulation) {
 
 fn simulate<F: Future<Output = ()> + Send + 'static>(
     seed: u64,
-    workload: impl FnOnce(SimRuntime, MemDb) -> F,
+    workload: impl FnOnce(SimRuntime, Arc<MemDb>) -> F,
 ) {
     let mut sim = Simulation::new(seed);
     let runtime = sim.runtime();
-    let db = MemDb::new(runtime.clone());
+    let db = Arc::new(MemDb::new(runtime.clone()));
     runtime.spawn_detached(workload(runtime.clone(), db));
     settle(&mut sim);
 }
@@ -333,8 +449,8 @@ fn dst_password_sign_in_crashes_before_commit_or_before_reply() {
         for after_commit in [false, true] {
             let mut sim = Simulation::new(seed);
             let rt = sim.runtime();
-            let db = MemDb::new(rt.clone());
-            let writer = db.clone();
+            let db = Arc::new(MemDb::new(rt.clone()));
+            let writer = Arc::clone(&db);
             let (send, mut reply) = braid_rt::oneshot::channel();
             rt.clone().spawn_detached(async move {
                 provision(&writer).await;
@@ -354,8 +470,10 @@ fn dst_password_sign_in_crashes_before_commit_or_before_reply() {
                 let _ = send.send(outcome);
             });
             assert_eq!(sim.step(), Step::Polled);
+            assert_eq!(sim.step(), Step::Polled);
             if after_commit {
                 assert_eq!(sim.step(), Step::AdvancedTime);
+                assert_eq!(sim.step(), Step::Polled);
                 assert_eq!(sim.step(), Step::Polled);
             }
             assert!(matches!(reply.try_recv(), Ok(None)));

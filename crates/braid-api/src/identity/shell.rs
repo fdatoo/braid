@@ -7,7 +7,7 @@ use braid_db::{
     Db, DbError, PasswordAttempt, PasswordHash, PasswordProof, PasswordStart, PasswordStatus,
     PendingPasswordHash, Request,
 };
-use braid_rt::{Clock, Rng};
+use braid_rt::{JoinError, Runtime};
 use braid_types::Timestamp;
 use std::{
     error::Error,
@@ -79,6 +79,8 @@ pub enum PasswordSignInError {
     Database(DbError),
     /// The worker did not return a credential decision.
     Verification(io::Error),
+    /// The runtime discarded an admitted attempt without a result.
+    AttemptTask(JoinError),
     /// A continuation secret could not be generated.
     Entropy(io::Error),
     /// The process-local limiter is unavailable.
@@ -92,6 +94,7 @@ impl fmt::Display for PasswordSignInError {
         f.write_str(match self {
             Self::Database(_) => "password sign-in database operation failed",
             Self::Verification(_) => "password verification worker failed",
+            Self::AttemptTask(_) => "password sign-in task ended without a result",
             Self::Entropy(_) => "password continuation entropy unavailable",
             Self::Limiter => "password admission limiter unavailable",
             Self::Deadline => "password sign-in deadline out of range",
@@ -104,6 +107,7 @@ impl Error for PasswordSignInError {
         match self {
             Self::Database(source) => Some(source),
             Self::Verification(source) | Self::Entropy(source) => Some(source),
+            Self::AttemptTask(source) => Some(source),
             Self::Limiter | Self::Deadline => None,
         }
     }
@@ -123,12 +127,12 @@ pub trait PasswordVerifier: Send + Sync {
     fn verify(&self, job: PasswordVerification) -> impl Future<Output = io::Result<bool>> + Send;
 }
 
-/// A verification job owns its admission lease. Cancellation of the web
-/// request does not return the slot while the worker still owns the job.
+/// The job shares the admission lease with the accounting task. The slot
+/// stays occupied while either the worker or the accounting task is active.
 pub struct PasswordVerification {
     password: Password,
     record: Option<PasswordHash>,
-    _lease: HashLease,
+    _lease: Arc<AttemptLease>,
 }
 
 impl PasswordVerification {
@@ -139,38 +143,40 @@ impl PasswordVerification {
     }
 }
 
-struct HashLease(Arc<AtomicBool>);
+struct AttemptLease(Arc<AtomicBool>);
 
-impl HashLease {
-    fn take(busy: &Arc<AtomicBool>) -> Option<Self> {
-        (!busy.swap(true, Ordering::Relaxed)).then(|| Self(busy.clone()))
+impl AttemptLease {
+    fn take(busy: &Arc<AtomicBool>) -> Option<Arc<Self>> {
+        (!busy.swap(true, Ordering::Relaxed)).then(|| Arc::new(Self(Arc::clone(busy))))
     }
 }
 
-impl Drop for HashLease {
+impl Drop for AttemptLease {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Relaxed);
     }
 }
 
 /// The sign-in service's shared prehash state. Keep one service per instance
-/// process, not per request. One in-flight hash bounds Argon2 memory to 64 MiB
-/// and avoids an unbounded blocking-work queue on the constrained profile.
+/// process, not per request. One in-flight attempt bounds Argon2 memory to
+/// 64 MiB and prevents detached attempts accumulating behind a slow writer.
 #[derive(Default)]
 pub struct PasswordSignIn {
     limits: Mutex<PrehashLimits>,
-    hashing: Arc<AtomicBool>,
+    in_flight: Arc<AtomicBool>,
 }
 
 impl PasswordSignIn {
     /// Handles the already-authorized `LoginPassword` action. The authorization
     /// loader selects the initialized web password form. The writer rechecks
     /// credential-dependent facts after the external verification finishes.
+    /// After admission, dropping the caller only drops its reply. The runtime
+    /// owns the rest of the attempt, including the database write.
     pub async fn start(
         &self,
-        db: &impl Db,
-        runtime: &(impl Clock + Rng),
-        verifier: &impl PasswordVerifier,
+        db: Arc<impl Db + 'static>,
+        runtime: &impl Runtime,
+        verifier: Arc<impl PasswordVerifier + 'static>,
         request: PasswordRequest,
         body: PasswordSignInBody,
     ) -> Result<PasswordOutcome, PasswordSignInError> {
@@ -203,7 +209,7 @@ impl PasswordSignIn {
         let key = login
             .as_ref()
             .map_or(attempt.login(), |login| &login.user.username);
-        let Some(lease) = HashLease::take(&self.hashing) else {
+        let Some(lease) = AttemptLease::take(&self.in_flight) else {
             return Ok(PasswordOutcome::PrehashLimited);
         };
         if !self.with_limits(|limits| limits.admit_account(key.clone(), arrival))? {
@@ -218,51 +224,64 @@ impl PasswordSignIn {
             .map_or((None, None), |login| {
                 (Some(login.user), Some(login.password))
             });
-        let matches = verifier
-            .verify(PasswordVerification {
-                password: body.password,
-                record,
-                _lease: lease,
-            })
-            .await
-            .map_err(PasswordSignInError::Verification)?;
-        let Some(user) = user.filter(|_| matches) else {
-            let failure = db.record_password_failure(request, attempt).await?;
-            return Ok(pair_rejection(failure.value));
+        let job = PasswordVerification {
+            password: body.password,
+            record,
+            _lease: Arc::clone(&lease),
         };
+        let task_runtime = runtime.clone();
+        runtime
+            .spawn(async move {
+                let _accounting_lease = lease;
+                let matches = verifier
+                    .verify(job)
+                    .await
+                    .map_err(PasswordSignInError::Verification)?;
+                let Some(user) = user.filter(|_| matches) else {
+                    let failure = db.record_password_failure(request, attempt).await?;
+                    return Ok(pair_rejection(failure.value));
+                };
 
-        let expires_at = runtime
-            .now()
-            .as_unix_micros()
-            .checked_add(PENDING_MICROS)
-            .map(Timestamp::from_unix_micros)
-            .ok_or(PasswordSignInError::Deadline)?;
-        let proof = PasswordProof {
-            user: user.id,
-            auth_version: user.auth_version,
-            attempt,
-            expires_at,
-        };
-        let minted = credentials::mint(
-            CredentialKind::PendingPassword,
-            CredentialSubject::Account(user.id),
-            Some(expires_at),
-            runtime,
-        )
-        .map_err(PasswordSignInError::Entropy)?;
-        let digest = PendingPasswordHash::from_bytes(*minted.stored().digest().as_bytes());
-        match db
-            .begin_password_sign_in(request, proof, digest)
-            .await?
-            .value
-        {
-            PasswordStart::Pending => Ok(PasswordOutcome::Pending {
-                continuation: PasswordContinuation(minted),
-                expires_at,
-            }),
-            PasswordStart::Rejected => Ok(PasswordOutcome::InvalidCredentials { remaining }),
-            PasswordStart::PasswordPaused { until } => Ok(PasswordOutcome::Paused { until }),
-        }
+                let expires_at = task_runtime
+                    .now()
+                    .as_unix_micros()
+                    .checked_add(PENDING_MICROS)
+                    .map(Timestamp::from_unix_micros)
+                    .ok_or(PasswordSignInError::Deadline)?;
+                let proof = PasswordProof {
+                    user: user.id,
+                    auth_version: user.auth_version,
+                    attempt,
+                    expires_at,
+                };
+                let minted = credentials::mint(
+                    CredentialKind::PendingPassword,
+                    CredentialSubject::Account(user.id),
+                    Some(expires_at),
+                    &task_runtime,
+                )
+                .map_err(PasswordSignInError::Entropy)?;
+                let digest = PendingPasswordHash::from_bytes(*minted.stored().digest().as_bytes());
+                match db
+                    .begin_password_sign_in(request, proof, digest)
+                    .await?
+                    .value
+                {
+                    PasswordStart::Pending => Ok(PasswordOutcome::Pending {
+                        continuation: PasswordContinuation(minted),
+                        expires_at,
+                    }),
+                    PasswordStart::Rejected => {
+                        Ok(PasswordOutcome::InvalidCredentials { remaining })
+                    }
+                    PasswordStart::PasswordPaused { until } => {
+                        Ok(PasswordOutcome::Paused { until })
+                    }
+                }
+            })
+            .join()
+            .await
+            .map_err(PasswordSignInError::AttemptTask)?
     }
 
     fn with_limits(
@@ -298,19 +317,19 @@ mod tests {
         let job = PasswordVerification {
             password: Password::new("password".into()).unwrap(),
             record: None,
-            _lease: HashLease::take(&service.hashing).unwrap(),
+            _lease: AttemptLease::take(&service.in_flight).unwrap(),
         };
         let reply = rt.clone().spawn(async move {
             rt.sleep(Duration::from_millis(1)).await;
             drop(job);
         });
         drop(reply);
-        assert!(HashLease::take(&service.hashing).is_none());
+        assert!(AttemptLease::take(&service.in_flight).is_none());
         assert_eq!(sim.step(), Step::Polled);
         assert_eq!(sim.step(), Step::AdvancedTime);
-        assert!(HashLease::take(&service.hashing).is_none());
+        assert!(AttemptLease::take(&service.in_flight).is_none());
         assert_eq!(sim.step(), Step::Polled);
-        assert!(HashLease::take(&service.hashing).is_some());
+        assert!(AttemptLease::take(&service.in_flight).is_some());
         assert_eq!(sim.step(), Step::Complete);
     }
 }
