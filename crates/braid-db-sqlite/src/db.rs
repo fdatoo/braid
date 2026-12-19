@@ -3,11 +3,11 @@ use braid_db::{
     AuditEntry, Committed, Db, DbError, InstanceSettings, InviteMetadata, InviteSelector,
     InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation, NewPendingPassword, NewUser,
     NewWebSession, OutboxEvent, OutboxSeq, Page, PageLimit, PageRequest, Passkey, PasskeyId,
-    PasskeyProof, PasskeyState, PasswordAttempt, PasswordHash, PasswordProof, PasswordStart,
-    PasswordStatus, PendingPasswordMetadata, RecoveryCodeHash, RecoveryCodeMetadata, Request,
+    PasskeyProof, PasskeyState, PasswordAttempt, PasswordCompletion, PasswordHash, PasswordProof,
+    PasswordStart, PasswordStatus, PendingPasswordContext, PendingPasswordHash,
+    PendingPasswordMetadata, PendingPasswordPresentation, RecoveryCodeMetadata, Request,
     SetupTokenHash, SetupTokenMetadata, SignInAttempt, SignInMethod, SignInOutcome, SubscriberId,
-    TotpEnrollment, TotpRemovalProof, User, VerifiedTotpStep, Versioned, WebSession,
-    WebSessionHash,
+    TotpEnrollment, TotpRemovalProof, User, Versioned, WebSession, WebSessionHash,
 };
 use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 
@@ -152,6 +152,19 @@ impl Db for SqliteDb {
             .await
     }
 
+    async fn lookup_pending_password(
+        &self,
+        presented: &PendingPasswordPresentation,
+    ) -> Result<Option<PendingPasswordContext>, DbError> {
+        let presented = PendingPasswordPresentation {
+            id: presented.id,
+            hash: PendingPasswordHash::from_bytes(*presented.hash.as_bytes()),
+            source: presented.source,
+        };
+        self.read_at(move |tx, now| sign_in::lookup_pending_password(tx, now, &presented))
+            .await
+    }
+
     async fn list_pending_passwords(
         &self,
         owner: UserId,
@@ -225,31 +238,12 @@ impl Db for SqliteDb {
         .await
     }
 
-    async fn create_web_session(
+    async fn complete_password_sign_in(
         &self,
         request: Request,
-        password: PasswordProof,
-        session: NewWebSession,
+        attempt: SignInAttempt<PasswordCompletion>,
     ) -> Result<Committed<SignInOutcome>, DbError> {
-        self.write(move |tx, now| sign_in::create_web_session(tx, now, request, password, session))
-            .await
-    }
-
-    async fn redeem_totp_step(
-        &self,
-        request: Request,
-        attempt: SignInAttempt<(PasswordProof, VerifiedTotpStep)>,
-    ) -> Result<Committed<SignInOutcome>, DbError> {
-        self.write(move |tx, now| sign_in::redeem_totp_step(tx, now, request, attempt))
-            .await
-    }
-
-    async fn redeem_recovery_code(
-        &self,
-        request: Request,
-        attempt: SignInAttempt<(PasswordProof, RecoveryCodeHash)>,
-    ) -> Result<Committed<SignInOutcome>, DbError> {
-        self.write(move |tx, now| sign_in::redeem_recovery_code(tx, now, request, attempt))
+        self.write(move |tx, now| sign_in::complete_password_sign_in(tx, now, request, attempt))
             .await
     }
 

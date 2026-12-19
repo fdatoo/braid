@@ -337,7 +337,7 @@ pub(crate) fn user_row(row: &Row<'_>) -> rusqlite::Result<User> {
     })
 }
 
-fn stored_login(key: &str, column: usize) -> rusqlite::Result<LoginKey> {
+pub(crate) fn stored_login(key: &str, column: usize) -> rusqlite::Result<LoginKey> {
     LoginKey::new(key)
         .filter(|normalized| normalized.as_str() == key)
         .ok_or_else(|| sql::invalid_column(column, Type::Text, "invalid normalized login"))

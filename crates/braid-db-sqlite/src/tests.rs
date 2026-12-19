@@ -9,6 +9,7 @@ use rt_tokio::{Executor, TokioRuntime};
 use std::{
     error::Error,
     future::poll_fn,
+    net::IpAddr,
     path::Path,
     pin::pin,
     sync::{
@@ -358,33 +359,41 @@ fn ad_5_mfa_rejection_and_audit_failure_do_not_spend_factors() {
             Err(DbError::InvalidInput)
         ));
         db.enroll_totp(mutation(3), user_id(1), 1, enrollment(vec![recovery_input(1), recovery_input(2)])).await.unwrap();
-        let totp = |n| SignInAttempt::Prepared { proof: (proof(2, 200), step(11)), session: session(n) };
-        assert!(matches!(db.redeem_totp_step(request(4), totp(1)).await, Err(DbError::Conflict)));
+        for id in 4..=7 {
+            assert_eq!(db.begin_password_sign_in(request(id), proof(2, 200), pending_hash(id)).await.unwrap().value, PasswordStart::Pending);
+        }
+        let totp = |id, session| completion(id, proof(2, 200).attempt.source(),
+            PasswordFactor::Totp { user: user_id(1), auth_version: 2, step: step(11) }, session);
+        assert!(matches!(db.complete_password_sign_in(request(4), totp(4, 1)).await, Err(DbError::Conflict)));
         execute_test_sql(&db, "CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
-        assert!(matches!(db.redeem_totp_step(request(4), totp(4)).await, Err(DbError::Storage(_))));
+        assert!(matches!(db.complete_password_sign_in(request(4), totp(4, 4)).await, Err(DbError::Storage(_))));
         assert!(db.lookup_web_session(session(4).id, &session(4).hash).await.unwrap().is_none());
+        assert_eq!(db.list_pending_passwords(user_id(1), page(None, 10)).await.unwrap().items.len(), 4);
         execute_test_sql(&db, "DROP TRIGGER fail_audit").await;
         let other = Arc::clone(&db);
-        let raced = rt.spawn(async move { other.redeem_totp_step(request(4), totp(4)).await.unwrap() });
-        let result = db.redeem_totp_step(request(5), totp(5)).await.unwrap();
+        let raced = rt.spawn(async move { other.complete_password_sign_in(request(4), totp(4, 4)).await.unwrap() });
+        let result = db.complete_password_sign_in(request(5), totp(5, 5)).await.unwrap();
         let two = [raced.join().await.unwrap().value, result.value];
         assert_eq!(two.iter().filter(|result| matches!(result, SignInOutcome::Granted(_))).count(), 1);
         assert!(two.contains(&SignInOutcome::Rejected));
 
-        let code = |n| SignInAttempt::Prepared { proof: (proof(2, 200), recovery(1)), session: session(n) };
-        assert!(matches!(db.redeem_recovery_code(request(6), code(1)).await, Err(DbError::Conflict)));
-        assert!(matches!(db.redeem_recovery_code(request(6), code(6)).await.unwrap().value, SignInOutcome::Granted(_)));
-        assert_eq!(db.redeem_recovery_code(request(7), code(7)).await.unwrap().value, SignInOutcome::Rejected);
+        let code = |id, session| completion(id, proof(2, 200).attempt.source(), PasswordFactor::RecoveryCode(recovery(1)), session);
+        assert!(matches!(db.complete_password_sign_in(request(6), code(6, 1)).await, Err(DbError::Conflict)));
+        assert!(matches!(db.complete_password_sign_in(request(6), code(6, 6)).await.unwrap().value, SignInOutcome::Granted(_)));
+        assert_eq!(db.complete_password_sign_in(request(7), code(7, 7)).await.unwrap().value, SignInOutcome::Rejected);
         assert!(matches!(db.remove_totp(mutation(8), user_id(1), 2, TotpRemovalProof::RecoveryCode(recovery(1))).await,
             Err(DbError::AuthenticationRejected)));
         assert!(matches!(db.remove_totp(mutation(8), user_id(1), 2, TotpRemovalProof::VerifiedStep(step(11))).await,
             Err(DbError::AuthenticationRejected)));
+        assert_eq!(db.begin_password_sign_in(request(9), proof(2, 200), pending_hash(9)).await.unwrap().value, PasswordStart::Pending);
         db.remove_totp(mutation(8), user_id(1), 2, TotpRemovalProof::RecoveryCode(recovery(2))).await.unwrap();
         assert!(db.lookup_login(&login("a@example.com")).await.unwrap().unwrap().totp.is_none());
-        assert_eq!(db.create_web_session(request(9), proof(2, 200), session(9)).await.unwrap().value, SignInOutcome::Rejected);
-        assert!(matches!(db.create_web_session(request(9), proof(3, 200), session(9)).await.unwrap().value, SignInOutcome::Granted(_)));
+        let finish = |id| completion(id, proof(3, 200).attempt.source(), PasswordFactor::PasswordOnly, 9);
+        assert_eq!(db.complete_password_sign_in(request(9), finish(9)).await.unwrap().value, SignInOutcome::Rejected);
+        assert_eq!(db.begin_password_sign_in(request(10), proof(3, 200), pending_hash(10)).await.unwrap().value, PasswordStart::Pending);
+        assert!(matches!(db.complete_password_sign_in(request(10), finish(10)).await.unwrap().value, SignInOutcome::Granted(_)));
         let audits = db.list_audit(page(None, 20)).await.unwrap().items;
-        assert_eq!(audits.len(), 10);
+        assert_eq!(audits.len(), 16);
         for method in [SignInMethod::Totp, SignInMethod::RecoveryCode, SignInMethod::Password] {
             let denial = audits.iter().find(|entry| entry.action == AuditAction::SignInDenied(method)).unwrap();
             assert_eq!(denial.result, AuditResult::Denied);
@@ -402,6 +411,11 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
     executor.block_on(async {
         let db = Arc::new(open(&rt, dir.path(), &clock).await);
         claim(&*db).await;
+        let started = db
+            .begin_password_sign_in(request(3), proof(1, 101), pending_hash(3))
+            .await
+            .unwrap();
+        assert_eq!(started.value, PasswordStart::Pending);
         let (entered, writer_is_busy) = oneshot::channel();
         let (resume, release) = mpsc::channel();
         let busy = Arc::clone(&db);
@@ -417,7 +431,15 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         // A read can finish while the writer owns BEGIN IMMEDIATE.
         assert!(db.is_claimed().await.unwrap());
 
-        let mut grant = pin!(db.create_web_session(request(3), proof(1, 101), session(3)));
+        let mut grant = pin!(db.complete_password_sign_in(
+            request(3),
+            completion(
+                3,
+                proof(1, 101).attempt.source(),
+                PasswordFactor::PasswordOnly,
+                3
+            )
+        ));
         poll_fn(|cx| {
             assert!(grant.as_mut().poll(cx).is_pending());
             Poll::Ready(())
@@ -443,7 +465,14 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         writer.join().await.unwrap().unwrap();
         assert_eq!(grant.await.unwrap().value, SignInOutcome::Rejected);
         assert_eq!(pending.await.unwrap().value, PasswordStart::Rejected);
-        assert_eq!(pending_count(&db).await, 0);
+        assert_eq!(pending_count(&db).await, 1);
+        assert!(
+            db.list_pending_passwords(user_id(1), page(None, 1))
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
         db.append_outbox(mutation(5)).await.unwrap();
         assert_eq!(
             db.feature_flag("queued").await.unwrap(),
@@ -452,18 +481,22 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
                 value: true
             })
         );
-        let audits = db.list_audit(page(None, 10)).await.unwrap().items;
-        assert_eq!(audits[2].recorded_at, time(101));
+        let audits = db
+            .list_audit(page(Some(started.seq), 10))
+            .await
+            .unwrap()
+            .items;
+        assert_eq!(audits[0].recorded_at, time(101));
+        assert_eq!(
+            audits[0].action,
+            AuditAction::SignInDenied(SignInMethod::Password)
+        );
+        assert_eq!(
+            audits[1].action,
+            AuditAction::SignInDenied(SignInMethod::Password)
+        );
         assert_eq!(
             audits[2].action,
-            AuditAction::SignInDenied(SignInMethod::Password)
-        );
-        assert_eq!(
-            audits[3].action,
-            AuditAction::SignInDenied(SignInMethod::Password)
-        );
-        assert_eq!(
-            audits[4].action,
             AuditAction::FeatureFlagSet("queued".into())
         );
     });
@@ -565,6 +598,26 @@ fn pending_hash(n: u8) -> NewPendingPassword {
     }
 }
 
+fn completion(
+    id: u8,
+    source: IpAddr,
+    factor: PasswordFactor,
+    session_number: u8,
+) -> SignInAttempt<PasswordCompletion> {
+    let pending = pending_hash(id);
+    SignInAttempt::Prepared {
+        proof: PasswordCompletion {
+            pending: PendingPasswordPresentation {
+                id: pending.id,
+                hash: pending.issued.hash,
+                source,
+            },
+            factor,
+        },
+        session: session(session_number),
+    }
+}
+
 async fn pending_count(db: &SqliteDb) -> u32 {
     db.meta
         .read(|tx| {
@@ -577,6 +630,35 @@ async fn pending_count(db: &SqliteDb) -> u32 {
         })
         .await
         .unwrap()
+}
+
+#[test]
+fn wa_5_pending_completion_rechecks_login_ownership() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        db.create_user(mutation(3), user(2, "member", None)).await.unwrap();
+        let proof = proof(1, 120);
+        let source = proof.attempt.source();
+        let issued = db.begin_password_sign_in(request(4), proof, pending_hash(4)).await.unwrap();
+        assert_eq!(issued.value, PasswordStart::Pending);
+        let pending = pending_hash(4);
+        let presented = PendingPasswordPresentation { id: pending.id, hash: pending.issued.hash, source };
+        assert!(db.lookup_pending_password(&presented).await.unwrap().is_some());
+        // Change only the login mapping, so neither a disabled account nor a
+        // changed auth version can mask a missing ownership check.
+        execute_test_sql(&db, "UPDATE login_keys SET user_id = (SELECT id FROM users WHERE username = 'member') WHERE login = 'admin'").await;
+        assert!(db.lookup_pending_password(&presented).await.unwrap().is_none());
+        let rejected = db.complete_password_sign_in(request(5), completion(4, source, PasswordFactor::PasswordOnly, 5))
+            .await.unwrap();
+        assert_eq!(rejected.value, SignInOutcome::Rejected);
+        assert!(db.lookup_web_session(session(5).id, &session(5).hash).await.unwrap().is_none());
+        execute_test_sql(&db, "UPDATE login_keys SET user_id = (SELECT id FROM users WHERE username = 'admin') WHERE login = 'admin'").await;
+        let retried = db.complete_password_sign_in(request(6), completion(4, source, PasswordFactor::PasswordOnly, 5))
+            .await.unwrap();
+        assert!(matches!(retried.value, SignInOutcome::Granted(_)));
+    });
 }
 
 #[test]
@@ -598,6 +680,7 @@ fn wa_5_lifecycle_writes_roll_back_with_audit_and_outbox() {
             confirmed_step: step(10),
             recovery_codes: vec![recovery_input(1)],
         }).await.unwrap();
+        assert_eq!(db.begin_password_sign_in(request(4), proof(2, 120), pending_hash(4)).await.unwrap().value, PasswordStart::Pending);
         let anchor = db.begin_password_sign_in(request(5), proof(2, 120), pending_hash(5)).await.unwrap();
         let code = recovery_input(1).id;
         let pending = pending_hash(5).id;
@@ -610,12 +693,9 @@ fn wa_5_lifecycle_writes_roll_back_with_audit_and_outbox() {
             db.redeem_invite(request(9), selector, invite_hash(), user(2, "member", None)).await,
             Err(DbError::Storage(_))
         ));
-        let redeem_code = || SignInAttempt::Prepared {
-            proof: (proof(2, 120), recovery(1)),
-            session: session(10),
-        };
+        let redeem_code = || completion(4, proof(2, 120).attempt.source(), PasswordFactor::RecoveryCode(recovery(1)), 10);
         assert!(matches!(
-            db.redeem_recovery_code(request(10), redeem_code()).await,
+            db.complete_password_sign_in(request(10), redeem_code()).await,
             Err(DbError::Storage(_))
         ));
 
@@ -627,11 +707,12 @@ fn wa_5_lifecycle_writes_roll_back_with_audit_and_outbox() {
         assert!(db.lookup_web_session(session(10).id, &session(10).hash).await.unwrap().is_none());
         assert_eq!(db.list_invites(page(None, 1)).await.unwrap().items[0].selector, selector);
         assert_eq!(db.list_recovery_codes(owner, page(None, 1)).await.unwrap().items[0].id, code);
-        assert_eq!(db.list_pending_passwords(owner, page(None, 1)).await.unwrap().items[0].id, pending);
+        let listed = db.list_pending_passwords(owner, page(None, 2)).await.unwrap();
+        assert_eq!(listed.items.iter().map(|row| row.id).collect::<Vec<_>>(), [pending_hash(4).id, pending]);
         execute_test_sql(&db, "DROP TRIGGER fail_audit").await;
         db.redeem_invite(request(9), selector, invite_hash(), user(2, "member", None)).await.unwrap();
         assert!(matches!(
-            db.redeem_recovery_code(request(10), redeem_code()).await.unwrap().value,
+            db.complete_password_sign_in(request(10), redeem_code()).await.unwrap().value,
             SignInOutcome::Granted(_)
         ));
         db.revoke_pending_password(mutation(8), owner, pending).await.unwrap();
@@ -1023,6 +1104,17 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
                 .await,
             Err(DbError::NotFound)
         ));
+        assert_eq!(
+            db.begin_password_sign_in(
+                request(12),
+                proof(replacement.auth_version, 200),
+                pending_hash(15)
+            )
+            .await
+            .unwrap()
+            .value,
+            PasswordStart::Pending
+        );
         db.disable_user(mutation(13), user_id(1)).await.unwrap();
         assert!(
             db.lookup_web_session(session(8).id, &session(8).hash)
@@ -1046,11 +1138,30 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
             SignInOutcome::Rejected
         );
         assert_eq!(
-            db.create_web_session(request(15), proof(disabled.auth_version, 200), session(15))
-                .await
-                .unwrap()
-                .value,
+            db.complete_password_sign_in(
+                request(15),
+                completion(
+                    15,
+                    proof(disabled.auth_version, 200).attempt.source(),
+                    PasswordFactor::PasswordOnly,
+                    15
+                )
+            )
+            .await
+            .unwrap()
+            .value,
             SignInOutcome::Rejected
+        );
+        assert_eq!(
+            db.begin_password_sign_in(
+                request(16),
+                proof(disabled.auth_version, 200),
+                pending_hash(16)
+            )
+            .await
+            .unwrap()
+            .value,
+            PasswordStart::Rejected
         );
         assert_eq!(
             db.lookup_login(&login("Admin"))
@@ -1072,6 +1183,10 @@ fn d47_paused_pairs_record_denials_without_extending_or_locking_other_pairs() {
         claim(&db).await;
         let admin = attempt("admin", "192.0.2.1");
         let unknown = attempt("unknown", "192.0.2.1");
+        let other = PasswordProof { attempt: attempt("admin", "192.0.2.2"), ..proof(1, 1200) };
+        let other_source = other.attempt.source();
+        assert_eq!(db.begin_password_sign_in(request(6), proof(1, 1200), pending_hash(6)).await.unwrap().value, PasswordStart::Pending);
+        assert_eq!(db.begin_password_sign_in(request(7), other, pending_hash(7)).await.unwrap().value, PasswordStart::Pending);
         for key in [&admin, &unknown] {
             for remaining in [4, 3, 2, 1] {
                 assert_eq!(db.record_password_failure(request(3), key.clone()).await.unwrap().value, PasswordStatus::Ready { remaining });
@@ -1080,9 +1195,8 @@ fn d47_paused_pairs_record_denials_without_extending_or_locking_other_pairs() {
         }
         clock.set(999);
         assert_eq!(db.record_password_failure(request(5), attempt("ADMIN", "::ffff:192.0.2.1")).await.unwrap().value, PasswordStatus::Paused { until: time(1000) });
-        assert_eq!(db.create_web_session(request(6), proof(1, 1200), session(6)).await.unwrap().value, SignInOutcome::PasswordPaused { until: time(1000) });
-        let other = PasswordProof { attempt: attempt("admin", "192.0.2.2"), ..proof(1, 1200) };
-        assert!(matches!(db.create_web_session(request(7), other, session(7)).await.unwrap().value, SignInOutcome::Granted(_)));
+        assert_eq!(db.complete_password_sign_in(request(6), completion(6, admin.source(), PasswordFactor::PasswordOnly, 6)).await.unwrap().value, SignInOutcome::PasswordPaused { until: time(1000) });
+        assert!(matches!(db.complete_password_sign_in(request(7), completion(7, other_source, PasswordFactor::PasswordOnly, 7)).await.unwrap().value, SignInOutcome::Granted(_)));
         assert_eq!(db.password_status(&admin).await.unwrap(), PasswordStatus::Paused { until: time(1000) });
         clock.set(1000);
         assert_eq!(db.password_status(&admin).await.unwrap(), PasswordStatus::Ready { remaining: 5 });

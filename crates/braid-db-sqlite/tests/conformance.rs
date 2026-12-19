@@ -177,3 +177,23 @@ fn record_password_denial() {
         async |clock| fixture.open(clock).await,
     ));
 }
+
+#[test]
+fn wa_5_pending_completion_checks() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::wa_5_pending_completion_checks(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
+fn ad_5_pending_completion_races() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::ad_5_pending_completion_races(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}

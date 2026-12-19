@@ -1,9 +1,11 @@
 use crate::{accounts, effects, factors, sql, storage};
 use braid_db::{
-    AccountStatus, AuditAction, AuditResult, Committed, DbError, Mutation, NewPendingPassword,
-    NewWebSession, Page, PageRequest, PasswordAttempt, PasswordProof, PasswordStart,
-    PasswordStatus, PasswordThrottle, PendingPasswordMetadata, RecoveryCodeHash, Request,
-    SignInAttempt, SignInMethod, SignInOutcome, VerifiedTotpStep, WebSession, WebSessionHash,
+    AccountStatus, AuditAction, AuditResult, Committed, DbError, EncryptedTotpSecret, Mutation,
+    NewPendingPassword, NewWebSession, Page, PageRequest, PasswordAttempt, PasswordCompletion,
+    PasswordFactor, PasswordProof, PasswordStart, PasswordStatus, PasswordThrottle,
+    PendingPasswordContext, PendingPasswordHash, PendingPasswordMetadata,
+    PendingPasswordPresentation, Request, SignInAttempt, SignInMethod, SignInOutcome, WebSession,
+    WebSessionHash,
 };
 use braid_types::{Actor, PendingPasswordId, Timestamp, UserId, WebSessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Type};
@@ -35,7 +37,7 @@ pub(crate) fn record_password_failure(
                  SET remaining = excluded.remaining, paused_until = excluded.paused_until",
                 (
                     attempt.login().as_str(),
-                    source_key(&attempt),
+                    source_key(attempt.source()),
                     remaining,
                     paused_until,
                 ),
@@ -64,7 +66,7 @@ fn throttle(conn: &Connection, attempt: &PasswordAttempt) -> Result<PasswordThro
         .query_row(
             "SELECT remaining, paused_until FROM password_throttles
              WHERE login = ?1 AND source = ?2",
-            (attempt.login().as_str(), source_key(attempt)),
+            (attempt.login().as_str(), source_key(attempt.source())),
             |row| match row.get(0)? {
                 Some(remaining) => Ok(PasswordStatus::Ready { remaining }),
                 None => Ok(PasswordStatus::Paused {
@@ -86,8 +88,8 @@ fn throttle(conn: &Connection, attempt: &PasswordAttempt) -> Result<PasswordThro
     }
 }
 
-fn source_key(attempt: &PasswordAttempt) -> [u8; 16] {
-    match attempt.source() {
+fn source_key(source: IpAddr) -> [u8; 16] {
+    match source.to_canonical() {
         IpAddr::V4(addr) => addr.to_ipv6_mapped().octets(),
         IpAddr::V6(addr) => addr.octets(),
     }
@@ -126,7 +128,7 @@ pub(crate) fn begin_password_sign_in(
                         proof.user.as_bytes(),
                         i64::try_from(proof.auth_version).map_err(|_| DbError::InvalidInput)?,
                         proof.attempt.login().as_str(),
-                        source_key(&proof.attempt),
+                        source_key(proof.attempt.source()),
                         proof.expires_at.as_unix_micros(),
                     ],
                 )
@@ -234,63 +236,83 @@ pub(crate) fn revoke_pending_password(
     )
 }
 
-enum Factor {
-    PasswordOnly,
-    Totp(VerifiedTotpStep),
-    Recovery(RecoveryCodeHash),
+pub(crate) fn lookup_pending_password(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    presented: &PendingPasswordPresentation,
+) -> Result<Option<PendingPasswordContext>, DbError> {
+    let proof = match checked_pending_password(tx, now, presented) {
+        Ok((proof, _)) => proof,
+        Err(DbError::AuthenticationRejected | DbError::PasswordPaused { .. }) => return Ok(None),
+        Err(other) => return Err(other),
+    };
+    let totp = tx
+        .query_row(
+            "SELECT totp_secret FROM credentials WHERE user_id = ?1",
+            [proof.user.as_bytes()],
+            |row| {
+                Ok(row
+                    .get::<_, Option<Vec<u8>>>(0)?
+                    .map(EncryptedTotpSecret::from_ciphertext))
+            },
+        )
+        .map_err(storage)?;
+    Ok(Some(PendingPasswordContext {
+        user: proof.user,
+        auth_version: proof.auth_version,
+        totp,
+    }))
 }
 
-pub(crate) fn create_web_session(
+fn checked_pending_password(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    presented: &PendingPasswordPresentation,
+) -> Result<(PasswordProof, Option<u64>), DbError> {
+    let proof = tx
+        .query_row(
+            "SELECT digest, source, user_id, auth_version, login, expires_at
+         FROM pending_password_sign_ins
+         WHERE id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
+            (presented.id.as_bytes(), now.as_unix_micros()),
+            |row| {
+                let stored = PendingPasswordHash::from_bytes(row.get(0)?);
+                let source: [u8; 16] = row.get(1)?;
+                if !stored.ct_eq(&presented.hash) || source != source_key(presented.source) {
+                    return Ok(None);
+                }
+                Ok(Some(PasswordProof {
+                    user: sql::id(row, 2, UserId::from_bytes)?,
+                    auth_version: sql::version(row, 3)?,
+                    attempt: PasswordAttempt::new(
+                        accounts::stored_login(row.get_ref(4)?.as_str()?, 4)?,
+                        presented.source,
+                    ),
+                    expires_at: sql::timestamp(row, 5)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(storage)?
+        .flatten()
+        .ok_or(DbError::AuthenticationRejected)?;
+    let last_step = check_password_proof(tx, now, &proof)?;
+    Ok((proof, last_step))
+}
+
+pub(crate) fn complete_password_sign_in(
     tx: &Transaction<'_>,
     now: Timestamp,
     request: Request,
-    proof: PasswordProof,
-    session: NewWebSession,
+    attempt: SignInAttempt<PasswordCompletion>,
 ) -> Result<Committed<SignInOutcome>, DbError> {
-    audited_sign_in(
-        tx,
-        now,
-        request,
-        SignInMethod::Password,
-        SignInAttempt::Prepared { proof, session },
-        |proof, session| password_grant(tx, now, request, proof, session, Factor::PasswordOnly),
-    )
-}
-
-pub(crate) fn redeem_totp_step(
-    tx: &Transaction<'_>,
-    now: Timestamp,
-    request: Request,
-    attempt: SignInAttempt<(PasswordProof, VerifiedTotpStep)>,
-) -> Result<Committed<SignInOutcome>, DbError> {
-    audited_sign_in(
-        tx,
-        now,
-        request,
-        SignInMethod::Totp,
-        attempt,
-        |(proof, step), session| {
-            password_grant(tx, now, request, proof, session, Factor::Totp(step))
-        },
-    )
-}
-
-pub(crate) fn redeem_recovery_code(
-    tx: &Transaction<'_>,
-    now: Timestamp,
-    request: Request,
-    attempt: SignInAttempt<(PasswordProof, RecoveryCodeHash)>,
-) -> Result<Committed<SignInOutcome>, DbError> {
-    audited_sign_in(
-        tx,
-        now,
-        request,
-        SignInMethod::RecoveryCode,
-        attempt,
-        |(proof, code), session| {
-            password_grant(tx, now, request, proof, session, Factor::Recovery(code))
-        },
-    )
+    let method = match &attempt {
+        SignInAttempt::Prepared { proof, .. } => proof.factor.method(),
+        SignInAttempt::Rejected => SignInMethod::Password,
+    };
+    audited_sign_in(tx, now, request, method, attempt, |proof, session| {
+        password_grant(tx, now, request, proof, session)
+    })
 }
 
 // Only a pure precondition rejection may be converted to a committed denial.
@@ -344,21 +366,31 @@ fn password_grant(
     tx: &Transaction<'_>,
     now: Timestamp,
     request: Request,
-    proof: PasswordProof,
+    completion: PasswordCompletion,
     session: NewWebSession,
-    factor: Factor,
 ) -> Result<Committed<WebSession>, DbError> {
-    let last_step = check_password_proof(tx, now, &proof)?;
+    let PasswordCompletion { pending, factor } = completion;
+    let (proof, last_step) = checked_pending_password(tx, now, &pending)?;
     match (factor, last_step) {
-        (Factor::PasswordOnly, None) => {}
-        (Factor::Totp(step), Some(last)) if factors::fresh_step(&step, last, now) => {
+        (PasswordFactor::PasswordOnly, None) => {}
+        (
+            PasswordFactor::Totp {
+                user,
+                auth_version,
+                step,
+            },
+            Some(last),
+        ) if user == proof.user
+            && auth_version == proof.auth_version
+            && factors::fresh_step(&step, last, now) =>
+        {
             tx.execute(
                 "UPDATE credentials SET totp_step = ?2 WHERE user_id = ?1",
                 (proof.user.as_bytes(), step.step.to_be_bytes()),
             )
             .map_err(storage)?;
         }
-        (Factor::Recovery(code), Some(_)) => {
+        (PasswordFactor::RecoveryCode(code), Some(_)) => {
             let id = factors::unspent_recovery(tx, proof.user, &code)?
                 .ok_or(DbError::AuthenticationRejected)?;
             if !factors::retire_recovery_code(tx, now, proof.user, id)? {
@@ -368,9 +400,23 @@ fn password_grant(
         _ => return Err(DbError::AuthenticationRejected),
     }
     let session = insert_session(tx, now, proof.user, session)?;
+    // Keep both pending keys reserved through expiry, just as on revocation.
+    let consumed = tx
+        .execute(
+            "UPDATE pending_password_sign_ins SET revoked_at = ?2
+         WHERE id = ?1 AND revoked_at IS NULL",
+            (pending.id.as_bytes(), now.as_unix_micros()),
+        )
+        .map_err(storage)?;
+    if consumed != 1 {
+        return Err(DbError::Conflict);
+    }
     tx.execute(
         "DELETE FROM password_throttles WHERE login = ?1 AND source = ?2",
-        (proof.attempt.login().as_str(), source_key(&proof.attempt)),
+        (
+            proof.attempt.login().as_str(),
+            source_key(proof.attempt.source()),
+        ),
     )
     .map_err(storage)?;
     record_grant(tx, now, request, proof.user, session)
