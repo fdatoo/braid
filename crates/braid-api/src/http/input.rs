@@ -1,89 +1,12 @@
+use crate::request_meta::{
+    DEFAULT_PAGE_SIZE, IdempotencyKey, MAX_CURSOR_BYTES, PageRequest, Version,
+};
 use braid_db::PageLimit;
 use braid_types::ErrorCode;
 use http::{HeaderMap, HeaderValue, header};
-use serde::Serialize;
-use std::{borrow::Cow, fmt};
-
-/// Default size of a cursor page.
-pub const DEFAULT_PAGE_SIZE: u16 = 50;
-/// Largest page a list route can request or return.
-pub const MAX_PAGE_SIZE: u16 = PageLimit::MAX;
-/// Maximum decoded size of a cursor in bytes.
-pub const MAX_CURSOR_BYTES: usize = 512;
-/// Maximum size of an idempotency key in bytes.
-pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 128;
+use std::borrow::Cow;
 
 const INVALID: ErrorCode = ErrorCode::InvalidRequest;
-
-/// A version obtained from a strong decimal `If-Match` entity-tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Version(u64);
-
-impl Version {
-    /// Version to compare with the live state in the committing operation.
-    pub fn get(self) -> u64 {
-        self.0
-    }
-}
-
-/// A caller-supplied retry key, not a credential. The committing operation
-/// must scope it to the actor and operation and handle retries atomically.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct IdempotencyKey<'a>(&'a str);
-
-impl<'a> IdempotencyKey<'a> {
-    /// The exact, case-sensitive key.
-    pub fn as_str(self) -> &'a str {
-        self.0
-    }
-}
-
-impl fmt::Debug for IdempotencyKey<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("IdempotencyKey([redacted])")
-    }
-}
-
-/// The bounded list window requested by the client.
-pub struct PageRequest<'a> {
-    limit: PageLimit,
-    cursor: Option<Cow<'a, str>>,
-}
-
-impl PageRequest<'_> {
-    /// Maximum number of rows to return.
-    pub fn limit(&self) -> PageLimit {
-        self.limit
-    }
-
-    /// Opaque continuation cursor. The loader must validate its domain
-    /// meaning and apply live visibility to every returned row.
-    pub fn cursor(&self) -> Option<&str> {
-        self.cursor.as_deref()
-    }
-
-    /// Build a page after selecting rows in the domain's stable order.
-    /// A cursor is supplied only if there are more matching rows.
-    pub fn finish<T>(
-        &self,
-        items: Vec<T>,
-        next_cursor: Option<String>,
-    ) -> Result<Page<T>, ErrorCode> {
-        if items.len() > usize::from(self.limit.get())
-            || next_cursor.as_deref().is_some_and(|s| !valid_cursor(s))
-        {
-            return Err(ErrorCode::Internal);
-        }
-        Ok(Page { items, next_cursor })
-    }
-}
-
-/// A bounded list response. `next_cursor` is `null` at the end of the list.
-#[derive(Serialize)]
-pub struct Page<T> {
-    items: Vec<T>,
-    next_cursor: Option<String>,
-}
 
 pub(super) fn idempotency_key(
     headers: &HeaderMap,
@@ -92,14 +15,9 @@ pub(super) fn idempotency_key(
     else {
         return Ok(None);
     };
-    let key = key.to_str().map_err(|_| INVALID)?;
-    if key.is_empty()
-        || key.len() > MAX_IDEMPOTENCY_KEY_BYTES
-        || !key.bytes().all(|b| b.is_ascii_graphic() && b != b',')
-    {
-        return Err(INVALID);
-    }
-    Ok(Some(IdempotencyKey(key)))
+    Ok(Some(
+        IdempotencyKey::new(key.to_str().map_err(|_| INVALID)?).ok_or(INVALID)?,
+    ))
 }
 
 pub(super) fn if_match(headers: &HeaderMap) -> Result<Version, ErrorCode> {
@@ -118,7 +36,7 @@ pub(super) fn if_match(headers: &HeaderMap) -> Result<Version, ErrorCode> {
         return Err(INVALID);
     }
     let value = str::from_utf8(value).map_err(|_| INVALID)?;
-    Ok(Version(value.parse().map_err(|_| INVALID)?))
+    Ok(Version::new(value.parse().map_err(|_| INVALID)?))
 }
 
 pub(super) fn is_json(headers: &HeaderMap) -> Result<(), ErrorCode> {
@@ -177,24 +95,16 @@ pub(super) fn page_request(query: &str) -> Result<PageRequest<'_>, ErrorCode> {
                 if cursor.is_some() || value.len() > 3 * MAX_CURSOR_BYTES {
                     return Err(INVALID);
                 }
-                let value = decode(value, true)?;
-                if !valid_cursor(&value) {
-                    return Err(INVALID);
-                }
-                cursor = Some(value);
+                cursor = Some(decode(value, true)?);
             }
             _ => {}
         }
     }
-    Ok(PageRequest {
-        limit: limit
+    PageRequest::new(
+        limit
             .unwrap_or_else(|| PageLimit::new(DEFAULT_PAGE_SIZE).expect("valid default page size")),
         cursor,
-    })
-}
-
-fn valid_cursor(s: &str) -> bool {
-    !s.is_empty() && s.len() <= MAX_CURSOR_BYTES && !s.bytes().any(|b| b.is_ascii_control())
+    )
 }
 
 pub(super) fn decode(raw: &str, plus_as_space: bool) -> Result<Cow<'_, str>, ErrorCode> {

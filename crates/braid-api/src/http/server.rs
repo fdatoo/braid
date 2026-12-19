@@ -1,5 +1,8 @@
 use super::{input, io::HyperIo, output, routes};
-use crate::{CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, Route, RouteSpec, Services};
+use crate::{
+    CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, RequestMetadata, Route, RouteSpec,
+    Services,
+};
 use braid_authz::Principal;
 use braid_db::Db;
 use braid_rt::{Duration, Runtime, TcpListener, oneshot};
@@ -9,7 +12,7 @@ use futures_util::{
     future::{Either, select},
     stream::FuturesUnordered,
 };
-use http::{HeaderMap, Method, Uri, header, request::Parts};
+use http::{HeaderMap, Uri, header, request::Parts};
 use http_body_util::BodyExt;
 use hyper::{
     body::{Body, Incoming},
@@ -260,9 +263,29 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 headers: &head.headers,
             })
             .await?;
+        crate::registry::require_credentials(spec, &verified.actor)?;
         if spec.csrf == CsrfPolicy::Required && verified.csrf != CsrfProof::Verified {
             return Err(ErrorCode::Forbidden);
         }
+        let if_match = if spec.requires_if_match {
+            Some(input::if_match(&head.headers)?)
+        } else {
+            // Never silently run an unconditional write when the caller
+            // supplied a precondition this route does not implement.
+            if !spec.method.is_safe() && head.headers.contains_key(header::IF_MATCH) {
+                return Err(ErrorCode::InvalidRequest);
+            }
+            None
+        };
+        let page = spec
+            .cursor_paged
+            .then(|| input::page_request(head.uri.query().unwrap_or_default()))
+            .transpose()?;
+        let idempotency_key = if spec.method.is_safe() {
+            None
+        } else {
+            input::idempotency_key(&head.headers)?
+        };
         let captures = routes::captures(spec.path, head.uri.path())?;
         let params: Vec<_> = captures
             .iter()
@@ -271,18 +294,9 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         let body = read_body(body, spec.body_cap).await?;
         if spec.request_type.is_some() {
             input::is_json(&head.headers)?;
-            if head.headers.contains_key(header::CONTENT_ENCODING)
-                || body
-                    .iter()
-                    .copied()
-                    .find(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-                    != Some(b'{')
-            {
+            if head.headers.contains_key(header::CONTENT_ENCODING) {
                 return Err(ErrorCode::InvalidRequest);
             }
-        }
-        if !matches!(head.method, Method::GET | Method::HEAD | Method::OPTIONS) {
-            input::idempotency_key(&head.headers)?;
         }
         // Keep the transport-to-registry adaptation here so matching,
         // deadlines and authentication do not depend on the dispatch shape.
@@ -297,6 +311,13 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                     },
                     body: &body,
                     csrf: verified.csrf,
+                    metadata: RequestMetadata {
+                        id,
+                        peer_ip: peer.ip(),
+                        idempotency_key,
+                        if_match,
+                        page: page.as_ref(),
+                    },
                 },
             )
             .await

@@ -3,6 +3,7 @@ positive case checks that the fixture has access to the same private types
 and functions as a route author.
 
 ```standalone_crate
+# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
@@ -29,6 +30,7 @@ route_macro::routes! { Valid {
 `wa_3_missing_action`: authentication alone cannot register a route.
 
 ```compile_fail
+# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
@@ -53,6 +55,7 @@ route_macro::routes! { Wa3MissingAction {
 `wa_3_missing_loader`: an action without a live resource is insufficient.
 
 ```compile_fail
+# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
@@ -78,6 +81,7 @@ route_macro::routes! { Wa3MissingLoader {
 parent, not a key from the URL.
 
 ```compile_fail,E0425
+# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
@@ -89,10 +93,11 @@ parent, not a key from the URL.
 #     load_instance(services, ctx, body).await
 # }
 # async fn handle_child(
-#     services: &Services<'_, impl Db>, actor: &Actor, _instance: (), child: (), body: NoBody,
+#     services: &Services<'_, impl Db>, request: &crate::request_meta::AuthorizedRequest<'_>,
+#     _instance: (), child: (), body: NoBody,
 # )
 #     -> Result<Health, ErrorCode> {
-#     health(services, actor, child, body).await
+#     health(services, request, child, body).await
 # }
 route_macro::routes! { Wa3ChildWithoutParent {
     Get "/fixture";
@@ -117,15 +122,17 @@ route_macro::routes! { Wa3ChildWithoutParent {
 the request context and body cannot be used for a child.
 
 ```compile_fail,E0061
+# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
 # mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
 # mod fixture { use super::*;
 # async fn handle_child(
-#     services: &Services<'_, impl Db>, actor: &Actor, _instance: (), child: (), body: NoBody,
+#     services: &Services<'_, impl Db>, request: &crate::request_meta::AuthorizedRequest<'_>,
+#     _instance: (), child: (), body: NoBody,
 # )
 #     -> Result<Health, ErrorCode> {
-#     health(services, actor, child, body).await
+#     health(services, request, child, body).await
 # }
 route_macro::routes! { Wa3ChildLoaderRequiresParentArgument {
     Get "/fixture";

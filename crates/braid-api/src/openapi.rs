@@ -2,7 +2,7 @@
 
 use crate::{
     Authentication, CsrfPolicy, Method, ROUTES, Route, RouteSpec,
-    registry::{DEFAULT_PAGE_SIZE, MAX_CURSOR_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_PAGE_SIZE},
+    request_meta::{DEFAULT_PAGE_SIZE, MAX_CURSOR_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_PAGE_SIZE},
 };
 use braid_types::{ApiError, RequestId};
 use schemars::{

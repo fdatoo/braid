@@ -4,10 +4,15 @@ use crate::{
     http::{Verified, Verifier, VerifyRequest},
 };
 use braid_authz::Principal;
+use braid_db::{Db, PageLimit, PageRequest as DbPageRequest};
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Rng, Runtime};
 use braid_types::{Actor, ApiError, ErrorCode, RequestId, UserId};
 use bytes::Bytes;
+use futures_util::{
+    future::{Either, join, select},
+    io::{AsyncReadExt, AsyncWriteExt},
+};
 use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 use rt_sim::{SimRuntime, Simulation, Step};
@@ -17,12 +22,12 @@ use std::{
     future::Future,
     hint::black_box,
     net::SocketAddr,
+    pin::pin,
 };
 
 const EDIT_TEMPLATE: &str = "/api/v1/repos/{repo}/comments/{comment}";
 const EDIT_PATH: &str = "/api/v1/repos/one/comments/7";
 const OWNER: &str = "0194504a-0000-7000-8000-000000000001";
-const OUTSIDER: &str = "0194504a-0000-7000-8000-000000000009";
 const FIXTURE_ID: &str = "0194504a-0000-7000-8000-000000000010";
 
 struct TestAuth(Option<UserId>);
@@ -33,7 +38,7 @@ impl Verifier for TestAuth {
             actor: self.0.map_or(Actor::Anonymous, |user| Actor::User { user }),
             principal: self.0.map(|user| Principal {
                 user,
-                instance_admin: false,
+                instance_admin: user == OWNER.parse().unwrap(),
             }),
             csrf: CsrfProof::Verified,
         })
@@ -62,15 +67,25 @@ async fn edit(
     body: impl Into<Bytes>,
 ) -> (StatusCode, HeaderMap, Bytes) {
     let db = MemDb::new(rt.clone());
-    let app = App {
-        rt,
-        services: Services { db: &db },
-        verifier: auth,
-    };
     let request = Request::patch(path)
         .header(header::CONTENT_TYPE, "application/json")
+        .header(header::IF_MATCH, "\"7\"")
         .body(Full::new(body.into()))
         .unwrap();
+    respond(rt, &db, auth, request).await
+}
+
+async fn respond(
+    rt: &SimRuntime,
+    db: &MemDb,
+    auth: &TestAuth,
+    request: Request<Full<Bytes>>,
+) -> (StatusCode, HeaderMap, Bytes) {
+    let app = App {
+        rt,
+        services: Services { db },
+        verifier: auth,
+    };
     let id: RequestId = FIXTURE_ID.parse().unwrap();
     let peer: SocketAddr = "127.0.0.1:26000".parse().unwrap();
     let matched = routes::find(ROUTES, request.method(), request.uri());
@@ -114,6 +129,10 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
                 r#"{"text":true}"#,
                 r#"{}"#,
                 r#"{"text":"x"} {}"#,
+                r#"{"text":"x","state":{"status":"resolved","rationale":["one"]}}"#,
+                r#"{"text":"x","state":{"status":"resolved","rationale":"x","extra":false}}"#,
+                r#"{"text":"x","state":{"status":"resolved","rationale":"x","rationale":"y"}}"#,
+                r#"{"text":"x","state":["resolved","x"]}"#,
             ] {
                 let (status, _, body) = edit(&rt, &owner, EDIT_PATH, invalid).await;
                 assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
@@ -129,11 +148,15 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
 #[test]
 fn ad_10_private_and_missing_responses_are_identical() {
     simulate(|rt| async move {
-        let outsider = OUTSIDER.parse().unwrap();
         for _ in 0..256 {
             let mut sample = [0; 8];
             rt.fill_bytes(&mut sample).unwrap();
-            let actor = TestAuth((sample[0] & 1 != 0).then_some(outsider));
+            let n = u32::from_le_bytes(sample[4..].try_into().unwrap());
+            let actor = TestAuth(Some(
+                format!("0194504a-0000-7000-8000-0001{n:08x}")
+                    .parse()
+                    .unwrap(),
+            ));
             let hidden = if sample[0] & 2 == 0 {
                 EDIT_PATH
             } else {
@@ -161,6 +184,200 @@ fn ad_10_private_and_missing_responses_are_identical() {
             let error: ApiError = serde_json::from_slice(&hidden.2).unwrap();
             assert_eq!(error.code, ErrorCode::NotFound);
             assert_eq!(error.request_id.to_string(), FIXTURE_ID);
+        }
+    });
+}
+
+#[test]
+fn ad_4_nonempty_form_stops_reading_as_soon_as_stream_exceeds_cap() {
+    simulate(|rt| async move {
+        let body_cap = ROUTES
+            .iter()
+            .find(|route| route.spec().path == EDIT_TEMPLATE)
+            .unwrap()
+            .spec()
+            .body_cap;
+        let server = super::Server::bind(
+            rt.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            MemDb::new(rt.clone()),
+            TestAuth(Some(OWNER.parse().unwrap())),
+        )
+        .await
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = async {
+            let head = format!(
+                "PATCH {EDIT_PATH} HTTP/1.1\r\nHost: braid\r\nContent-Type: application/json\r\n\
+                 Transfer-Encoding: chunked\r\nIf-Match: \"7\"\r\n\r\n"
+            );
+            let mut stream = rt.connect_tcp(addr).await.unwrap();
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let form = r#"{"text":"ok"}"#;
+            stream
+                .write_all(format!("{:x}\r\n{form}\r\n0\r\n\r\n", form.len()).as_bytes())
+                .await
+                .unwrap();
+            let mut wire = String::new();
+            stream.read_to_string(&mut wire).await.unwrap();
+            assert!(wire.starts_with("HTTP/1.1 200 "), "{wire:?}");
+            assert!(wire.ends_with(r#"{"comment":7,"text":"ok"}"#), "{wire:?}");
+
+            let before = rt.monotonic_micros();
+            let mut stream = rt.connect_tcp(addr).await.unwrap();
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream
+                .write_all(
+                    format!("{body_cap:x}\r\n{}\r\n1\r\nx\r\n", "x".repeat(body_cap)).as_bytes(),
+                )
+                .await
+                .unwrap();
+            // A terminal chunk is deliberately absent. The cap is enforced
+            // on the stream, not after the entire body has been collected.
+            let mut wire = String::new();
+            stream.read_to_string(&mut wire).await.unwrap();
+            assert!(wire.starts_with("HTTP/1.1 413 "), "{wire:?}");
+            assert_eq!(rt.monotonic_micros(), before);
+        };
+        match select(pin!(server.serve()), pin!(client)).await {
+            Either::Left((result, _)) => panic!("listener stopped: {result:?}"),
+            Either::Right(((), _)) => {}
+        };
+    });
+}
+
+#[test]
+fn conditional_dispatch_preserves_state_audit_and_outbox_on_failure() {
+    use crate::registry::tests::{DB_PATH, DatabaseFixture};
+    simulate(|rt| async move {
+        let db = DatabaseFixture::Claimed.open(rt.clone()).await;
+        let owner = TestAuth(Some(OWNER.parse().unwrap()));
+        let request = |version: Option<&str>| {
+            let mut request = Request::post(DB_PATH).header("x-forwarded-for", "198.51.100.1");
+            if let Some(version) = version {
+                request = request.header(header::IF_MATCH, version);
+            }
+            request.body(Full::new(Bytes::new())).unwrap()
+        };
+        let page = || DbPageRequest {
+            after: None,
+            limit: PageLimit::new(100).unwrap(),
+        };
+        let before = db.read_outbox(page()).await.unwrap().items;
+        let before_audit = db.list_audit(page()).await.unwrap().items;
+        let mut duplicate_key = request(Some("\"0\""));
+        duplicate_key
+            .headers_mut()
+            .append("idempotency-key", HeaderValue::from_static("one"));
+        duplicate_key
+            .headers_mut()
+            .append("idempotency-key", HeaderValue::from_static("two"));
+        let rejected = respond(&rt, &db, &owner, duplicate_key).await;
+        assert_eq!(rejected.0, StatusCode::BAD_REQUEST);
+        assert_eq!(db.feature_flag("fixture").await.unwrap(), None);
+        assert_eq!(db.read_outbox(page()).await.unwrap().items, before);
+        assert_eq!(db.list_audit(page()).await.unwrap().items, before_audit);
+        for version in [None, Some("*"), Some("W/\"0\""), Some("\"1\"")] {
+            let (status, _, body) = respond(&rt, &db, &owner, request(version)).await;
+            let error: ApiError = serde_json::from_slice(&body).unwrap();
+            if version == Some("\"1\"") {
+                assert_eq!(
+                    (status, error.code),
+                    (StatusCode::CONFLICT, ErrorCode::Conflict)
+                );
+            } else {
+                assert_eq!(
+                    (status, error.code),
+                    (StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
+                );
+            }
+            assert_eq!(db.feature_flag("fixture").await.unwrap(), None);
+            assert_eq!(db.read_outbox(page()).await.unwrap().items, before);
+            assert_eq!(db.list_audit(page()).await.unwrap().items, before_audit);
+        }
+        let ok = respond(&rt, &db, &owner, request(Some("\"0\""))).await;
+        assert_eq!(ok.0, StatusCode::OK);
+        let committed = db.feature_flag("fixture").await.unwrap().unwrap();
+        assert_eq!(committed.version, 1);
+        assert!(committed.value);
+        let events = db.read_outbox(page()).await.unwrap().items;
+        let audit = db.list_audit(page()).await.unwrap().items;
+        assert_eq!(events.len(), before.len() + 1);
+        assert_eq!(audit.len(), before_audit.len() + 1);
+        assert_eq!(audit.last().unwrap().request.id.to_string(), FIXTURE_ID);
+        let stale = respond(&rt, &db, &owner, request(Some("\"0\""))).await;
+        assert_eq!(stale.0, StatusCode::CONFLICT);
+        assert_eq!(db.feature_flag("fixture").await.unwrap(), Some(committed));
+        assert_eq!(db.read_outbox(page()).await.unwrap().items, events);
+        assert_eq!(db.list_audit(page()).await.unwrap().items, audit);
+
+        let (first, second) = join(
+            respond(&rt, &db, &owner, request(Some("\"1\""))),
+            respond(&rt, &db, &owner, request(Some("\"1\""))),
+        )
+        .await;
+        let mut statuses = [first.0, second.0];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+        assert_eq!(
+            db.feature_flag("fixture").await.unwrap().unwrap().version,
+            2
+        );
+        assert_eq!(
+            db.read_outbox(page()).await.unwrap().items.len(),
+            events.len() + 1
+        );
+        assert_eq!(
+            db.list_audit(page()).await.unwrap().items.len(),
+            audit.len() + 1
+        );
+    });
+}
+
+#[test]
+fn page_dispatch_passes_bounded_window_and_rejects_invalid_queries() {
+    simulate(|rt| async move {
+        let db = MemDb::new(rt.clone());
+        let auth = TestAuth(None);
+        for (query, comments, cursor) in [
+            ("", vec![1, 2, 3], None),
+            ("?limit=1", vec![1], Some("1")),
+            ("?cursor=%31&limit=1", vec![2], Some("2")),
+            ("?cursor=2&limit=100", vec![3], None),
+            ("?cursor=3", vec![], None),
+        ] {
+            let request = Request::get(format!("/api/v1/fixture/pages{query}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let (status, _, body) = respond(&rt, &db, &auth, request).await;
+            assert_eq!(status, StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["comment"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                comments,
+            );
+            assert_eq!(body["next_cursor"].as_str(), cursor);
+        }
+        for query in [
+            "limit=0",
+            "limit=101",
+            "limit=1&limit=2",
+            "cursor=no-such-key",
+        ] {
+            let request = Request::get(format!("/api/v1/fixture/pages?{query}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let (status, _, body) = respond(&rt, &db, &auth, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                serde_json::from_slice::<ApiError>(&body).unwrap().code,
+                ErrorCode::InvalidRequest
+            );
         }
     });
 }

@@ -1,10 +1,10 @@
 #[cfg(test)]
 #[path = "tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
-use crate::route_macro;
+use crate::{request_meta::RequestMetadata, route_macro};
 use braid_authz::{Action, Decision, Principal, Resource, Target, decide, visible_result};
-use braid_db::{Db, PageLimit};
+use braid_db::Db;
 use braid_types::{Actor, ErrorCode};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
@@ -34,11 +34,6 @@ impl Method {
         matches!(self, Self::Get | Self::Head | Self::Options)
     }
 }
-
-pub(crate) const DEFAULT_PAGE_SIZE: u16 = 50;
-pub(crate) const MAX_PAGE_SIZE: u16 = PageLimit::MAX;
-pub(crate) const MAX_CURSOR_BYTES: usize = 512;
-pub(crate) const MAX_IDEMPOTENCY_KEY_BYTES: usize = 128;
 
 /// Which rate-limit policy the transport applies before entering the route.
 /// The transport also applies stricter limits to unauthenticated requests.
@@ -139,6 +134,8 @@ pub struct Request<'a> {
     pub body: &'a [u8],
     /// Trusted CSRF verifier output.
     pub csrf: CsrfProof,
+    /// Correlation, source and validated request controls.
+    pub metadata: RequestMetadata<'a>,
 }
 
 /// Application dependencies shared by route loaders and authorized handlers.
@@ -178,11 +175,26 @@ pub struct RouteSpec {
 }
 
 fn check_request(spec: &RouteSpec, request: &Request<'_>) -> Result<(), ErrorCode> {
+    require_credentials(spec, request.context.actor)?;
     if request.body.len() > spec.body_cap {
         return Err(ErrorCode::PayloadTooLarge);
     }
     if spec.csrf == CsrfPolicy::Required && request.csrf != CsrfProof::Verified {
         return Err(ErrorCode::Forbidden);
+    }
+    let metadata = request.metadata;
+    if spec.requires_if_match != metadata.if_match.is_some()
+        || spec.cursor_paged != metadata.page.is_some()
+        || (spec.method.is_safe() && metadata.idempotency_key.is_some())
+    {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    Ok(())
+}
+
+pub(crate) fn require_credentials(spec: &RouteSpec, actor: &Actor) -> Result<(), ErrorCode> {
+    if spec.authentication == Authentication::Required && *actor == Actor::Anonymous {
+        return Err(ErrorCode::Unauthenticated);
     }
     Ok(())
 }
@@ -242,7 +254,7 @@ async fn load_instance(
 
 async fn health(
     _services: &Services<'_, impl Db>,
-    _actor: &Actor,
+    _request: &crate::request_meta::AuthorizedRequest<'_>,
     _instance: (),
     _body: NoBody,
 ) -> Result<Health, ErrorCode> {
@@ -300,7 +312,7 @@ route_macro::routes! {
         auth: Authentication::Public,
         load: instance = load_instance,
         body: empty,
-        response: tests::TestPage<tests::CommentView>,
+        response: crate::request_meta::Page<tests::CommentView>,
         rate: RateLimit::Standard,
         deadline: Duration::from_secs(1),
         body_cap: 0,
@@ -322,7 +334,7 @@ route_macro::routes! {
         body_cap: 32,
         csrf_exempt: "Fixture for a separately authenticated, cookie-free protocol",
         handle: tests::edit,
-        replay: tests::edit_fixture,
+        replay: tests::exempt_fixture,
     }
     #[cfg(test)]
     TestDb {
@@ -335,6 +347,7 @@ route_macro::routes! {
         rate: RateLimit::Standard,
         deadline: Duration::from_secs(1),
         body_cap: 0,
+        precondition: if_match,
         handle: tests::invalidate_instance,
         replay: tests::db_fixture,
     }

@@ -2,16 +2,22 @@
 //! authenticate the request and apply the route's limits before dispatch.
 
 pub mod credentials;
+mod form;
+pub mod http;
 pub mod identity;
 pub mod openapi;
 mod registry;
+mod request_meta;
 mod route_macro;
 
-pub mod http;
-
+pub use form::FormObject;
 pub use registry::{
     Authentication, CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route,
     RouteSpec, Services,
+};
+pub use request_meta::{
+    AuthorizedRequest, IdempotencyKey, IdempotencyScope, Page, PageRequest, RequestMetadata,
+    RetryActor, Version,
 };
 
 #[cfg(doctest)]

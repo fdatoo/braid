@@ -1,8 +1,12 @@
 use super::*;
+use crate::{
+    FormObject,
+    request_meta::{AuthorizedRequest, Page, PageRequest, Version},
+};
 use braid_authz::{Repository, RepositoryRole, RepositoryTarget, Target};
 use braid_db::{
-    LoginKey, Mutation, NewUser, NewWebSession, PageLimit, PageRequest, PasswordHash,
-    Request as DbRequest, SetupTokenHash, WebSessionHash,
+    DbError, LoginKey, Mutation, NewUser, NewWebSession, PageLimit, PageRequest as DbPageRequest,
+    PasswordHash, Request as DbRequest, SetupTokenHash, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Runtime};
@@ -11,7 +15,7 @@ use braid_types::{
     SessionId, TokenId, TokenScope, TokenScopes, TrustTier, WebSessionId,
 };
 use rt_sim::{SimRuntime, Simulation, Step};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::{future::poll_fn, task::Poll};
 
@@ -132,6 +136,7 @@ where
 fn status(result: Result<Vec<u8>, ErrorCode>) -> u16 {
     match result {
         Ok(_) => 200,
+        Err(ErrorCode::Unauthenticated) => 401,
         Err(ErrorCode::Forbidden) => 403,
         Err(ErrorCode::NotFound) => 404,
         other => panic!("unexpected outcome in authorization replay: {other:?}"),
@@ -162,7 +167,17 @@ fn replay(routes: &'static [Route]) {
                         _ => 403,
                     },
                 };
-                let actual = route.dispatch(&Services { db: &db }, fixture.request).await;
+                let expected = if spec.authentication == Authentication::Required
+                    && actor == Actor::Anonymous
+                {
+                    401
+                } else {
+                    expected
+                };
+                let page = PageRequest::new(PageLimit::new(50).unwrap(), None).unwrap();
+                let mut request = fixture.request;
+                request.metadata.page = spec.cursor_paged.then_some(&page);
+                let actual = route.dispatch(&Services { db: &db }, request).await;
                 assert_eq!(
                     status(actual),
                     expected,
@@ -226,18 +241,43 @@ pub(super) fn request<'a>(
         },
         body,
         csrf,
+        metadata: RequestMetadata {
+            id: db_request().id,
+            peer_ip: "127.0.0.1".parse().unwrap(),
+            idempotency_key: None,
+            if_match: None,
+            page: None,
+        },
     }
+}
+
+fn edit_request<'a>(
+    actor: &'a Actor,
+    params: &'a [(&'a str, &'a str)],
+    body: &'a [u8],
+    csrf: CsrfProof,
+) -> Request<'a> {
+    let mut request = request(actor, params, body, csrf);
+    request.metadata.if_match = Some(Version::new(7));
+    request
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CommentEdit {
     text: String,
+    #[serde(default, deserialize_with = "optional_comment_state")]
     state: Option<CommentState>,
 }
 
+fn optional_comment_state<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CommentState>, D::Error> {
+    Ok(Option::<FormObject<CommentState>>::deserialize(deserializer)?.map(|state| state.0))
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 enum CommentState {
     NeedsReview {
         #[serde(default)]
@@ -264,12 +304,6 @@ pub(super) struct CommentView {
     state: Option<CommentState>,
 }
 
-#[derive(Serialize, JsonSchema)]
-pub(super) struct TestPage<T> {
-    items: Vec<T>,
-    next_cursor: Option<String>,
-}
-
 pub(super) const COMMENT_PATH: &str = "/api/v1/repos/{repo}/comments/{comment}";
 pub(super) const PAGE_PATH: &str = "/api/v1/fixture/pages";
 const PARAMS: &[(&str, &str)] = &[("repo", "one"), ("comment", "7")];
@@ -288,7 +322,7 @@ fn repository_facts() -> Repository {
 }
 
 pub(super) fn edit_fixture(actor: &Actor) -> Replay<'_> {
-    let request = request(actor, PARAMS, BODY, CsrfProof::Verified);
+    let request = edit_request(actor, PARAMS, BODY, CsrfProof::Verified);
     let resource = Resource {
         principal: actor.principal_user().map(|_| principal()),
         ..Resource::new(Target::Repository(
@@ -308,6 +342,12 @@ pub(super) fn edit_fixture(actor: &Actor) -> Replay<'_> {
         )),
         database: DatabaseFixture::Empty,
     }
+}
+
+pub(super) fn exempt_fixture(actor: &Actor) -> Replay<'_> {
+    let mut fixture = edit_fixture(actor);
+    fixture.request.metadata.if_match = None;
+    fixture
 }
 
 pub(super) async fn load_repo(
@@ -356,13 +396,20 @@ pub(super) async fn load_comment<'a>(
 
 pub(super) async fn edit(
     _services: &Services<'_, impl Db>,
-    actor: &Actor,
+    request: &AuthorizedRequest<'_>,
     repo: Repo,
     comment: Comment,
     body: CommentEdit,
 ) -> Result<CommentView, ErrorCode> {
-    assert_eq!(actor.principal_user(), Some(principal().user));
+    assert_eq!(request.actor.principal_user(), Some(principal().user));
     assert_eq!(repo.id, REPO.parse().unwrap());
+    if request
+        .metadata
+        .if_match
+        .is_some_and(|version| version.get() != u64::from(comment.number))
+    {
+        return Err(ErrorCode::Conflict);
+    }
     Ok(CommentView {
         comment: comment.number,
         text: body.text,
@@ -372,18 +419,30 @@ pub(super) async fn edit(
 
 pub(super) async fn page(
     _services: &Services<'_, impl Db>,
-    _actor: &Actor,
+    request: &AuthorizedRequest<'_>,
     _instance: (),
     _body: NoBody,
-) -> Result<TestPage<CommentView>, ErrorCode> {
-    Ok(TestPage {
-        items: vec![CommentView {
-            comment: 7,
-            text: "edited".into(),
-            state: None,
-        }],
-        next_cursor: None,
-    })
+) -> Result<Page<CommentView>, ErrorCode> {
+    let page = request.metadata.page.ok_or(ErrorCode::InvalidRequest)?;
+    let after = match page.cursor() {
+        None => 0,
+        Some(cursor) => cursor
+            .parse::<u32>()
+            .ok()
+            .filter(|value| (1..=3).contains(value))
+            .ok_or(ErrorCode::InvalidRequest)?,
+    };
+    let through = (after + u32::from(page.limit().get())).min(3);
+    page.finish(
+        ((after + 1)..=through)
+            .map(|comment| CommentView {
+                comment,
+                text: "edited".into(),
+                state: None,
+            })
+            .collect(),
+        (through < 3).then(|| through.to_string()),
+    )
 }
 
 fn resolve<'a>(document: &'a Value, schema: &'a Value) -> &'a Value {
@@ -540,12 +599,12 @@ fn wa_3_nested_routes_check_token_scope_and_visibility() {
         let user = Actor::User {
             user: principal().user,
         };
-        let loaded = request(&user, PARAMS, BODY, CsrfProof::Verified);
+        let loaded = edit_request(&user, PARAMS, BODY, CsrfProof::Verified);
         assert_eq!(
             route.dispatch(&services, loaded).await.unwrap(),
             br#"{"comment":7,"text":"edited"}"#,
         );
-        let with_defaulted_state = request(
+        let with_defaulted_state = edit_request(
             &user,
             PARAMS,
             br#"{"text":"edited","state":{"status":"needs_review"}}"#,
@@ -563,16 +622,16 @@ fn wa_3_nested_routes_check_token_scope_and_visibility() {
             [("repo", "one"), ("comment", "8")],
             [("repo", "absent"), ("comment", "7")],
         ] {
-            let wrong_parent_or_child = request(&user, &params, BODY, CsrfProof::Verified);
+            let wrong_parent_or_child = edit_request(&user, &params, BODY, CsrfProof::Verified);
             assert_eq!(
                 route.dispatch(&services, wrong_parent_or_child).await,
                 Err(ErrorCode::NotFound),
             );
         }
-        let invisible = request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::Verified);
+        let invisible = edit_request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::Verified);
         assert_eq!(
             route.dispatch(&services, invisible).await,
-            Err(ErrorCode::NotFound),
+            Err(ErrorCode::Unauthenticated),
         );
     });
 }
@@ -598,7 +657,7 @@ fn mutations_fail_closed_without_csrf_and_exemptions_are_visible() {
         let anonymous = request(&Actor::Anonymous, PARAMS, BODY, CsrfProof::MissingOrInvalid);
         assert_eq!(
             exempt.dispatch(&services, anonymous).await,
-            Err(ErrorCode::NotFound)
+            Err(ErrorCode::Unauthenticated)
         );
     });
 }
@@ -613,7 +672,7 @@ fn typed_body_rejects_wrong_shapes_and_oversize_payloads() {
             user: principal().user,
         };
         for invalid in [b"".as_slice(), br#"{"text":["edited"]}"#, br#"{"text":1}"#] {
-            let request = request(&user, PARAMS, invalid, CsrfProof::Verified);
+            let request = edit_request(&user, PARAMS, invalid, CsrfProof::Verified);
             assert_eq!(
                 route.dispatch(&services, request).await,
                 Err(ErrorCode::InvalidRequest)
@@ -628,13 +687,13 @@ fn typed_body_rejects_wrong_shapes_and_oversize_payloads() {
     });
 }
 
-pub(super) enum DatabaseFixture {
+pub(crate) enum DatabaseFixture {
     Empty,
     Claimed,
 }
 
 impl DatabaseFixture {
-    async fn open(self, rt: SimRuntime) -> MemDb {
+    pub(crate) async fn open(self, rt: SimRuntime) -> MemDb {
         let db = MemDb::new(rt.clone());
         if let Self::Claimed = self {
             let token = || SetupTokenHash::from_bytes([1; 32]);
@@ -666,10 +725,11 @@ fn db_request() -> DbRequest {
     }
 }
 
-pub(super) const DB_PATH: &str = "/fixture/instance-invalidation";
+pub(crate) const DB_PATH: &str = "/api/v1/fixture/instance-invalidation";
 
 pub(super) fn db_fixture(actor: &Actor) -> Replay<'_> {
     let mut request = request(actor, &[], b"", CsrfProof::Verified);
+    request.metadata.if_match = Some(Version::new(0));
     let admin = actor.principal_user().map(|user| Principal {
         user,
         instance_admin: true,
@@ -726,19 +786,35 @@ pub(super) async fn load_claimed_instance(
 
 pub(super) async fn invalidate_instance(
     services: &Services<'_, impl Db>,
-    actor: &Actor,
+    request: &AuthorizedRequest<'_>,
     _instance: ClaimedInstance,
     _body: NoBody,
 ) -> Result<i64, ErrorCode> {
     io_boundary().await;
+    assert_eq!(request.metadata.peer_ip.to_string(), "127.0.0.1");
+    let expected = request
+        .metadata
+        .if_match
+        .ok_or(ErrorCode::InvalidRequest)?
+        .get();
     let commit = services
         .db
-        .append_outbox(Mutation {
-            actor: actor.clone(),
-            request: db_request(),
-        })
+        .set_feature_flag(
+            Mutation {
+                actor: request.actor.clone(),
+                request: DbRequest {
+                    id: request.metadata.id,
+                },
+            },
+            "fixture",
+            (expected != 0).then_some(expected),
+            true,
+        )
         .await
-        .map_err(|_| ErrorCode::Internal)?;
+        .map_err(|err| match err {
+            DbError::Conflict => ErrorCode::Conflict,
+            _ => ErrorCode::Internal,
+        })?;
     Ok(commit.seq.get())
 }
 
@@ -760,12 +836,13 @@ fn wa_3_suspending_db_load_and_handler_share_the_injected_store() {
 
         let db = fixture.database.open(rt).await;
         let services = Services { db: &db };
-        let page = || PageRequest {
+        let page = || DbPageRequest {
             after: None,
             limit: PageLimit::new(10).unwrap(),
         };
         let before = db.read_outbox(page()).await.unwrap().items;
-        let denied = db_fixture(&Actor::Anonymous);
+        let mut denied = db_fixture(&actor);
+        denied.request.context.principal = Some(principal());
         assert_eq!(
             route.dispatch(&services, denied.request).await,
             Err(ErrorCode::Forbidden)

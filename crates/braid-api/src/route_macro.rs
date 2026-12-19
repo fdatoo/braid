@@ -98,8 +98,14 @@ macro_rules! routes {
                             )*
                             let target = $crate::route_macro::routes!(@last $root $(, $child)*);
                             $crate::registry::authorize(ctx.actor, self.spec.action, target)?;
-                            let response: $response = ($handle)(services, ctx.actor, $root.value, $($child.value,)* body)
+                            let authorized = $crate::request_meta::AuthorizedRequest {
+                                actor: ctx.actor,
+                                metadata: request.metadata,
+                                operation: self.spec.operation_id,
+                            };
+                            let response: $response = ($handle)(services, &authorized, $root.value, $($child.value,)* body)
                                 .await?;
+                            $crate::route_macro::routes!(@check_page request.metadata, response $(, $pagination)?);
                             serde_json::to_vec(&response).map_err(|_| braid_types::ErrorCode::Internal)
                         }
                     )+
@@ -114,7 +120,8 @@ macro_rules! routes {
         $crate::registry::NoBody
     }};
     (@decode $bytes:expr, json($body:ty)) => {
-        serde_json::from_slice::<$body>($bytes).map_err(|_| braid_types::ErrorCode::InvalidRequest)?
+        serde_json::from_slice::<$crate::FormObject<$body>>($bytes)
+            .map_err(|_| braid_types::ErrorCode::InvalidRequest)?.0
     };
     (@request_type empty) => { None };
     (@request_type json($body:ty)) => { Some(core::any::type_name::<$body>) };
@@ -124,6 +131,10 @@ macro_rules! routes {
     (@exemption $reason:literal) => { Some($reason) };
     (@pagination) => { false };
     (@pagination cursor) => { true };
+    (@check_page $metadata:expr, $response:ident) => {};
+    (@check_page $metadata:expr, $response:ident, cursor) => {
+        $metadata.page.ok_or(braid_types::ErrorCode::InvalidRequest)?.check(&$response)?;
+    };
     (@precondition) => { false };
     (@precondition if_match) => { true };
     (@last $last:ident) => { &$last };
