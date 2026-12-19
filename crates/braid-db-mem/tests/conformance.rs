@@ -66,12 +66,31 @@ fn ad_5_simulated_m0_interleavings() {
             conformance::ad_5_concurrent_recovery_code(&rt, open).await;
             conformance::ad_5_concurrent_invite(&rt, open).await;
             conformance::ad_5_revoke_races_with_redemption(&rt, open).await;
+            conformance::ad_5_pending_completion_races(&rt, open).await;
         });
         let outcome = (0..1_000)
             .map(|_| sim.step())
             .find(|step| matches!(step, Step::Complete | Step::Stalled));
         assert_eq!(outcome, Some(Step::Complete), "seed {seed}");
     }
+}
+
+#[test]
+fn wa_5_pending_completion_checks() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::wa_5_pending_completion_checks(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
+fn ad_5_pending_completion_races() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::ad_5_pending_completion_races(
+        &executor.handle(),
+        open,
+    ));
 }
 
 #[test]

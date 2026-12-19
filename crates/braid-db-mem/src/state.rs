@@ -113,7 +113,7 @@ impl State {
             PendingPassword {
                 proof: proof.into(),
                 issued: pending.issued.into(),
-                revoked: false,
+                retired: false,
             },
         );
         Ok(())
@@ -141,25 +141,77 @@ impl State {
         Ok(meta)
     }
 
+    fn checked_pending_password(
+        &self,
+        presented: &PendingPasswordPresentation,
+        now: Timestamp,
+    ) -> Result<&PasswordProof, DbError> {
+        let row = self
+            .pending_passwords
+            .get(&presented.id)
+            .filter(|row| !row.retired && row.issued.hash.ct_eq(&presented.hash))
+            .filter(|row| row.proof.attempt.source() == presented.source.to_canonical())
+            .ok_or(DbError::AuthenticationRejected)?;
+        self.check_password_proof(&row.proof, now)?;
+        Ok(&row.proof)
+    }
+
+    pub fn lookup_pending_password(
+        &self,
+        presented: &PendingPasswordPresentation,
+        now: Timestamp,
+    ) -> Result<Option<PendingPasswordContext>, DbError> {
+        let proof = match self.checked_pending_password(presented, now) {
+            Ok(proof) => proof,
+            Err(DbError::AuthenticationRejected | DbError::PasswordPaused { .. }) => {
+                return Ok(None);
+            }
+            Err(other) => return Err(other),
+        };
+        let account = self
+            .accounts
+            .get(&proof.user)
+            .ok_or(DbError::AuthenticationRejected)?;
+        Ok(Some(PendingPasswordContext {
+            user: proof.user,
+            auth_version: proof.auth_version,
+            totp: account.copy_totp_secret(),
+        }))
+    }
+
     pub fn grant_password(
         &mut self,
-        password: PasswordProof,
-        factor: PasswordFactor,
+        completion: PasswordCompletion,
         session: NewWebSession,
         now: Timestamp,
-    ) -> Result<WebSession, DbError> {
-        self.check_password_proof(&password, now)?;
-        let user = password.user;
+    ) -> Result<(UserId, WebSession), DbError> {
+        let PasswordCompletion { pending, factor } = completion;
+        let proof = self.checked_pending_password(&pending, now)?;
+        let (user, auth_version, attempt) = (proof.user, proof.auth_version, proof.attempt.clone());
         let account = self.account_mut(user)?;
         match (factor, &mut account.totp) {
-            (PasswordFactor::None, None) => {}
-            (PasswordFactor::Totp(step), Some(totp)) => totp.spend_step(&step, now)?,
-            (PasswordFactor::Recovery(code), Some(totp)) => totp.spend_recovery(&code)?,
+            (PasswordFactor::PasswordOnly, None) => {}
+            (
+                PasswordFactor::Totp {
+                    user: verified_user,
+                    auth_version: verified_version,
+                    step,
+                },
+                Some(totp),
+            ) if verified_user == user && auth_version == verified_version => {
+                totp.spend_step(&step, now)?
+            }
+            (PasswordFactor::RecoveryCode(code), Some(totp)) => totp.spend_recovery(&code)?,
             _ => return Err(DbError::AuthenticationRejected),
         }
         let granted = self.grant_session(user, session, now)?;
-        self.throttles.remove(&password.attempt);
-        Ok(granted)
+        // Preserve the reservation until expiry, as for an explicit revoke.
+        self.pending_passwords
+            .get_mut(&pending.id)
+            .ok_or(DbError::Conflict)?
+            .retired = true;
+        self.throttles.remove(&attempt);
+        Ok((user, granted))
     }
 
     pub fn record_change<T>(
@@ -216,7 +268,7 @@ pub(super) struct SetupToken {
 pub(super) struct PendingPassword {
     pub proof: Arc<PasswordProof>,
     pub issued: Arc<IssuedCredential<PendingPasswordHash>>,
-    pub revoked: bool,
+    pub retired: bool,
 }
 
 #[derive(Clone)]
@@ -251,17 +303,15 @@ impl Account {
         Login {
             user: self.user.clone(),
             password: PasswordHash::from_phc(self.password.as_phc().to_owned()),
-            totp: self.totp.as_ref().map(|totp| {
-                EncryptedTotpSecret::from_ciphertext(totp.secret.as_ciphertext().to_vec())
-            }),
+            totp: self.copy_totp_secret(),
         }
     }
-}
 
-pub(super) enum PasswordFactor {
-    None,
-    Totp(VerifiedTotpStep),
-    Recovery(RecoveryCodeHash),
+    fn copy_totp_secret(&self) -> Option<EncryptedTotpSecret> {
+        self.totp
+            .as_ref()
+            .map(|totp| EncryptedTotpSecret::from_ciphertext(totp.secret.as_ciphertext().to_vec()))
+    }
 }
 
 #[derive(Clone)]

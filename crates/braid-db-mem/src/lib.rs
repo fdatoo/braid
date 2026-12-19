@@ -8,8 +8,8 @@ use braid_types::{
     Actor, BraidComponent, PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId,
 };
 use state::{
-    Credential, Invite, PasskeySlot, PasswordFactor, SetupToken, State, Totp, after,
-    checked_version, next_version, page,
+    Credential, Invite, PasskeySlot, SetupToken, State, Totp, after, checked_version, next_version,
+    page,
 };
 use std::{
     io,
@@ -418,6 +418,13 @@ impl Db for MemDb {
         )
     }
 
+    async fn lookup_pending_password(
+        &self,
+        presented: &PendingPasswordPresentation,
+    ) -> Result<Option<PendingPasswordContext>, DbError> {
+        self.read(|state| state.lookup_pending_password(presented, self.clock.now()))
+    }
+
     async fn list_pending_passwords(
         &self,
         owner: UserId,
@@ -431,7 +438,7 @@ impl Db for MemDb {
             let entries = after(&state.pending_passwords, request.after)
                 .filter(|(_, row)| {
                     row.proof.user == owner
-                        && !row.revoked
+                        && !row.retired
                         && state.password_proof_is_current(&row.proof, now)
                 })
                 .map(|(id, row)| {
@@ -458,9 +465,9 @@ impl Db for MemDb {
             let row = state
                 .pending_passwords
                 .get_mut(&id)
-                .filter(|row| row.proof.user == owner && !row.revoked && now < row.proof.expires_at)
+                .filter(|row| row.proof.user == owner && !row.retired && now < row.proof.expires_at)
                 .ok_or(DbError::NotFound)?;
-            row.revoked = true;
+            row.retired = true;
             Ok(((), AuditAction::PendingPasswordRevoked(owner, id)))
         })
     }
@@ -580,61 +587,18 @@ impl Db for MemDb {
         })
     }
 
-    async fn create_web_session(
+    async fn complete_password_sign_in(
         &self,
         request: Request,
-        password: PasswordProof,
-        session: NewWebSession,
+        attempt: SignInAttempt<PasswordCompletion>,
     ) -> Result<Committed<SignInOutcome>, DbError> {
-        self.audited_sign_in(
-            request,
-            SignInMethod::Password,
-            SignInAttempt::Prepared {
-                proof: password,
-                session,
-            },
-            |state, now, password, session| {
-                let user = password.user;
-                let session = state.grant_password(password, PasswordFactor::None, session, now)?;
-                Ok((user, session))
-            },
-        )
-    }
-
-    async fn redeem_totp_step(
-        &self,
-        request: Request,
-        attempt: SignInAttempt<(PasswordProof, VerifiedTotpStep)>,
-    ) -> Result<Committed<SignInOutcome>, DbError> {
-        self.audited_sign_in(
-            request,
-            SignInMethod::Totp,
-            attempt,
-            |state, now, (password, step), session| {
-                let user = password.user;
-                let session =
-                    state.grant_password(password, PasswordFactor::Totp(step), session, now)?;
-                Ok((user, session))
-            },
-        )
-    }
-
-    async fn redeem_recovery_code(
-        &self,
-        request: Request,
-        attempt: SignInAttempt<(PasswordProof, RecoveryCodeHash)>,
-    ) -> Result<Committed<SignInOutcome>, DbError> {
-        self.audited_sign_in(
-            request,
-            SignInMethod::RecoveryCode,
-            attempt,
-            |state, now, (password, code), session| {
-                let user = password.user;
-                let session =
-                    state.grant_password(password, PasswordFactor::Recovery(code), session, now)?;
-                Ok((user, session))
-            },
-        )
+        let method = match &attempt {
+            SignInAttempt::Prepared { proof, .. } => proof.factor.method(),
+            SignInAttempt::Rejected => SignInMethod::Password,
+        };
+        self.audited_sign_in(request, method, attempt, |state, now, proof, session| {
+            state.grant_password(proof, session, now)
+        })
     }
 
     async fn register_passkey(

@@ -2,13 +2,14 @@
 
 use braid_db::*;
 use braid_db_mem::MemDb;
-use braid_rt::Clock;
+use braid_rt::{Clock, Duration, Runtime};
 use braid_types::{
     Actor, BraidComponent, PendingPasswordId, RecoveryCodeId, RequestId, Timestamp, UserId,
     WebSessionId,
 };
 use rt_sim::{Simulation, Step};
 use std::{
+    net::IpAddr,
     pin::pin,
     sync::{
         Arc, Barrier,
@@ -243,6 +244,34 @@ fn pending(id: u8) -> NewPendingPassword {
             hash: PendingPasswordHash::from_bytes([id; 32]),
             display_hint: [id; 4],
         },
+    }
+}
+
+fn completion(
+    id: u8,
+    source: IpAddr,
+    factor: PasswordFactor,
+    session_id: u8,
+) -> SignInAttempt<PasswordCompletion> {
+    let pending = pending(id);
+    SignInAttempt::Prepared {
+        proof: PasswordCompletion {
+            pending: PendingPasswordPresentation {
+                id: pending.id,
+                hash: pending.issued.hash,
+                source,
+            },
+            factor,
+        },
+        session: session(session_id),
+    }
+}
+
+fn totp_factor(auth_version: u64) -> PasswordFactor {
+    PasswordFactor::Totp {
+        user: user_id(1),
+        auth_version,
+        step: step(4, 100, 130),
     }
 }
 
@@ -511,27 +540,39 @@ fn ad_5_totp_and_recovery_are_spent_only_by_a_committed_grant() {
     for bucket in [&pair, &other] {
         run(db.record_password_failure(request(), bucket.clone())).unwrap();
     }
+    let auth_version = account(&db, "admin").auth_version;
+    for id in 2..=5 {
+        assert_eq!(
+            run(db.begin_password_sign_in(request(), proof(&db, pair.clone()), pending(id)))
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+    }
     let before = log(&db);
+    let anchor = before.last().unwrap().seq.get();
     let audit_before = audit(&db);
+    let rows = || {
+        run(db.list_pending_passwords(user_id(1), page(None, 10)))
+            .unwrap()
+            .items
+    };
+    let pending_before = rows();
     let totp = |id| {
-        run(db.redeem_totp_step(
+        run(db.complete_password_sign_in(
             request(),
-            SignInAttempt::Prepared {
-                proof: (proof(&db, pair.clone()), step(4, 100, 130)),
-                session: session(id),
-            },
+            completion(id, pair.source(), totp_factor(auth_version), id),
         ))
     };
     let recovery = |id| {
-        run(db.redeem_recovery_code(
+        run(db.complete_password_sign_in(
             request(),
-            SignInAttempt::Prepared {
-                proof: (
-                    proof(&db, pair.clone()),
-                    RecoveryCodeHash::from_bytes([4; 32]),
-                ),
-                session: session(id),
-            },
+            completion(
+                id,
+                pair.source(),
+                PasswordFactor::RecoveryCode(RecoveryCodeHash::from_bytes([4; 32])),
+                id,
+            ),
         ))
     };
     db.fail_next_transaction().unwrap();
@@ -540,6 +581,7 @@ fn ad_5_totp_and_recovery_are_spent_only_by_a_committed_grant() {
     assert!(matches!(recovery(3), Err(DbError::Storage(_))));
     assert_eq!(log(&db), before);
     assert_eq!(audit(&db), audit_before);
+    assert_eq!(rows(), pending_before);
     assert_eq!(
         run(db.password_status(&pair)).unwrap(),
         PasswordStatus::Ready { remaining: 4 }
@@ -548,15 +590,15 @@ fn ad_5_totp_and_recovery_are_spent_only_by_a_committed_grant() {
     assert!(authenticated(&db, 3).is_none());
 
     let grant = totp(2).unwrap();
-    assert_eq!(grant.seq, seq(6));
+    assert_eq!(grant.seq, seq(anchor + 1));
     assert!(matches!(grant.value, SignInOutcome::Granted(_)));
     let grant = recovery(3).unwrap();
-    assert_eq!(grant.seq, seq(7));
+    assert_eq!(grant.seq, seq(anchor + 2));
     assert!(matches!(grant.value, SignInOutcome::Granted(_)));
     assert_eq!(totp(4).unwrap().value, SignInOutcome::Rejected);
-    check_denial(&db, SignInMethod::Totp, 8, time(100));
+    check_denial(&db, SignInMethod::Totp, anchor + 3, time(100));
     assert_eq!(recovery(5).unwrap().value, SignInOutcome::Rejected);
-    check_denial(&db, SignInMethod::RecoveryCode, 9, time(100));
+    check_denial(&db, SignInMethod::RecoveryCode, anchor + 4, time(100));
     assert_eq!(
         run(db.password_status(&pair)).unwrap(),
         PasswordStatus::Ready { remaining: 5 }
@@ -565,6 +607,96 @@ fn ad_5_totp_and_recovery_are_spent_only_by_a_committed_grant() {
         run(db.password_status(&other)).unwrap(),
         PasswordStatus::Ready { remaining: 4 }
     );
+}
+
+#[test]
+fn ad_5_simulated_pending_grant_recovers_before_and_after_commit() {
+    for committed in [false, true] {
+        let mut sim = Simulation::new(41);
+        sim.jump_wall(time(100).as_unix_micros());
+        let rt = sim.runtime();
+        let db = MemDb::new(rt.clone());
+        run(db.rotate_setup_token(request(), setup(2))).unwrap();
+        claim(&db);
+        enroll(&db);
+        let pair = attempt("admin", "192.0.2.1");
+        run(db.record_password_failure(request(), pair.clone())).unwrap();
+        let started =
+            run(db.begin_password_sign_in(request(), proof(&db, pair.clone()), pending(2)))
+                .unwrap();
+        assert_eq!(started.value, PasswordStart::Pending);
+        let source = pair.source();
+        let prepared = move || {
+            completion(
+                2,
+                source,
+                PasswordFactor::RecoveryCode(RecoveryCodeHash::from_bytes([4; 32])),
+                2,
+            )
+        };
+        let writer = db.clone();
+        let worker = rt.clone();
+        let (reply, mut receive) = braid_rt::oneshot::channel();
+        if !committed {
+            db.fail_next_transaction().unwrap();
+        }
+        rt.spawn_detached(async move {
+            let outcome = writer
+                .complete_password_sign_in(request(), prepared())
+                .await;
+            assert_eq!(outcome.is_ok(), committed);
+            worker.sleep(Duration::from_secs(1)).await;
+            let _ = reply.send(outcome);
+        });
+        assert_eq!(sim.step(), Step::Polled);
+        assert!(matches!(receive.try_recv(), Ok(None)));
+        sim.crash_and_restart(|clock| async move {
+            let recovered = db.crash_and_restart(clock).unwrap();
+            assert_eq!(authenticated(&recovered, 2).is_some(), committed);
+            let owner = user_id(1);
+            assert_eq!(
+                run(recovered.list_pending_passwords(owner, page(None, 2)))
+                    .unwrap()
+                    .items
+                    .is_empty(),
+                committed
+            );
+            assert_eq!(
+                run(recovered.list_recovery_codes(owner, page(None, 2)))
+                    .unwrap()
+                    .items
+                    .is_empty(),
+                committed
+            );
+            assert_eq!(
+                run(recovered.password_status(&pair)).unwrap(),
+                PasswordStatus::Ready {
+                    remaining: if committed { 5 } else { 4 }
+                }
+            );
+            let audit = run(recovered.list_audit(page(Some(started.seq), 2)))
+                .unwrap()
+                .items;
+            let outbox = run(recovered.read_outbox(page(Some(started.seq), 2)))
+                .unwrap()
+                .items;
+            assert_eq!(audit.len(), usize::from(committed));
+            assert_eq!(outbox.len(), audit.len());
+            if committed {
+                assert_eq!(audit[0].action, AuditAction::SignedIn(owner, session_id(2)));
+                assert_eq!(outbox[0].kind, OutboxKind::Change(audit[0].action.clone()));
+            }
+            let retry = run(recovered.complete_password_sign_in(request(), prepared())).unwrap();
+            if committed {
+                assert_eq!(retry.value, SignInOutcome::Rejected);
+            } else {
+                assert!(matches!(retry.value, SignInOutcome::Granted(_)));
+            }
+        });
+        assert_eq!(sim.step(), Step::Polled);
+        assert_eq!(sim.step(), Step::Complete);
+        assert!(receive.try_recv().is_err());
+    }
 }
 
 #[test]
@@ -825,8 +957,19 @@ fn ad_6_disable_revokes_sessions_and_refuses_every_grant() {
     let (db, _) = claimed();
     let key = PasskeyId::from_bytes(vec![1]);
     register_passkey(&db, &key);
-    let password = || proof(&db, attempt("admin", "192.0.2.1"));
-    let initial = run(db.create_web_session(request(), password(), session(2))).unwrap();
+    let pair = attempt("admin", "192.0.2.1");
+    let password = || proof(&db, pair.clone());
+    assert_eq!(
+        run(db.begin_password_sign_in(request(), password(), pending(2)))
+            .unwrap()
+            .value,
+        PasswordStart::Pending
+    );
+    let initial = run(db.complete_password_sign_in(
+        request(),
+        completion(2, pair.source(), PasswordFactor::PasswordOnly, 2),
+    ))
+    .unwrap();
     assert!(matches!(initial.value, SignInOutcome::Granted(_)));
     enroll(&db);
     db.fail_next_transaction().unwrap();
@@ -839,30 +982,47 @@ fn ad_6_disable_revokes_sessions_and_refuses_every_grant() {
     assert!(authenticated(&db, 2).is_some());
 
     let enabled_version = account(&db, "admin").auth_version;
+    for id in 3..=5 {
+        assert_eq!(
+            run(db.begin_password_sign_in(request(), password(), pending(id)))
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+    }
     run(db.disable_user(mutation(), user_id(1))).unwrap();
     let disabled = account(&db, "admin");
     assert_eq!(disabled.status, AccountStatus::Disabled);
     assert_ne!(disabled.auth_version, enabled_version);
-    // Use live versions throughout: version checks alone do not establish safety.
-    let denied = [
-        run(db.create_web_session(request(), password(), session(3)))
+    // Even a first-factor proof at the disabled account's current version
+    // cannot establish a pending sign-in. Pre-existing continuations fail too.
+    assert_eq!(
+        run(db.begin_password_sign_in(request(), password(), pending(6)))
             .unwrap()
             .value,
-        run(db.redeem_totp_step(
+        PasswordStart::Rejected
+    );
+    let denied = [
+        run(db.complete_password_sign_in(
             request(),
-            SignInAttempt::Prepared {
-                proof: (password(), step(4, 100, 130)),
-                session: session(3),
-            },
+            completion(3, pair.source(), PasswordFactor::PasswordOnly, 3),
         ))
         .unwrap()
         .value,
-        run(db.redeem_recovery_code(
+        run(db.complete_password_sign_in(
             request(),
-            SignInAttempt::Prepared {
-                proof: (password(), RecoveryCodeHash::from_bytes([4; 32])),
-                session: session(3),
-            },
+            completion(4, pair.source(), totp_factor(enabled_version), 3),
+        ))
+        .unwrap()
+        .value,
+        run(db.complete_password_sign_in(
+            request(),
+            completion(
+                5,
+                pair.source(),
+                PasswordFactor::RecoveryCode(RecoveryCodeHash::from_bytes([4; 32])),
+                3,
+            ),
         ))
         .unwrap()
         .value,
@@ -905,6 +1065,16 @@ fn d47_paused_password_attempts_audit_without_extending_the_pause() {
     let (db, clock) = claimed();
     let pair = attempt("admin@example.org", "192.0.2.1");
     let unknown = attempt("unknown", "192.0.2.1");
+    for (id, expires_at) in [(2, time(1000)), (3, time(1100))] {
+        let mut proof = proof(&db, pair.clone());
+        proof.expires_at = expires_at;
+        assert_eq!(
+            run(db.begin_password_sign_in(request(), proof, pending(id)))
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+    }
     for remaining in [4, 3, 2, 1] {
         for attempt in [&pair, &unknown] {
             assert_eq!(
@@ -931,30 +1101,43 @@ fn d47_paused_password_attempts_audit_without_extending_the_pause() {
             .value,
         PasswordStatus::Paused { until },
     );
-    assert_eq!(audit(&db)[12].action, AuditAction::PasswordFailure);
-    assert_eq!(audit(&db)[12].recorded_at, time(105));
-    assert_eq!(audit(&db)[12].result, AuditResult::Denied);
-    let sign_in = |expires_at| {
-        let mut proof = proof(&db, pair.clone());
-        proof.expires_at = expires_at;
-        db.create_web_session(request(), proof, session(2))
+    let rows = audit(&db);
+    let failure = rows.last().unwrap();
+    assert_eq!(failure.action, AuditAction::PasswordFailure);
+    assert_eq!(failure.recorded_at, time(105));
+    assert_eq!(failure.result, AuditResult::Denied);
+    let sign_in = |id| {
+        db.complete_password_sign_in(
+            request(),
+            completion(id, pair.source(), PasswordFactor::PasswordOnly, 2),
+        )
     };
     assert_eq!(
-        run(sign_in(time(1100))).unwrap().value,
+        run(sign_in(3)).unwrap().value,
         SignInOutcome::PasswordPaused { until },
     );
-    check_denial(&db, SignInMethod::Password, 14, time(105));
+    check_denial(
+        &db,
+        SignInMethod::Password,
+        failure.seq.get() + 1,
+        time(105),
+    );
     assert!(authenticated(&db, 2).is_none());
 
-    let waiting = sign_in(time(1000));
+    let waiting = sign_in(2);
     clock.set(1000);
     assert_eq!(run(waiting).unwrap().value, SignInOutcome::Rejected);
-    check_denial(&db, SignInMethod::Password, 15, time(1000));
+    check_denial(
+        &db,
+        SignInMethod::Password,
+        failure.seq.get() + 2,
+        time(1000),
+    );
     assert_eq!(
         run(db.password_status(&pair)).unwrap(),
         PasswordStatus::Ready { remaining: 5 }
     );
-    let successful = run(sign_in(time(1100))).unwrap().value;
+    let successful = run(sign_in(3)).unwrap().value;
     assert!(
         matches!(successful, SignInOutcome::Granted(session) if session.created_at == time(1000))
     );
