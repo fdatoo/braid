@@ -997,13 +997,24 @@ fn op_6_visibility_and_checkpoints_survive_restart_without_sequence_gaps() {
         run(db.read_outbox(page(Some(seq(4)), 1))),
         Err(DbError::InvalidCursor)
     ));
-    db.prune_outbox_through(seq(2)).unwrap();
+    let window = 1.try_into().unwrap();
+    let limit = PageLimit::new(10).unwrap();
+    run(db.advance_subscriber_cursor(&consumer, Some(seq(1)), seq(3))).unwrap();
+    db.fail_next_transaction().unwrap();
+    assert!(matches!(
+        run(db.prune_outbox(std::slice::from_ref(&consumer), window, limit)),
+        Err(DbError::Storage(_))
+    ));
+    assert_eq!(log(&db).len(), 3);
+    assert_eq!(
+        run(db.prune_outbox(&[consumer], window, limit)).unwrap(),
+        Some(seq(2))
+    );
     assert!(matches!(
         run(db.read_outbox(page(Some(seq(1)), 1))),
         Err(DbError::CursorExpired { resume_after }) if resume_after == seq(3)
     ));
     assert_eq!(run(db.read_outbox(page(Some(seq(2)), 1))).unwrap(), last);
     assert_eq!(audit(&db).len(), 2);
-    db.prune_outbox_through(seq(3)).unwrap();
     assert_eq!(run(db.append_outbox(mutation())).unwrap().seq, seq(4));
 }

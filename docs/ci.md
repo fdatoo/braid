@@ -29,9 +29,10 @@ prints the seed and writes the replay command to the CI job summary. Run
 with the same `BRAID_SEED`, including a run with extra entropy draws.
 For each seed it also checks live credential revocation (WA-5) and concurrent
 in-memory database operations on the seeded scheduler, including races to
-redeem TOTP steps, recovery codes and invites (AD-5). These checks do not
-exercise the full sign-in flow. To replay only the simulator workload,
-run `cargo xtask sim --seed <seed>`.
+redeem TOTP steps, recovery codes and invites (AD-5). The outbox subscriber
+test restarts after commit and again after sending an effect without a
+checkpoint. These checks do not exercise the full sign-in flow. To replay
+only the simulator workload, run `cargo xtask sim --seed <seed>`.
 
 `just pbt` also tests every ordered pair of credential purposes (WA-6).
 Only a bearer minted for the receiving operation's purpose can verify.

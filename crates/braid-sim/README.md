@@ -9,8 +9,9 @@ The command runs two workloads independently on `rt-sim` with `MemDb` and
 `MemoryBlobStore`.
 
 - The adapter smoke workload updates instance settings, inspects audit rows,
-  replays the committed outbox, persists a test consumer's checkpoint and
-  writes a blob. It exercises the fault script without simulating a route.
+  writes a blob and dispatches committed events through `braid-outbox`.
+  It restarts once after checkpointing and again between a commit and its
+  delivery, checking both resumption and delivery without a wake.
 - The shell workload provisions an admin and a member with real session
   rows and credentials minted using the simulated runtime. Before and
   after restart it schedules the same mix of six client requests in seeded
@@ -27,10 +28,10 @@ checks any later snapshot and the actual health JSON against the client
 fixture's independently known viewer. Health is public and does not
 return account data. This checks the available credential and dispatch
 boundaries, not a private account route or an HTTP transport adapter.
-The account and session grants are fixtures at the DB boundary, and a
-one-shot reader forwards their committed events to the simulator sink.
-Password and two-factor sign-in with crashes (BRA-58) and real subscriber
-delivery (BRA-40) still need separate workloads.
+The account and session grants are fixtures at the DB boundary, and the
+subscriber's handler forwards their committed events to the simulator
+sink. Password and two-factor sign-in with crashes (BRA-58) still needs
+a separate workload.
 
 ## Write a workload
 

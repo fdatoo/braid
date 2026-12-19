@@ -7,6 +7,7 @@
 
 mod concurrency;
 mod lifecycle;
+mod outbox;
 mod pending_password;
 mod redemption;
 mod sequential;
@@ -15,6 +16,7 @@ pub use concurrency::concurrent_m0_operations;
 pub use lifecycle::{
     ad_5_revoke_races_with_redemption, wa_5_credential_lifecycle, wa_5_enrollment_session_recheck,
 };
+pub use outbox::outbox_delivery_storage;
 pub use pending_password::{
     pending_password_expired_key_reuse, pending_password_expired_revocation,
     pending_password_sign_in, record_password_denial,

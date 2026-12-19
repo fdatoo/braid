@@ -13,6 +13,7 @@ use state::{
 };
 use std::{
     io,
+    num::NonZeroU64,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -61,21 +62,6 @@ impl MemDb {
                 fail_next: false,
             })),
             clock: Arc::new(clock),
-        })
-    }
-
-    /// Simulates retention pruning through a committed outbox position.
-    /// Audit rows and consumer checkpoints have independent retention.
-    pub fn prune_outbox_through(&self, through: OutboxSeq) -> Result<(), DbError> {
-        self.transaction(|state, _| {
-            if Some(through) > state.head() {
-                return Err(DbError::InvalidCursor);
-            }
-            if Some(through) > state.pruned_through {
-                state.outbox.retain(|seq, _| *seq > through);
-                state.pruned_through = Some(through);
-            }
-            Ok(())
         })
     }
 
@@ -885,6 +871,45 @@ impl Db for MemDb {
                 state.checkpoints.insert(subscriber.clone(), through);
             }
             Ok(())
+        })
+    }
+
+    async fn prune_outbox(
+        &self,
+        required: &[SubscriberId],
+        keep_recent: NonZeroU64,
+        limit: PageLimit,
+    ) -> Result<Option<OutboxSeq>, DbError> {
+        self.transaction(|state, _| {
+            if required
+                .iter()
+                .any(|id| !state.checkpoints.contains_key(id))
+            {
+                return Ok(None);
+            }
+            let (Some(head), Some(slowest)) = (state.head(), state.checkpoints.values().min())
+            else {
+                return Ok(None);
+            };
+            let floor = state.pruned_through.map_or(0, OutboxSeq::get);
+            let through = head
+                .get()
+                .saturating_sub_unsigned(keep_recent.get())
+                .min(slowest.get())
+                .min(floor.saturating_add(i64::from(limit.get())));
+            if through <= floor {
+                return Ok(None);
+            }
+            let through = OutboxSeq::new(through).ok_or(DbError::InvalidCursor)?;
+            while state
+                .outbox
+                .first_key_value()
+                .is_some_and(|(seq, _)| *seq <= through)
+            {
+                state.outbox.pop_first();
+            }
+            state.pruned_through = Some(through);
+            Ok(Some(through))
         })
     }
 

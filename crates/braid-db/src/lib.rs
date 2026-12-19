@@ -11,6 +11,7 @@ pub use identity::*;
 pub use records::*;
 
 use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
+use std::num::NonZeroU64;
 
 /// Transactional storage for the M0 domain.
 ///
@@ -496,13 +497,13 @@ pub trait Db: Send + Sync {
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
 
     /// Replays committed events in ascending instance sequence, strictly
-    /// after the supplied cursor. Sequence numbers increase in commit order
-    /// and are never reused. Returns `CursorExpired` instead of a partial
-    /// replay when the cursor precedes the end of the pruned prefix; refetch
-    /// state before replaying from the returned head. Returns `InvalidCursor`
-    /// for a cursor ahead of the log. A cursor at the last pruned position is
-    /// still replayable. Consumers checkpoint the last processed sequence even
-    /// when `Page::next` is absent.
+    /// after the supplied cursor. Committed positions start at one, are
+    /// gapless in commit order and are never reused. Returns `CursorExpired`
+    /// instead of a partial replay when the cursor precedes the end of the
+    /// pruned prefix; refetch state before replaying from the returned head.
+    /// Returns `InvalidCursor` for a cursor ahead of the log. A cursor at the
+    /// last pruned position is still replayable. Consumers checkpoint the last
+    /// processed sequence even when `Page::next` is absent.
     fn read_outbox(
         &self,
         page: PageRequest<OutboxSeq>,
@@ -529,6 +530,21 @@ pub trait Db: Send + Sync {
         expected: Option<OutboxSeq>,
         through: OutboxSeq,
     ) -> impl Future<Output = Result<(), DbError>> + Send;
+
+    /// Deletes at most `limit` events from the oldest end of the log. In one
+    /// transaction, retain the latest `keep_recent` positions and all events
+    /// after any durable subscriber cursor. Supply every configured subscriber
+    /// in `required`, including ones that have not checkpointed yet. If any
+    /// required cursor is absent or there are no checkpoints, nothing is pruned.
+    ///
+    /// Returns the new replay floor if it moved. The floor and deletion
+    /// commit together, without changing the log head, audit or checkpoints.
+    fn prune_outbox(
+        &self,
+        required: &[SubscriberId],
+        keep_recent: NonZeroU64,
+        limit: PageLimit,
+    ) -> impl Future<Output = Result<Option<OutboxSeq>, DbError>> + Send;
 
     /// Reads the current instance addresses and version. `None` means no
     /// settings have been saved, not a storage failure.

@@ -5,9 +5,10 @@ use braid_api::credentials::{
 };
 use braid_db::{
     AccountStatus, Db, DbError, InstanceRole, IssuedCredential, LoginKey, Mutation, NewUser,
-    NewWebSession, PageLimit, PageRequest, PasswordAttempt, PasswordHash, PasswordProof, Request,
-    SetupTokenHash, SignInOutcome, User, WebSession, WebSessionHash,
+    NewWebSession, PageLimit, PasswordAttempt, PasswordHash, PasswordProof, Request,
+    SetupTokenHash, SignInOutcome, SubscriberId, User, WebSession, WebSessionHash,
 };
+use braid_outbox::Wake;
 use braid_rt::Clock;
 use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
 use std::net::Ipv4Addr;
@@ -195,15 +196,17 @@ pub(super) async fn provision(process: &Process) -> Result<Credentials, Violatio
         }
     }
 
-    // Account for the seed transactions through the trusted simulator sink.
-    // This is a one-shot fixture reader, not a subscriber implementation.
-    let page = PageRequest {
-        after: None,
-        limit: PageLimit::new(PageLimit::MAX).unwrap(),
-    };
-    for event in db.read_outbox(page).await.map_err(fixture_error)?.items {
-        process.send_event(event);
-    }
+    Wake::default()
+        .subscribe(
+            SubscriberId::new("sim-shell").unwrap(),
+            PageLimit::new(PageLimit::MAX).unwrap(),
+        )
+        .deliver_batch(db, |event| {
+            process.send_event(event);
+            std::future::ready(Ok::<_, std::convert::Infallible>(()))
+        })
+        .await
+        .map_err(|err| Violation::new("shell-fixture-outbox", err.to_string()))?;
     Ok(credentials)
 }
 

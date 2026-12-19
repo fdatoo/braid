@@ -47,6 +47,15 @@ fn concurrent_m0_operations() {
 }
 
 #[test]
+fn outbox_delivery_storage() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::outbox_delivery_storage(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
 fn ad_5_simulated_m0_interleavings() {
     for seed in seeds() {
         let mut sim = Simulation::new(seed);

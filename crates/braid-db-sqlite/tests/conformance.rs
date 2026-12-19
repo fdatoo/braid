@@ -69,6 +69,16 @@ fn concurrent_m0_operations() {
 }
 
 #[test]
+fn outbox_delivery_storage() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::outbox_delivery_storage(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
 fn ad_5_concurrent_totp_step() {
     let executor = Executor::new().unwrap();
     let fixture = Fixture::new(&executor);

@@ -28,6 +28,7 @@ dst-seed:
     cargo test --locked -p braid-api --lib identity::workload::dst_
     cargo test --locked -p braid-api --test http_transport ad_4_simulated_http_caps_and_deadlines
     cargo test --locked -p braid-db-mem --test conformance simulated_m0_interleavings
+    cargo test --locked -p braid-sim --test outbox crash_replays_commits_and_effects_without_a_checkpoint -- --exact
     cargo xtask sim --seed "$BRAID_SEED"
 
 pbt:

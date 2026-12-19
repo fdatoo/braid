@@ -9,6 +9,7 @@ use braid_db::{
     AuditAction, Db, DbError, InstanceSettings, Mutation, PageLimit, PageRequest, Request,
     SubscriberId,
 };
+use braid_outbox::Wake;
 use braid_rt::{Clock, Runtime};
 use braid_types::{Actor, BraidComponent, RequestId, Timestamp};
 use futures_util::io::Cursor;
@@ -91,6 +92,11 @@ pub fn workload(seed: u64) -> Vec<Action<Operation>> {
             }),
             Poll,
         ]);
+        if sample == 2 {
+            // This write has committed but no consumer has run yet. Restart
+            // loses any process-local wake; Dispatch must read durable rows.
+            stream.extend([Inject(Fault::Restart), Poll]);
+        }
         if let Some(fault) = fault {
             stream.push(Inject(Fault::Message(fault)));
         }
@@ -137,23 +143,30 @@ pub fn replay(seed: u64) -> Result<Report, Failure<Operation>> {
 #[derive(Default)]
 pub struct Smoke {
     failure: Arc<Mutex<Option<Violation>>>,
+    wake: Wake,
 }
 
 impl Scenario for Smoke {
     type Operation = Operation;
 
+    fn boot(&mut self, _: &Process) -> Check {
+        self.wake = Wake::default();
+        Ok(())
+    }
+
     fn submit(&mut self, process: &Process, operation: &Operation) -> Check {
         let failure = Arc::clone(&self.failure);
         let process = process.clone();
+        let wake = self.wake.clone();
         let operation = operation.clone();
         process.runtime.clone().spawn_detached(async move {
             let result = match operation {
                 Operation::Settings {
                     sample,
                     expect_failure,
-                } => settings(&process, sample, expect_failure).await,
+                } => settings(&process, &wake, sample, expect_failure).await,
                 Operation::Blob { expect_failure } => blob(&process, expect_failure).await,
-                Operation::Dispatch => dispatch(&process).await,
+                Operation::Dispatch => dispatch(&process, &wake).await,
             };
             if let Err(error) = result {
                 failure.lock().unwrap().get_or_insert(error);
@@ -180,7 +193,7 @@ impl Scenario for Smoke {
     }
 }
 
-async fn settings(process: &Process, sample: u8, expect_failure: bool) -> Check {
+async fn settings(process: &Process, wake: &Wake, sample: u8, expect_failure: bool) -> Check {
     let error = |stage| Violation::new(stage, format!("settings sample {sample}"));
     let db = &process.db;
     let previous = db
@@ -208,15 +221,15 @@ async fn settings(process: &Process, sample: u8, expect_failure: bool) -> Check 
         .await
         .map_err(|_| error("example-audit-read"))?;
     let expected = previous.as_ref().map(|old| old.version);
-    let result = db
-        .set_instance_settings(
+    let result = wake
+        .after_commit(db.set_instance_settings(
             Mutation {
                 actor: actor.clone(),
                 request,
             },
             expected,
             value.clone(),
-        )
+        ))
         .await;
     let after = db
         .instance_settings()
@@ -285,34 +298,14 @@ async fn blob(process: &Process, expect_failure: bool) -> Check {
     Ok(())
 }
 
-async fn dispatch(process: &Process) -> Check {
-    let subscriber = subscriber();
-    let error = |source: DbError| Violation::new("example-outbox-read", source.to_string());
-    let after = process
-        .db
-        .subscriber_cursor(&subscriber)
+async fn dispatch(process: &Process, wake: &Wake) -> Check {
+    wake.subscribe(subscriber(), PageLimit::new(1).unwrap())
+        .deliver_batch(&process.db, |event| {
+            process.send_event(event);
+            std::future::ready(Ok::<_, std::convert::Infallible>(()))
+        })
         .await
-        .map_err(error)?;
-    let page = PageRequest {
-        after,
-        limit: PageLimit::new(1).unwrap(),
-    };
-    if let Some(event) = process
-        .db
-        .read_outbox(page)
-        .await
-        .map_err(error)?
-        .items
-        .pop()
-    {
-        let through = event.seq;
-        process.send_event(event);
-        process
-            .db
-            .advance_subscriber_cursor(&subscriber, after, through)
-            .await
-            .map_err(|err| Violation::new("example-outbox-checkpoint", err.to_string()))?;
-    }
+        .map_err(|err| Violation::new("example-outbox", err.to_string()))?;
     Ok(())
 }
 

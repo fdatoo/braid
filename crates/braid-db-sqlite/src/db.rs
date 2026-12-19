@@ -2,11 +2,12 @@ use crate::{SqliteDb, accounts, effects, factors, settings, sign_in};
 use braid_db::{
     AuditEntry, Committed, Db, DbError, InstanceSettings, InviteMetadata, InviteSelector,
     InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation, NewPendingPassword, NewUser,
-    NewWebSession, OutboxEvent, OutboxSeq, Page, PageRequest, Passkey, PasskeyId, PasskeyProof,
-    PasskeyState, PasswordAttempt, PasswordHash, PasswordProof, PasswordStart, PasswordStatus,
-    PendingPasswordMetadata, RecoveryCodeHash, RecoveryCodeMetadata, Request, SetupTokenHash,
-    SetupTokenMetadata, SignInAttempt, SignInMethod, SignInOutcome, SubscriberId, TotpEnrollment,
-    TotpRemovalProof, User, VerifiedTotpStep, Versioned, WebSession, WebSessionHash,
+    NewWebSession, OutboxEvent, OutboxSeq, Page, PageLimit, PageRequest, Passkey, PasskeyId,
+    PasskeyProof, PasskeyState, PasswordAttempt, PasswordHash, PasswordProof, PasswordStart,
+    PasswordStatus, PendingPasswordMetadata, RecoveryCodeHash, RecoveryCodeMetadata, Request,
+    SetupTokenHash, SetupTokenMetadata, SignInAttempt, SignInMethod, SignInOutcome, SubscriberId,
+    TotpEnrollment, TotpRemovalProof, User, VerifiedTotpStep, Versioned, WebSession,
+    WebSessionHash,
 };
 use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 
@@ -381,6 +382,17 @@ impl Db for SqliteDb {
             effects::advance_subscriber_cursor(tx, &subscriber, expected, through)
         })
         .await
+    }
+
+    async fn prune_outbox(
+        &self,
+        required: &[SubscriberId],
+        keep_recent: std::num::NonZeroU64,
+        limit: PageLimit,
+    ) -> Result<Option<OutboxSeq>, DbError> {
+        let required = required.to_vec();
+        self.write(move |tx, _| effects::prune_outbox(tx, &required, keep_recent, limit))
+            .await
     }
 
     async fn instance_settings(&self) -> Result<Option<Versioned<InstanceSettings>>, DbError> {

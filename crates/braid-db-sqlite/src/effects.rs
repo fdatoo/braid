@@ -1,7 +1,8 @@
 use crate::{sql, storage};
 use braid_db::{
     AuditAction, AuditEntry, AuditResult, Committed, DbError, InviteSelector, Mutation,
-    OutboxEvent, OutboxKind, OutboxSeq, Page, PageRequest, Request, SignInMethod, SubscriberId,
+    OutboxEvent, OutboxKind, OutboxSeq, Page, PageLimit, PageRequest, Request, SignInMethod,
+    SubscriberId,
 };
 use braid_types::{
     Actor, AgentId, BraidComponent, DeployKeyId, JobId, PendingPasswordId, PushRule,
@@ -10,7 +11,7 @@ use braid_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 // Keep the disk encoding private and independent of API serialization. Named
 // MessagePack retains explicit actor/action tags and UUIDs as 16-byte values.
@@ -346,6 +347,43 @@ pub(crate) fn advance_subscriber_cursor(
         .map_err(storage)?;
     }
     Ok(())
+}
+
+pub(crate) fn prune_outbox(
+    tx: &Transaction<'_>,
+    required: &[SubscriberId],
+    keep_recent: NonZeroU64,
+    limit: PageLimit,
+) -> Result<Option<OutboxSeq>, DbError> {
+    for id in required {
+        if subscriber_cursor(tx, id)?.is_none() {
+            return Ok(None);
+        }
+    }
+    let slowest: Option<i64> = tx
+        .query_row("SELECT min(seq) FROM outbox_subscribers", [], |row| {
+            row.get(0)
+        })
+        .map_err(storage)?;
+    let Some(slowest) = slowest else {
+        return Ok(None);
+    };
+    let (head, floor) = outbox_bounds(tx)?;
+    let through = head
+        .saturating_sub_unsigned(keep_recent.get())
+        .min(slowest)
+        .min(floor.saturating_add(i64::from(limit.get())));
+    if through <= floor {
+        return Ok(None);
+    }
+    tx.execute("DELETE FROM outbox WHERE seq <= ?1", [through])
+        .map_err(storage)?;
+    tx.execute(
+        "UPDATE outbox_retention SET pruned_through = ?1 WHERE id = 1",
+        [through],
+    )
+    .map_err(storage)?;
+    Ok(OutboxSeq::new(through))
 }
 
 fn outbox_bounds(conn: &Connection) -> Result<(i64, i64), DbError> {

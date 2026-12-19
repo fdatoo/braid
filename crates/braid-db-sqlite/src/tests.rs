@@ -1118,13 +1118,25 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
         assert!(matches!(db.advance_subscriber_cursor(&subscriber, Some(off.seq), enabled.seq).await, Err(DbError::Conflict)));
         assert!(matches!(db.advance_subscriber_cursor(&subscriber, Some(off.seq), OutboxSeq::new(off.seq.get() + 1).unwrap()).await, Err(DbError::InvalidCursor)));
         db.advance_subscriber_cursor(&subscriber, Some(off.seq), off.seq).await.unwrap();
-        execute_test_sql(&db, "UPDATE outbox_retention SET pruned_through = (SELECT max(seq) FROM outbox); DELETE FROM outbox;").await;
+        execute_test_sql(&db, "CREATE TRIGGER reject_floor_update BEFORE UPDATE ON outbox_retention
+            BEGIN SELECT RAISE(ABORT, 'test prune failure'); END;").await;
+        let prune = async |db: &SqliteDb| {
+            db.prune_outbox(std::slice::from_ref(&subscriber), 1.try_into().unwrap(), PageLimit::new(10).unwrap()).await
+        };
+        assert!(matches!(prune(&db).await, Err(DbError::Storage(_))));
+        assert_eq!(db.read_outbox(page(None, 2)).await.unwrap(), page_one);
+        execute_test_sql(&db, "DROP TRIGGER reject_floor_update;").await;
+        assert_eq!(
+            prune(&db).await.unwrap(),
+            Some(enabled.seq)
+        );
         drop(db);
         let db = open(&rt, dir.path(), &clock).await;
         assert_eq!(db.subscriber_cursor(&subscriber).await.unwrap(), Some(off.seq));
         assert_eq!(db.feature_flag("queue").await.unwrap(), Some(Versioned { version: off.value, value: false }));
         assert_eq!(db.instance_settings().await.unwrap(), Some(Versioned { version: initial.value, value: settings }));
         assert!(matches!(db.read_outbox(page(None, 10)).await, Err(DbError::CursorExpired { resume_after }) if resume_after == off.seq));
+        assert_eq!(db.read_outbox(page(Some(enabled.seq), 10)).await.unwrap().items[0].seq, off.seq);
         assert!(db.read_outbox(page(Some(off.seq), 10)).await.unwrap().items.is_empty());
         let audit = db.list_audit(page(None, 10)).await.unwrap();
         assert_eq!(audit.items.len(), 3);
