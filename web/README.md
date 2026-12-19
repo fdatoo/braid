@@ -47,3 +47,31 @@ scripts. Do not add fixture-only paths to the generated document.
 The current generated API exposes only `GET /healthz`. The richer contract for
 write and event tests lives in `tools/fixtures/fixtures.test.ts`, not in the
 app or the running development server.
+
+## Canvas comparison
+
+Run `pnpm test:visual` after `pnpm exec playwright install chromium`. This
+suite is separate from `just web`. Playwright starts the same fixture server
+as the interaction tests, with a test-only HTTP endpoint for the canvas
+exports, the original canvas `braid.css` and the bundled Atkinson fonts.
+The renderer handles the static `x-dc` export and its root `{{theme}}`
+binding. New expressions, directives or component logic fail instead of
+silently producing a partial baseline.
+
+The suite reads `../design/artboards.toml` and captures the exact viewport
+in light and dark at one pixel per CSS pixel. The gallery is compared first;
+`DS-FrontendMap` is a reference capture, not an app screen. Add a scenario
+in `e2e/visual/artboards.visual.spec.ts` for each app state, using the
+canvas seed and an explicit ready check so the test cannot compare a SPA
+fallback. Missing scenarios through the current milestone fail, even if
+their canvas renders. Later artboards are listed as pending. The current
+milestone defaults to M0 (`BRAID_VISUAL_MILESTONE`).
+
+All non-antialiased differences fail. Antialiased differences are limited
+to 0.01% of the image and at most 200 pixels, since the baseline and app use
+the same browser, viewport and fonts. Review the failed comparison instead
+of widening the budget. Axe runs on each app capture, even when the pixels
+disagree. `test-results-visual/` holds canvas, app and diff PNGs for failed
+comparisons (red marks mismatches and yellow marks AA), standalone canvas
+captures for unmapped screens and reference layouts, and axe violation
+details when present.

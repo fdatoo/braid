@@ -11,12 +11,18 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 const document = JSON.parse(await readFile(new URL("../../src/api/openapi.json", import.meta.url), "utf8"));
 const middleware = fixtureMiddleware(document, operations);
+const visual = process.env.BRAID_E2E_VISUAL === "1" ? await import("../visual/http.mjs") : undefined;
 const server = await createServer({
   root: fileURLToPath(new URL("../..", import.meta.url)),
   server: { host: "127.0.0.1", port, strictPort: true },
   plugins: [{
     name: "braid-fixtures",
     configureServer(server) {
+      if (visual) {
+        server.middlewares.use((req, res, next) => {
+          visual.serveCanvas(req, res, next).catch(next);
+        });
+      }
       server.middlewares.use((req, res, next) => {
         middleware(req, res, next).catch(next);
       });

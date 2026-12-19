@@ -11,7 +11,8 @@
     "lint": "vitest run tools/lint/lint.test.ts && node tools/lint/cli.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "pnpm build && playwright test && BRAID_E2E_PREVIEW=1 playwright test"
+    "test:e2e": "pnpm build && playwright test && BRAID_E2E_PREVIEW=1 playwright test",
+    "test:visual": "BRAID_E2E_VISUAL=1 playwright test"
   },
   "dependencies": {
     "@solidjs/router": "2.0.1",
@@ -30,8 +31,12 @@
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "css-tree": "3.2.1",
+    "fast-png": "8.0.0",
     "jsdom": "31.3.0",
+    "parse5": "8.1.1",
+    "pixelmatch": "8.0.0",
     "rolldown": "1.5.1",
+    "smol-toml": "1.9.1",
     "typescript": "7.1.2",
     "vite": "8.4.4",
     "vitest": "5.1.2"
