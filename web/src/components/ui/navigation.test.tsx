@@ -60,7 +60,7 @@ test("Pagination renders links, the current page, a gap, and the disabled bounda
   expect(nav.querySelector('[data-slot="pagination-ellipsis"]')?.textContent).toBe("…");
 });
 
-test("Tree flattens visible rows but preserves hierarchy and keyboard expansion", () => {
+test("Tree preserves hierarchy and updates the indicator when opening and closing by keyboard", () => {
   const container = renderInDom(() => (
     <Tree label="Files" defaultValue="src/main.rs" items={[
       { value: "src", label: "src", children: [{ value: "src/main.rs", label: "main.rs" }] },
@@ -68,16 +68,25 @@ test("Tree flattens visible rows but preserves hierarchy and keyboard expansion"
   ));
   const tree = container.querySelector('[data-slot="tree"][role="tree"]')!;
   const branch = tree.querySelector<HTMLElement>(':scope > [data-slot="tree-item"]')!;
+  const indicator = branch.querySelector('[data-slot="tree-indicator"]')!;
   expect(branch.getAttribute("aria-expanded")).toBe("false");
-  expect(branch.querySelector('[data-slot="tree-indicator"]')).not.toBeNull();
+  expect(indicator.hasAttribute("data-expanded")).toBe(false);
   branch.focus();
   branch.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   flush();
   expect(branch.getAttribute("aria-expanded")).toBe("true");
+  expect(indicator.hasAttribute("data-expanded")).toBe(true);
   const leaf = tree.querySelector<HTMLElement>(':scope > [data-slot="tree-item"][data-selected]')!;
   expect(leaf.getAttribute("aria-level")).toBe("2");
   expect(leaf.style.getPropertyValue("--tree-level")).toBe("2");
   expect(leaf.textContent).toBe("main.rs");
+
+  branch.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  flush();
+  expect(branch.getAttribute("aria-expanded")).toBe("false");
+  expect(indicator.hasAttribute("data-expanded")).toBe(false);
+  expect(tree.contains(leaf)).toBe(false);
+  expect(document.activeElement).toBe(branch);
 });
 
 test("Collapsible uses its trigger and panel slots with an expanded state", () => {

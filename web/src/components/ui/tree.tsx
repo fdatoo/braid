@@ -41,6 +41,7 @@ export function Tree(props: TreeProps) {
         {(row) => (
           <TreeItem value={row().item.value} disabled={row().item.disabled}>
             <Show when={row().item.children} fallback={<span data-slot="tree-indicator" aria-hidden="true" />}>
+              {/* ui-sdk's web.css rotates the down chevron when data-expanded is absent. */}
               <TreeItemIndicator><ControlIcon name="down" /></TreeItemIndicator>
             </Show>
             <ControlIcon name={row().item.children ? "folder" : "file"} />
