@@ -368,18 +368,17 @@ fn password_start_prunes_expired_pending_rows_on_commit() {
     assert_eq!(start(3, 200).unwrap().value, PasswordStart::Pending);
 
     clock.set(115);
-    assert!(matches!(start(2, 200), Err(DbError::Conflict)));
     db.fail_next_transaction().unwrap();
-    assert!(matches!(start(4, 200), Err(DbError::Storage(_))));
+    assert!(matches!(start(2, 200), Err(DbError::Storage(_))));
     clock.set(100);
     assert!(matches!(start(1, 200), Err(DbError::Conflict)));
     assert!(matches!(start(2, 200), Err(DbError::Conflict)));
 
     clock.set(115);
-    assert_eq!(start(4, 200).unwrap().value, PasswordStart::Pending);
+    assert_eq!(start(2, 200).unwrap().value, PasswordStart::Pending);
     clock.set(100);
     assert_eq!(start(1, 200).unwrap().value, PasswordStart::Pending);
-    assert_eq!(start(2, 200).unwrap().value, PasswordStart::Pending);
+    assert!(matches!(start(2, 200), Err(DbError::Conflict)));
     assert!(matches!(start(3, 200), Err(DbError::Conflict)));
 }
 

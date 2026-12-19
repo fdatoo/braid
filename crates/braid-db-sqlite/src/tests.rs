@@ -571,7 +571,22 @@ fn successful_pending_insert_prunes_expired_rows_in_bounded_batches() {
             .await
             .unwrap();
         assert_eq!(pending_count(&db).await, 7);
-        db.begin_password_sign_in(request(72), proof(1, 110), pending_hash(72))
+
+        execute_test_sql(&db, "CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
+        assert!(matches!(
+            db.begin_password_sign_in(request(72), proof(1, 110), pending_hash(70)).await,
+            Err(DbError::Storage(_))
+        ));
+        assert_eq!(pending_count(&db).await, 7);
+        clock.set(100);
+        assert!(matches!(
+            db.begin_password_sign_in(request(72), proof(1, 110), pending_hash(70)).await,
+            Err(DbError::Conflict)
+        ));
+        execute_test_sql(&db, "DROP TRIGGER fail_audit").await;
+
+        clock.set(101);
+        db.begin_password_sign_in(request(72), proof(1, 110), pending_hash(70))
             .await
             .unwrap();
         assert_eq!(pending_count(&db).await, 2);

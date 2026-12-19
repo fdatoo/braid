@@ -107,3 +107,13 @@ fn pending_password_sign_in() {
         async |clock| fixture.open(clock).await,
     ));
 }
+
+#[test]
+fn pending_password_expired_digest_reuse() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::pending_password_expired_digest_reuse(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}

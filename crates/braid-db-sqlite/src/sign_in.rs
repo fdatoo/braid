@@ -102,13 +102,22 @@ pub(crate) fn begin_password_sign_in(
 ) -> Result<Committed<PasswordStart>, DbError> {
     let outcome = match check_password_proof(tx, now, &proof) {
         Ok(_) => {
+            let digest = pending.as_bytes();
+            let now_micros = now.as_unix_micros();
+            // An expired digest is available even if it is outside the batch
+            // reclaimed below.
+            tx.execute(
+                "DELETE FROM pending_password_sign_ins WHERE digest = ?1 AND expires_at <= ?2",
+                (digest, now_micros),
+            )
+            .map_err(storage)?;
             let inserted = tx
                 .execute(
                     "INSERT INTO pending_password_sign_ins
                         (digest, user_id, auth_version, login, source, expires_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (digest) DO NOTHING",
                     params![
-                        pending.as_bytes(),
+                        digest,
                         proof.user.as_bytes(),
                         i64::try_from(proof.auth_version).map_err(|_| DbError::InvalidInput)?,
                         proof.attempt.login().as_str(),
@@ -127,7 +136,7 @@ pub(crate) fn begin_password_sign_in(
                      SELECT digest FROM pending_password_sign_ins WHERE expires_at <= ?1
                      ORDER BY expires_at, digest LIMIT 64
                  )",
-                [now.as_unix_micros()],
+                [now_micros],
             )
             .map_err(storage)?;
             return effects::applied(

@@ -177,8 +177,12 @@ pub trait Db: Send + Sync {
     /// A stale, disabled, expired or mismatched proof commits `Rejected`; a
     /// live pair pause commits `PasswordPaused`. Both record anonymous
     /// `SignInDenied(SignInMethod::Password)` audit and outbox rows without
-    /// modifying the pair or recording a pending proof. A duplicate digest
-    /// returns `Conflict`.
+    /// modifying the pair or recording a pending proof.
+    ///
+    /// With a valid proof, a digest already pending and unexpired at the
+    /// writer's operation time returns `Conflict`. An expired row does not
+    /// reserve its digest, even if cleanup has not removed it. Replacing
+    /// an expired row commits with the new proof and its audit and outbox rows.
     ///
     /// A completion flow must check the same source and current proof
     /// conditions, then spend the pending row in the same transaction that

@@ -93,10 +93,14 @@ impl State {
     ) -> Result<(), DbError> {
         self.check_password_proof(&proof, now)?;
         let digest = *pending.as_bytes();
-        if self.pending_passwords.contains_key(&digest) {
+        if self
+            .pending_passwords
+            .get(&digest)
+            .is_some_and(|pending| now < pending.expires_at)
+        {
             return Err(DbError::Conflict);
         }
-        // Reclaim expired rows on insertion, in the same staged snapshot.
+        // Reclaim expired rows, including any matching digest, before inserting.
         self.pending_passwords
             .retain(|_, proof| now < proof.expires_at);
         self.pending_passwords.insert(digest, proof.into());

@@ -11,7 +11,7 @@ mod redemption;
 mod sequential;
 
 pub use concurrency::concurrent_m0_operations;
-pub use pending_password::pending_password_sign_in;
+pub use pending_password::{pending_password_expired_digest_reuse, pending_password_sign_in};
 pub use redemption::{
     ad_5_concurrent_invite, ad_5_concurrent_recovery_code, ad_5_concurrent_totp_step,
 };

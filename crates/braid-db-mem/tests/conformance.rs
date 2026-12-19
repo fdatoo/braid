@@ -99,3 +99,12 @@ fn pending_password_sign_in() {
         open,
     ));
 }
+
+#[test]
+fn pending_password_expired_digest_reuse() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::pending_password_expired_digest_reuse(
+        &executor.handle(),
+        open,
+    ));
+}
