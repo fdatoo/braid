@@ -17,6 +17,20 @@ test("the empty Inbox is the landing page, without future feature controls", asy
   await expect(page.locator('[data-slot="toast-region"]')).toHaveCount(1);
 });
 
+test("the Inbox shell fills the canvas viewport without scrolling", async ({ page }) => {
+  const viewport = { width: 1440, height: 820 };
+  await page.setViewportSize(viewport);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+
+  expect(await page.locator(".b-shell").boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+  expect(await page.evaluate(() => ({
+    width: document.documentElement.scrollWidth,
+    height: document.documentElement.scrollHeight,
+  }))).toEqual(viewport);
+});
+
 test("Tab reaches the sidebar and header; shortcuts trap and restore focus", async ({ page }) => {
   await page.goto("/");
 
