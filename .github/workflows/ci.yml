@@ -113,3 +113,15 @@ jobs:
             exit 1
           fi
       - run: just web
+      - name: Compare M0 screens with the canvas
+        id: visual
+        working-directory: web
+        run: pnpm test:visual
+      - name: Save canvas comparisons and accessibility reports
+        if: ${{ !cancelled() && steps.visual.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canvas-comparisons
+          path: web/test-results-visual/
+          if-no-files-found: error
+          retention-days: 7
