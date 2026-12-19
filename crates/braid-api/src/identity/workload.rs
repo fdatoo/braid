@@ -15,7 +15,7 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -51,6 +51,34 @@ impl PasswordVerifier for DetachedMismatch {
             .join()
             .await
             .map_err(io::Error::other)
+    }
+}
+
+struct NoVerification;
+
+impl PasswordVerifier for NoVerification {
+    async fn verify(&self, _: PasswordVerification) -> io::Result<bool> {
+        panic!("a paused password attempt must not reach the verifier")
+    }
+}
+
+struct PauseBoundaryClock {
+    deadline: Timestamp,
+    read_pause: AtomicBool,
+}
+
+impl Clock for PauseBoundaryClock {
+    fn now(&self) -> Timestamp {
+        // The first sample is the pair read. The next is the writer.
+        if self.read_pause.swap(true, Ordering::Relaxed) {
+            self.deadline
+        } else {
+            Timestamp::from_unix_micros(self.deadline.as_unix_micros() - 1)
+        }
+    }
+
+    fn monotonic_micros(&self) -> u64 {
+        0
     }
 }
 
@@ -264,12 +292,18 @@ fn dst_d47_unknown_and_known_password_failures_are_observationally_identical() {
                     ));
                 }
                 let deadline = Timestamp::from_unix_micros(900_010_000);
-                for _ in 0..2 {
+                for _ in 0..4 {
                     assert!(matches!(
                         submit(&service, &db, &rt, Protocol::WebPassword, login, false).await.unwrap(),
                         PasswordOutcome::Paused { until } if until == deadline
                     ));
                 }
+                assert!(matches!(
+                    submit(&service, &db, &rt, Protocol::WebPassword, login, false)
+                        .await
+                        .unwrap(),
+                    PasswordOutcome::PrehashLimited
+                ));
                 assert_eq!(rt.monotonic_micros(), 10_000);
                 assert_eq!(
                     db.password_status(&attempt(login)).await.unwrap(),
@@ -285,6 +319,15 @@ fn dst_d47_unknown_and_known_password_failures_are_observationally_identical() {
                         .count(),
                     5
                 );
+                assert_eq!(audit.items.len(), 11);
+                for denial in &audit.items[8..] {
+                    assert_eq!(
+                        denial.action,
+                        AuditAction::SignInDenied(SignInMethod::Password)
+                    );
+                    assert_eq!(denial.actor, Actor::Anonymous);
+                    assert_eq!(denial.result, AuditResult::Denied);
+                }
                 assert!(
                     db.list_web_sessions(user(2), page())
                         .await
@@ -295,6 +338,63 @@ fn dst_d47_unknown_and_known_password_failures_are_observationally_identical() {
             });
         }
     }
+}
+
+#[test]
+fn dst_d47_paused_denial_crossing_deadline_does_not_charge_a_failure() {
+    simulate(42, async |rt, db| {
+        provision(&db).await;
+        let pair = attempt("person");
+        for _ in 0..5 {
+            db.record_password_failure(request(), pair.clone())
+                .await
+                .unwrap();
+        }
+        let PasswordStatus::Paused { until } = db.password_status(&pair).await.unwrap() else {
+            panic!("setup did not pause the pair");
+        };
+        let db = Arc::new(
+            db.crash_and_restart(PauseBoundaryClock {
+                deadline: until,
+                read_pause: AtomicBool::new(false),
+            })
+            .unwrap(),
+        );
+        let outcome = submit_with(
+            &PasswordSignIn::default(),
+            &db,
+            &rt,
+            Protocol::WebPassword,
+            "person",
+            Arc::new(NoVerification),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, PasswordOutcome::Paused { until: observed } if observed == until)
+        );
+        assert_eq!(
+            db.password_status(&pair).await.unwrap(),
+            PasswordStatus::Ready { remaining: 5 }
+        );
+
+        let audit = db.list_audit(page()).await.unwrap().items;
+        assert_eq!(audit.len(), 9);
+        let denial = audit.last().unwrap();
+        assert_eq!(
+            denial.action,
+            AuditAction::SignInDenied(SignInMethod::Password)
+        );
+        assert_eq!(denial.recorded_at, until);
+        assert_eq!(denial.request, request());
+        assert_eq!(denial.actor, Actor::Anonymous);
+        assert_eq!(denial.result, AuditResult::Denied);
+        let outbox = db.read_outbox(page()).await.unwrap().items;
+        assert_eq!(outbox.len(), audit.len());
+        let event = outbox.last().unwrap();
+        assert_eq!(event.seq, denial.seq);
+        assert_eq!(event.kind, OutboxKind::Change(denial.action.clone()));
+    });
 }
 
 #[test]

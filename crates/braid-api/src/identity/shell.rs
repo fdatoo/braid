@@ -59,7 +59,7 @@ pub enum PasswordOutcome {
         /// Failures left for this login and source before a pause.
         remaining: u8,
     },
-    /// The login and source pair is not allowed to try another password yet.
+    /// The login and source pair was paused when this attempt was denied.
     Paused {
         /// The first instant the pair can try again.
         until: Timestamp,
@@ -203,7 +203,13 @@ impl PasswordSignIn {
 
         let remaining = match db.password_status(&attempt).await? {
             PasswordStatus::Ready { remaining } => remaining,
-            PasswordStatus::Paused { until } => return Ok(PasswordOutcome::Paused { until }),
+            PasswordStatus::Paused { until } => {
+                drop(body.password);
+                // This password was never verified. Audit the observed denial
+                // without charging a failure if the pause expires in the queue.
+                db.record_password_denial(request).await?;
+                return Ok(PasswordOutcome::Paused { until });
+            }
         };
         let login = db.lookup_login(attempt.login()).await?;
         let key = login
