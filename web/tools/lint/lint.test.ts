@@ -24,6 +24,8 @@ test.each([
   ["solid-inner-html.tsx", "innerHTML"],
   ["solid-inner-html-spread.tsx", "innerHTML"],
   ["function.ts", "Function"],
+  ["function-alias.ts", "Function"],
+  ["eval-destructured.ts", "eval"],
   ["eval.ts", "eval"],
   ["eval-alias.ts", "eval"],
 ])("[WA-11] rejects %s (%s)", (file, sink) => {

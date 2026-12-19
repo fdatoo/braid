@@ -5,6 +5,7 @@ import { constValue, scriptBindings, unwrap } from "./bindings.mjs";
 
 const htmlMembers = new Set(["innerHTML", "outerHTML", "insertAdjacentHTML"]);
 const browserGlobals = new Set(["window", "self", "globalThis"]);
+const dynamicCode = new Set(["eval", "Function"]);
 const colorFunction = /^(?:rgb|hsl)a?$/i;
 const hexDigits = /^(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
 const scriptLanguages = new Set(["js", "jsx", "ts", "tsx", "mjs", "mts", "cjs", "cts"]);
@@ -123,18 +124,11 @@ function lintScript(path, source, lang, report) {
         report("unsafe-sink", member, node.property.start);
       } else if (isDocumentWriter(member, node.object, bindings)) {
         report("unsafe-sink", `document.${member}`, node.property.start);
-      } else if ((member === "eval" || member === "Function") &&
-                 browserGlobals.has(unwrap(node.object).name)) {
+      } else if (dynamicCode.has(member) && isGlobalObject(node.object, bindings)) {
         report("unsafe-sink", member, node.property.start);
       }
-    } else if (node.type === "Identifier" && node.name === "eval" && bindings.get(node) === null) {
-      report("unsafe-sink", "eval", node.start);
-    } else if (node.type === "CallExpression" || node.type === "NewExpression") {
-      let callee = unwrap(node.callee);
-      if (callee.type === "SequenceExpression") callee = unwrap(callee.expressions.at(-1));
-      if (callee.type === "Identifier" && callee.name === "Function") {
-        report("unsafe-sink", callee.name, callee.start);
-      }
+    } else if (node.type === "Identifier" && dynamicCode.has(node.name) && bindings.get(node) === null) {
+      report("unsafe-sink", node.name, node.start);
     } else if (node.type === "VariableDeclarator" || node.type === "AssignmentExpression") {
       const pattern = node.type === "VariableDeclarator" ? node.id : node.left;
       const value = node.type === "VariableDeclarator" ? node.init : node.right;
@@ -144,6 +138,8 @@ function lintScript(path, source, lang, report) {
           const name = staticKey(prop.key, prop.computed, bindings);
           if (isDocumentWriter(name, value, bindings)) {
             report("unsafe-sink", `document.${name}`, prop.start);
+          } else if (dynamicCode.has(name) && isGlobalObject(value, bindings)) {
+            report("unsafe-sink", name, prop.start);
           }
         }
       }
@@ -209,6 +205,11 @@ function staticKey(node, computed, bindings) {
 
 function memberKey(node, bindings) {
   if (node?.type === "MemberExpression") return staticKey(node.property, node.computed, bindings);
+}
+
+function isGlobalObject(receiver, bindings) {
+  const node = constValue(receiver, bindings);
+  return browserGlobals.has(node?.name) && bindings.get(node) === null;
 }
 
 function isDocumentWriter(name, receiver, bindings) {
