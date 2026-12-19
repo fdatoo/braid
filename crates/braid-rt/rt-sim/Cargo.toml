@@ -5,5 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+braid-rt = { path = ".." }
+braid-types.workspace = true
+
 [lints]
 workspace = true

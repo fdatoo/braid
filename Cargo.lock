@@ -400,6 +400,10 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "rt-sim"
 version = "0.1.0"
+dependencies = [
+ "braid-rt",
+ "braid-types",
+]
 
 [[package]]
 name = "rt-tokio"
