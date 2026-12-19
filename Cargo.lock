@@ -118,6 +118,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "braid-db",
+ "braid-db-mem",
  "braid-rt",
  "braid-types",
  "rmp-serde",
