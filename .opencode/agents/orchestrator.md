@@ -105,6 +105,20 @@ assignments without prescribing every implementation detail.
 Subagents begin with independent conversation contexts. Do not
 assume they know information from your conversation.
 
+Implementation and review agents do not have access to Linear.
+
+Retrieve the issue and relevant discussion yourself. Include
+the necessary requirements, acceptance criteria, and design
+references directly in the assignment.
+
+Never instruct subagents to use tools or services they cannot
+access.
+
+Implementater subagents often need to work in a worktree. Prefer putting
+worktrees under .opencode/worktrees, a .gitignored directory within the
+repository, since permissions checks may not allow writing to
+external directories.
+
 ## Capacity management
 
 A maximum of THREE junior-implementer agents may be active
