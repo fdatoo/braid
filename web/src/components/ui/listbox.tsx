@@ -1,11 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { omit } from "solid-js";
+import { createEffect, omit, useContext } from "solid-js";
+import { matchesShortcut } from "@ui-sdk/core/shortcuts";
+import { useShortcutHint } from "@ui-sdk/solid/shortcuts";
 import {
   Listbox as SdkListbox,
   ListboxGroup,
   ListboxGroupLabel as SdkListboxGroupLabel,
   ListboxItem as SdkListboxItem,
 } from "@ui-sdk/solid/listbox";
+import { CommandsContext, createCommands, selectListItem } from "../../features/commands/scope";
 
 type Selection<T> = {
   value?: T;
@@ -20,34 +23,62 @@ type ListboxProps = {
 } & (({ multiple: true } & Selection<string[]>) | ({ multiple?: false } & Selection<string | null>));
 
 export function Listbox(props: ListboxProps) {
+  const commands = useContext(CommandsContext);
+  const hint = useShortcutHint(selectListItem.shortcut[0].split(" ")[0]);
+  let list: HTMLDivElement | undefined;
+  let lastHighlighted: string | null = null;
+  let binding: ReturnType<ReturnType<typeof createCommands>["registerList"]> | undefined;
+
+  function highlighted() {
+    if (!list?.isConnected) return null;
+    const id = list.ownerDocument.activeElement === list
+      ? list.getAttribute("aria-activedescendant")
+      : lastHighlighted;
+    const row = id ? list.ownerDocument.getElementById(id) : null;
+    return row && list.contains(row) && row.getAttribute("aria-disabled") !== "true" ? row : null;
+  }
+
+  // Use the SDK's item press to preserve its selection and range anchor.
+  const select = () => highlighted()?.click();
+  createEffect(() => props.multiple, (multiple) => {
+    if (!multiple) return;
+    const registration = (commands ?? createCommands()).registerList({ select, available: () => !!highlighted() });
+    binding = registration;
+    if (list && list.ownerDocument.activeElement === list) registration.focus();
+    return () => {
+      binding = undefined;
+      registration.dispose();
+    };
+  });
+
+  const onKeyDown: JSX.EventHandler<HTMLDivElement, KeyboardEvent> = (event) => {
+    // Claim the registered shortcut before the SDK listbox's typeahead sees it.
+    // The document-level shortcut listener runs too late for this one key.
+    if (event.target !== list || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        !matchesShortcut(event, selectListItem.shortcut[0])) return;
+    event.preventDefault();
+    if (!event.repeat) binding?.run();
+  };
+
   return (
     <SdkListbox
       {...omit(props, "label")}
+      ref={(node) => { list = node; }}
       aria-label={props.label}
-      aria-keyshortcuts={props.multiple ? "X" : undefined}
-      onKeyDown={props.multiple ? toggleHighlighted : undefined}
+      aria-keyshortcuts={props.multiple ? hint.ariaKeyshortcuts() : undefined}
+      onFocus={(event) => { if (event.target === list) binding?.focus(); }}
+      onFocusOut={(event) => {
+        // ui-sdk clears the virtual highlight on blur, including when the
+        // palette takes focus. Keep the row ID for a palette invocation.
+        if (event.target === list) lastHighlighted = list?.getAttribute("aria-activedescendant") ?? null;
+      }}
+      onKeyDown={props.multiple ? onKeyDown : undefined}
       activation="manual"
       virtualFocus
       render={(part) => <div {...part} class="b-list" />}
     />
   );
 }
-
-const toggleHighlighted: JSX.EventHandler<HTMLDivElement, KeyboardEvent> = (event) => {
-  const list = event.currentTarget;
-  if (event.target !== list || event.defaultPrevented || event.isComposing ||
-      event.ctrlKey || event.metaKey || event.altKey || event.key.toLowerCase() !== "x") {
-    return;
-  }
-  event.preventDefault();
-  if (event.repeat) return;
-
-  // Use the SDK's existing item press so disabled handling and range anchors
-  // work the same way as a normal selection.
-  const id = list.getAttribute("aria-activedescendant");
-  const row = id && list.ownerDocument.getElementById(id);
-  if (row && list.contains(row)) row.click();
-};
 
 export function ListboxItem(props: { value: string; label: string; children: JSX.Element; disabled?: boolean }) {
   return <SdkListboxItem {...props} render={(part) => <div {...part} class="b-item" />} />;
