@@ -47,12 +47,15 @@ fn concurrent_m0_operations() {
 }
 
 #[test]
-fn simulated_m0_interleavings() {
+fn ad_5_simulated_m0_interleavings() {
     for seed in seeds() {
         let mut sim = Simulation::new(seed);
         let rt = sim.runtime();
         rt.clone().spawn_detached(async move {
             conformance::concurrent_m0_operations(&rt, open, seed).await;
+            conformance::ad_5_concurrent_totp_step(&rt, open).await;
+            conformance::ad_5_concurrent_recovery_code(&rt, open).await;
+            conformance::ad_5_concurrent_invite(&rt, open).await;
         });
         let outcome = (0..1_000)
             .map(|_| sim.step())
