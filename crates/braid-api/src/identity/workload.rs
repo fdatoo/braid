@@ -159,7 +159,7 @@ async fn submit_with(
 
 #[test]
 fn dst_d47_cancelled_attempts_still_commit_pause_and_audit() {
-    for seed in SEEDS {
+    for seed in crate::simulation_seeds() {
         simulate(seed, async |rt, db| {
             provision(&db).await;
             let service = PasswordSignIn::default();
