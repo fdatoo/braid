@@ -1,0 +1,370 @@
+//! Inputs and snapshots for M0 identity operations.
+
+use crate::DbError;
+use braid_types::{Timestamp, UserId, WebSessionId};
+use std::net::IpAddr;
+use subtle::ConstantTimeEq;
+
+/// A login identifier keyed the same way for account lookup and throttling.
+///
+/// M0 trims surrounding whitespace and lowercases ASCII. The account service
+/// validates username and email syntax before provisioning accounts.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LoginKey(String);
+
+impl LoginKey {
+    /// Normalizes an identifier, rejecting empty keys and keys over 254 bytes.
+    pub fn new(input: &str) -> Option<Self> {
+        let input = input.trim();
+        (!input.is_empty() && input.len() <= 254).then(|| Self(input.to_ascii_lowercase()))
+    }
+
+    /// Returns the index key, not necessarily the original spelling.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One password throttle bucket, including for an unrecognized login.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PasswordAttempt {
+    login: LoginKey,
+    source: IpAddr,
+}
+
+impl PasswordAttempt {
+    /// Uses the trusted client address, without its port. The edge, not the
+    /// database, decides whether any proxy header can supply that address.
+    pub fn new(login: LoginKey, source: IpAddr) -> Self {
+        Self {
+            login,
+            source: source.to_canonical(),
+        }
+    }
+
+    /// Normalized account lookup key.
+    pub fn login(&self) -> &LoginKey {
+        &self.login
+    }
+
+    /// Canonical source address.
+    pub fn source(&self) -> IpAddr {
+        self.source
+    }
+}
+
+/// What the next password attempt for this pair may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordStatus {
+    /// No active pause.
+    Ready {
+        /// Failures left before a pause, including the one that starts it.
+        remaining: u8,
+    },
+    /// No password grant may commit during the pause.
+    Paused {
+        /// The first instant a fresh attempt is allowed.
+        until: Timestamp,
+    },
+}
+
+/// The shared password throttle transition. Backends apply it in the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordThrottle(PasswordStatus);
+
+impl Default for PasswordThrottle {
+    fn default() -> Self {
+        Self(PasswordStatus::Ready { remaining: 5 })
+    }
+}
+
+impl PasswordThrottle {
+    /// Reconstitutes the stored state. Rejects impossible remaining counts.
+    pub fn from_stored(status: PasswordStatus) -> Option<Self> {
+        match status {
+            PasswordStatus::Ready { remaining: 1..=5 } | PasswordStatus::Paused { .. } => {
+                Some(Self(status))
+            }
+            PasswordStatus::Ready { .. } => None,
+        }
+    }
+
+    /// State to persist, without eliding an expired pause on a read.
+    pub fn stored(self) -> PasswordStatus {
+        self.0
+    }
+
+    /// An expired pause behaves like an absent throttle row.
+    pub fn status(self, now: Timestamp) -> PasswordStatus {
+        match self.0 {
+            PasswordStatus::Paused { until } if now >= until => Self::default().0,
+            other => other,
+        }
+    }
+
+    /// Computes the next state, or rejects an attempt during an active pause
+    /// without extending it. The fifth failure starts a 15-minute pause.
+    ///
+    /// Returns [`DbError::InvalidInput`] if the new deadline is unrepresentable.
+    pub fn after_failure(self, now: Timestamp) -> Result<Self, DbError> {
+        match self.status(now) {
+            PasswordStatus::Paused { until } => Err(DbError::PasswordPaused { until }),
+            PasswordStatus::Ready { remaining: 1 } => {
+                let until = now
+                    .as_unix_micros()
+                    .checked_add(15 * 60 * 1_000_000)
+                    .ok_or(DbError::InvalidInput)?;
+                Ok(Self(PasswordStatus::Paused {
+                    until: Timestamp::from_unix_micros(until),
+                }))
+            }
+            PasswordStatus::Ready { remaining } => Ok(Self(PasswordStatus::Ready {
+                remaining: remaining - 1,
+            })),
+        }
+    }
+}
+
+macro_rules! stored_digests {
+    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
+        $(#[$doc])*
+        pub struct $name([u8; 32]);
+
+        impl $name {
+            /// Wraps a digest already computed for this credential purpose.
+            pub fn from_bytes(digest: [u8; 32]) -> Self {
+                Self(digest)
+            }
+
+            /// Exposes digest bytes for persistence, not logs or API responses.
+            pub fn as_bytes(&self) -> &[u8; 32] {
+                &self.0
+            }
+
+            /// Compares an expected and presented digest in constant time.
+            pub fn ct_eq(&self, other: &Self) -> bool {
+                self.0.ct_eq(&other.0).into()
+            }
+        }
+    )+};
+}
+
+stored_digests! {
+    /// First-run setup token digest.
+    SetupTokenHash,
+    /// One recovery code digest.
+    RecoveryCodeHash,
+    /// The digest of the secret portion of a web session cookie.
+    WebSessionHash,
+}
+
+/// An Argon2id PHC record prepared by the account service, never a password.
+pub struct PasswordHash(String);
+
+impl PasswordHash {
+    /// Wraps an encoded Argon2id record. The password library validates it.
+    pub fn from_phc(encoded: String) -> Self {
+        Self(encoded)
+    }
+
+    /// The record for persistence or verification, not logs or API responses.
+    pub fn as_phc(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An encrypted TOTP seed. Encryption and decryption are outside the writer.
+pub struct EncryptedTotpSecret(Vec<u8>);
+
+impl EncryptedTotpSecret {
+    /// Wraps the keyring's ciphertext, including any envelope metadata.
+    pub fn from_ciphertext(ciphertext: Vec<u8>) -> Self {
+        Self(ciphertext)
+    }
+
+    /// Ciphertext for persistence or decryption, not logs or API responses.
+    pub fn as_ciphertext(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Instance-wide role, separate from account status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceRole {
+    /// A regular account.
+    Member,
+    /// An administrator.
+    Admin,
+}
+
+/// Whether the account can authenticate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountStatus {
+    /// Sign-in and existing sessions may be accepted subject to other checks.
+    Enabled,
+    /// Sign-in and existing sessions are refused.
+    Disabled,
+}
+
+/// A live instance account snapshot. Does not carry an authorization decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    /// Stable account identifier.
+    pub id: UserId,
+    /// Normalized username.
+    pub username: LoginKey,
+    /// Optional normalized email alias.
+    pub email: Option<LoginKey>,
+    /// Current instance role.
+    pub role: InstanceRole,
+    /// Current sign-in status.
+    pub status: AccountStatus,
+    /// Non-reused version of the account's authentication configuration.
+    pub auth_version: u64,
+}
+
+/// Account data for either first-admin claim or later provisioning.
+pub struct NewUser {
+    /// Caller-generated account identifier.
+    pub id: UserId,
+    /// Normalized username.
+    pub username: LoginKey,
+    /// Optional normalized email alias.
+    pub email: Option<LoginKey>,
+    /// Prepared password record.
+    pub password: PasswordHash,
+}
+
+/// A private snapshot for credential verification, not a public user record.
+pub struct Login {
+    /// Current account snapshot.
+    pub user: User,
+    /// Password record against which to verify.
+    pub password: PasswordHash,
+    /// Present if password sign-in requires the enrolled second factor.
+    pub totp: Option<EncryptedTotpSecret>,
+}
+
+/// TOTP enrollment already confirmed by the account service.
+pub struct TotpEnrollment {
+    /// Encrypted seed.
+    pub secret: EncryptedTotpSecret,
+    /// Time step used to confirm enrollment, already spent.
+    pub confirmed_step: u64,
+    /// Initial recovery-code digests.
+    pub recovery_codes: Vec<RecoveryCodeHash>,
+}
+
+/// Trusted input from the sign-in service, not a wire type or a bearer token.
+pub struct PasswordProof {
+    /// Account whose password was verified.
+    pub user: UserId,
+    /// Version of the account used during verification.
+    pub auth_version: u64,
+    /// Verified login's throttle bucket, including the trusted source.
+    pub attempt: PasswordAttempt,
+    /// Exclusive deadline for this proof.
+    pub expires_at: Timestamp,
+}
+
+/// WebAuthn credential identifier, assigned by the authenticator.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PasskeyId(Vec<u8>);
+
+impl PasskeyId {
+    /// Wraps the ID bytes returned by the WebAuthn verifier.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// Index bytes in credential ID order.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Verified WebAuthn credential data, including authenticator state.
+///
+/// The WebAuthn service owns its encoding. The adapter treats it as a blob.
+pub struct PasskeyState(Vec<u8>);
+
+impl PasskeyState {
+    /// Wraps the verifier's serialized credential state.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// Blob for persistence and verification.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// A stored passkey, read under its owning account.
+pub struct Passkey {
+    /// Credential identifier.
+    pub id: PasskeyId,
+    /// Authentication version of the owner in the same read snapshot.
+    pub auth_version: u64,
+    /// Non-reused version, including across removal and re-registration.
+    pub version: u64,
+    /// Material handed to the verifier.
+    pub state: PasskeyState,
+}
+
+/// An assertion verified by the sign-in service against a server challenge.
+///
+/// The service binds the challenge identifier and deadline to the issued
+/// challenge before accepting an assertion. Neither comes from an untrusted
+/// request field. An assertion can only grant a session through `use_passkey`.
+pub struct PasskeyProof {
+    /// Account whose passkey verified.
+    pub user: UserId,
+    /// Account version used during verification.
+    pub auth_version: u64,
+    /// Credential used during verification.
+    pub key: PasskeyId,
+    /// Version of that credential used during verification.
+    pub key_version: u64,
+    /// Stable, instance-unique identifier of the verified challenge.
+    pub challenge_id: [u8; 32],
+    /// Exclusive challenge deadline.
+    pub expires_at: Timestamp,
+    /// Credential state after verification, including any counter update.
+    pub updated_state: PasskeyState,
+}
+
+/// Prepared grant material. The adapter binds it to the authenticated user.
+pub struct NewWebSession {
+    /// Public selector portion of the cookie.
+    pub id: WebSessionId,
+    /// Digest of the separate, secret portion of the cookie.
+    pub hash: WebSessionHash,
+}
+
+/// Session metadata safe to list without returning credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebSession {
+    /// Public session identifier.
+    pub id: WebSessionId,
+    /// Time the session was granted.
+    pub created_at: Timestamp,
+    /// Exclusive expiry, 30 days from creation.
+    pub expires_at: Timestamp,
+}
+
+impl WebSession {
+    /// Prepares session metadata for any M0 grant. Returns
+    /// [`DbError::InvalidInput`] if the 30-day expiry is unrepresentable.
+    pub fn for_grant(id: WebSessionId, now: Timestamp) -> Result<Self, DbError> {
+        let expiry = now
+            .as_unix_micros()
+            .checked_add(30 * 24 * 60 * 60 * 1_000_000)
+            .ok_or(DbError::InvalidInput)?;
+        Ok(Self {
+            id,
+            created_at: now,
+            expires_at: Timestamp::from_unix_micros(expiry),
+        })
+    }
+}

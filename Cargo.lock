@@ -58,6 +58,10 @@ version = "0.1.0"
 [[package]]
 name = "braid-db"
 version = "0.1.0"
+dependencies = [
+ "braid-types",
+ "subtle",
+]
 
 [[package]]
 name = "braid-db-mem"
