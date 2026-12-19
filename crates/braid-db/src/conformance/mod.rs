@@ -15,9 +15,10 @@ mod redemption;
 mod sequential;
 
 pub use completion::{ad_5_pending_completion_races, wa_5_pending_completion_checks};
-pub use concurrency::concurrent_m0_operations;
+pub use concurrency::{concurrent_m0_operations, concurrent_m0_operations_with_checkpoint};
 pub use lifecycle::{
-    ad_5_revoke_races_with_redemption, wa_5_credential_lifecycle, wa_5_enrollment_session_recheck,
+    ad_5_revoke_races_with_redemption, credential_lifecycle_with_checkpoint,
+    wa_5_credential_lifecycle, wa_5_enrollment_session_recheck,
 };
 pub use outbox::outbox_delivery_storage;
 pub use pending_password::{
@@ -27,7 +28,7 @@ pub use pending_password::{
 pub use redemption::{
     ad_5_concurrent_invite, ad_5_concurrent_recovery_code, ad_5_concurrent_totp_step,
 };
-pub use sequential::pbt_m0_operations;
+pub use sequential::{pbt_m0_operations, pbt_m0_operations_with_checkpoint};
 
 use crate::*;
 use braid_rt::{Clock, Runtime, broadcast};
@@ -99,6 +100,60 @@ impl Seed {
 
 fn time(seconds: i64) -> Timestamp {
     Timestamp::from_unix_micros(seconds * 1_000_000)
+}
+
+/// Comparable state for the crash checkpoints in the M0 suites. The output
+/// contains only fixture data and is local to the test run, not a wire format.
+pub async fn crash_checkpoint_view(db: &impl Db) -> String {
+    use std::fmt::Write as _;
+
+    fn owned<T: std::fmt::Debug>(result: Result<T, DbError>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(DbError::NotFound) => None,
+            Err(error) => panic!("checking owner state: {error:?}"),
+        }
+    }
+
+    let mut view = String::new();
+    macro_rules! capture {
+        ($value:expr) => {
+            writeln!(&mut view, "{:?}", $value).unwrap()
+        };
+    }
+    capture!(db.is_claimed().await.unwrap());
+    capture!(db.setup_token_metadata().await.unwrap());
+    capture!(db.list_invites(page(None, 50)).await.unwrap());
+    capture!(db.instance_settings().await.unwrap());
+    for flag in ["conformance-alpha", "conformance-beta"] {
+        capture!(db.feature_flag(flag).await.unwrap());
+    }
+    for consumer in 0..3 {
+        let id = SubscriberId::new(format!("worker-{consumer}")).unwrap();
+        capture!(db.subscriber_cursor(&id).await.unwrap());
+    }
+    for id in 1..=5 {
+        for key in [login(id), alias(id)] {
+            capture!(db.lookup_login(&key).await.unwrap().map(|login| (
+                login.user,
+                login.password.as_phc().to_owned(),
+                login.totp.map(|secret| secret.as_ciphertext().to_vec())
+            )));
+        }
+        let owner = user_id(id);
+        capture!(owned(db.list_web_sessions(owner, page(None, 50)).await));
+        capture!(owned(db.list_recovery_codes(owner, page(None, 50)).await));
+        capture!(owned(
+            db.list_pending_passwords(owner, page(None, 50)).await
+        ));
+        for source in 1..=4 {
+            capture!(db.password_status(&attempt(id, source)).await.unwrap());
+        }
+    }
+    capture!(db.password_status(&attempt(999, 1)).await.unwrap());
+    capture!(audit_since(db, None).await);
+    capture!(outbox_since(db, None).await);
+    view
 }
 
 fn entropy(id: u64) -> [u8; 10] {

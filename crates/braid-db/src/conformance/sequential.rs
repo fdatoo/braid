@@ -29,6 +29,18 @@ pub async fn pbt_m0_operations<B: Db, R: Db>(
     reference: impl AsyncFn(TestClock) -> R,
     seed: u64,
 ) {
+    pbt_m0_operations_with_checkpoint(rt, backend, reference, seed, async |_, _, _| ()).await;
+}
+
+/// Runs the same differential workload with a quiescent checkpoint before
+/// the first password replacement phase begins a pending sign-in.
+pub async fn pbt_m0_operations_with_checkpoint<B: Db, R: Db>(
+    rt: &impl Runtime,
+    backend: impl AsyncFn(TestClock) -> B,
+    reference: impl AsyncFn(TestClock) -> R,
+    seed: u64,
+    checkpoint: impl AsyncFnOnce(&B, &R, Timestamp),
+) {
     eprintln!("M0 sequence seed {seed}");
     let clock = TestClock::new(rt);
     let mut pair = Pair {
@@ -46,6 +58,7 @@ pub async fn pbt_m0_operations<B: Db, R: Db>(
     let mut generator = Seed(seed);
     let mut lanes: Vec<_> = (2..6).map(|id| (id, 0)).collect();
     let mut step = 0;
+    let mut checkpoint = Some(checkpoint);
     while !lanes.is_empty() {
         if generator.pick(3) == 0 {
             eprintln!("step {step}: instance");
@@ -57,6 +70,11 @@ pub async fn pbt_m0_operations<B: Db, R: Db>(
         let (user, phase) = &mut lanes[choice];
         let operation = ACCOUNT_OPERATIONS[*phase];
         eprintln!("step {step}: user {user}, {operation:?}");
+        if matches!(operation, AccountOp::ReplacePassword)
+            && let Some(checkpoint) = checkpoint.take()
+        {
+            checkpoint(&pair.backend, &pair.reference, clock.now()).await;
+        }
         pair.account(*user, operation, &mut generator).await;
         *phase += 1;
         if *phase == ACCOUNT_OPERATIONS.len() {

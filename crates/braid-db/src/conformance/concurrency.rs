@@ -15,6 +15,17 @@ pub async fn concurrent_m0_operations<D: Db + 'static>(
     open: impl AsyncFn(TestClock) -> D,
     seed: u64,
 ) {
+    concurrent_m0_operations_with_checkpoint(rt, open, seed, async |_, _| ()).await;
+}
+
+/// Runs the same concurrency workload with a checkpoint after the witnessed
+/// flag waves and token rotation, just before the concurrent claim race.
+pub async fn concurrent_m0_operations_with_checkpoint<D: Db + 'static>(
+    rt: &impl Runtime,
+    open: impl AsyncFn(TestClock) -> D,
+    seed: u64,
+    checkpoint: impl AsyncFnOnce(&D, Timestamp),
+) {
     eprintln!("M0 concurrency seed {seed}");
     let db = Arc::new(open(TestClock::new(rt)).await);
     let mut generator = Seed(seed);
@@ -47,6 +58,23 @@ pub async fn concurrent_m0_operations<D: Db + 'static>(
         .unwrap();
     assert_eq!(token.seq, state.next_seq());
     state.record(setup.actor, setup.request, AuditAction::SetupTokenRotated);
+    state.assert_logs(db.as_ref()).await;
+    assert!(!db.is_claimed().await.unwrap());
+    for (key, name) in FLAGS.iter().enumerate() {
+        assert_eq!(db.feature_flag(name).await.unwrap(), state.flags[key]);
+    }
+    for user in [1, 2] {
+        assert_eq!(account(db.as_ref(), user).await, state.admin(user));
+        assert_eq!(session_owner(db.as_ref(), user).await, state.owner(user));
+    }
+    assert_eq!(
+        db.setup_token_metadata().await.unwrap(),
+        Some(SetupTokenMetadata {
+            display_hint: [1; 4],
+            rotated_at: time(NOW),
+        })
+    );
+    checkpoint(db.as_ref(), time(NOW)).await;
 
     let mut scripts = Vec::new();
     for user in [1, 2] {

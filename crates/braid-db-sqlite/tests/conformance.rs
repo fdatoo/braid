@@ -6,6 +6,10 @@ use braid_db_sqlite::SqliteDb;
 use rt_tokio::{Executor, TokioRuntime};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(unix)]
+#[path = "support/conformance_crash.rs"]
+mod crash;
+
 struct Fixture {
     rt: TokioRuntime,
     directory: tempfile::TempDir,

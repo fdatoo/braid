@@ -96,6 +96,16 @@ pub async fn wa_5_credential_lifecycle<D: Db>(
     rt: &impl Runtime,
     open: impl AsyncFn(TestClock) -> D,
 ) {
+    credential_lifecycle_with_checkpoint(rt, open, async |_, _| ()).await;
+}
+
+/// Runs the same lifecycle workload with a checkpoint before revoking an
+/// enrolled recovery code, after its owner and display hint were checked.
+pub async fn credential_lifecycle_with_checkpoint<D: Db>(
+    rt: &impl Runtime,
+    open: impl AsyncFn(TestClock) -> D,
+    checkpoint: impl AsyncFnOnce(&D, Timestamp),
+) {
     let clock = TestClock::new(rt);
     let db = open(clock.clone()).await;
     assert_eq!(db.setup_token_metadata().await.unwrap(), None);
@@ -218,6 +228,7 @@ pub async fn wa_5_credential_lifecycle<D: Db>(
             .await,
         Err(DbError::NotFound)
     ));
+    checkpoint(&db, clock.now()).await;
     let revoked = db
         .revoke_recovery_code(admin_mutation(11), owner, code)
         .await
