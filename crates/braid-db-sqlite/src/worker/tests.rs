@@ -32,6 +32,15 @@ fn execute(tx: &Connection, sql: &str) -> Result<(), DbError> {
     tx.execute_batch(sql).map_err(storage)
 }
 
+fn conflict_with_first_write(tx: &Transaction<'_>) -> Result<(), DbError> {
+    let error = tx.execute("INSERT INTO writes VALUES (1)", []).unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    Err(DbError::Conflict)
+}
+
 fn rows(conn: &Connection) -> Vec<u32> {
     let mut stmt = conn.prepare("SELECT id FROM writes ORDER BY id").unwrap();
     stmt.query_map([], |row| row.get(0))
@@ -122,7 +131,7 @@ fn sc_1_failed_operation_rolls_back_alone_and_shutdown_drains_the_batch() {
 }
 
 #[test]
-fn failed_outer_commit_acknowledges_no_success_and_connection_recovers() {
+fn failed_outer_commit_overrides_sibling_success_and_conflict() {
     let (_dir, path, mut conn) = fixture();
     conn.execute_batch(
         "CREATE TABLE deferred (
@@ -133,7 +142,7 @@ fn failed_outer_commit_acknowledges_no_success_and_connection_recovers() {
     let (send, mut queue) = mpsc::channel(WRITE_QUEUE_CAPACITY);
     let clock = Arc::new(BatchClock::default());
     let first = enqueue(&send, |tx| execute(tx, "INSERT INTO writes VALUES (1)"));
-    let reject = enqueue(&send, |_| Err::<(), _>(DbError::Conflict));
+    let reject = enqueue(&send, conflict_with_first_write);
     let second = enqueue(&send, {
         let clock = Arc::clone(&clock);
         move |tx| {
@@ -149,10 +158,9 @@ fn failed_outer_commit_acknowledges_no_success_and_connection_recovers() {
     drop(send);
     run_writes(&mut conn, &mut queue, clock.as_ref());
 
-    for reply in [first, second] {
+    for reply in [first, reject, second] {
         assert!(matches!(result(reply), Err(DbError::CommitUnknown(_))));
     }
-    assert!(matches!(result(reject), Err(DbError::Conflict)));
     result(next).unwrap();
     drop(conn);
     let reopened = reopen(&path);
@@ -171,6 +179,7 @@ fn sqlite_automatic_rollback_aborts_batch_without_running_next_job_outside_a_tra
     let (_dir, path, mut conn) = fixture();
     let (send, mut queue) = mpsc::channel(WRITE_QUEUE_CAPACITY);
     let first = enqueue(&send, |tx| execute(tx, "INSERT INTO writes VALUES (1)"));
+    let reject = enqueue(&send, conflict_with_first_write);
     let abort = enqueue(&send, |tx| {
         execute(tx, "INSERT OR ROLLBACK INTO writes VALUES (1)")
     });
@@ -182,7 +191,7 @@ fn sqlite_automatic_rollback_aborts_batch_without_running_next_job_outside_a_tra
     drop(send);
     run_writes(&mut conn, &mut queue, &BatchClock::default());
 
-    for reply in [first, abort] {
+    for reply in [first, reject, abort] {
         assert!(matches!(result(reply), Err(DbError::Storage(_))));
     }
     result(next).unwrap();

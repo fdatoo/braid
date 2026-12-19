@@ -141,10 +141,11 @@ fn write_job<T: Send + 'static>(
         Ok(batch) => {
             let result = batch.run(operation);
             batch.replies.push(Box::new(move |failure| {
-                let _ = reply.send(result.and_then(|value| match failure {
+                // Even a domain rejection can depend on an earlier write in this batch.
+                let _ = reply.send(match failure {
                     Some(failure) => Err(failure.for_caller()),
-                    None => Ok(value),
-                }));
+                    None => result,
+                });
             }));
         }
         Err(error) => {
