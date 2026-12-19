@@ -5,8 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+api-schema = ["dep:schemars"]
+
 [dependencies]
 hex.workspace = true
+schemars = { version = "1.2.3", features = ["uuid1"], optional = true }
 serde.workspace = true
 subtle.workspace = true
 uuid.workspace = true

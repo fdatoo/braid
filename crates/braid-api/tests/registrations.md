@@ -10,6 +10,7 @@ and functions as a route author.
 route_macro::routes! { Valid {
     Get "/fixture";
     action: Action::HealthRead,
+    auth: Authentication::Public,
     load: instance = load_instance,
     body: empty,
     response: Health,
@@ -34,6 +35,7 @@ route_macro::routes! { Valid {
 # mod fixture { use super::*;
 route_macro::routes! { Wa3MissingAction {
     Get "/fixture";
+    auth: Authentication::Public,
     load: instance = load_instance,
     body: empty,
     response: Health,
@@ -58,6 +60,7 @@ route_macro::routes! { Wa3MissingAction {
 route_macro::routes! { Wa3MissingLoader {
     Get "/fixture";
     action: Action::HealthRead,
+    auth: Authentication::Public,
     body: empty,
     response: Health,
     rate: RateLimit::Health,
@@ -94,6 +97,7 @@ parent, not a key from the URL.
 route_macro::routes! { Wa3ChildWithoutParent {
     Get "/fixture";
     action: Action::HealthRead,
+    auth: Authentication::Public,
     load: instance = load_instance,
     child: child(missing_parent) = load_child,
     body: empty,
@@ -126,6 +130,7 @@ the request context and body cannot be used for a child.
 route_macro::routes! { Wa3ChildLoaderRequiresParentArgument {
     Get "/fixture";
     action: Action::HealthRead,
+    auth: Authentication::Public,
     load: instance = load_instance,
     child: child(instance) = load_instance,
     body: empty,

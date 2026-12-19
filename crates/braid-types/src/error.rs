@@ -5,6 +5,7 @@ use std::{error::Error, fmt};
 /// Machine-readable API error codes. The JSON spellings are stable.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "api-schema", derive(schemars::JsonSchema))]
 pub enum ErrorCode {
     /// The request did not pass input validation.
     #[serde(rename = "invalid_request")]
@@ -40,6 +41,7 @@ pub enum ErrorCode {
 
 /// Public error body. Keep internal diagnostics in logs keyed by request ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "api-schema", derive(schemars::JsonSchema))]
 pub struct ApiError {
     /// Stable code for clients to branch on.
     pub code: ErrorCode,

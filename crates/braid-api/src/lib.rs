@@ -2,12 +2,13 @@
 //! authenticate the request and apply the route's limits before dispatch.
 
 pub mod credentials;
+pub mod openapi;
 mod registry;
 mod route_macro;
 
 pub use registry::{
-    CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route, RouteSpec,
-    Services,
+    Authentication, CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route,
+    RouteSpec, Services,
 };
 
 #[cfg(doctest)]

@@ -28,15 +28,28 @@ including scoped and unscoped PATs. It compares the outcome with the live
 decision table. Transport-level status, body and header checks belong in
 HTTP adapter tests.
 
-## Schema handoff
+## OpenAPI and the TypeScript client
 
-BRA-30 can attach schema callbacks to the macro's existing `body` and
-`response` type positions and enumerate `ROUTES` for the method and path
-without instantiating a `Db`.
-Use the actual Rust type parameters in those callbacks so JSON decoding,
-encoding and schema generation cannot drift to separate type declarations.
-The current type-name callbacks are diagnostic, not schema names or a
-reflection mechanism. `body: empty` has no request schema. HTTP matching,
-credential and CSRF token verification, error rendering and OpenAPI emission
-are outside this crate's current implementation. `/healthz` checks liveness,
-not storage readiness.
+Derive `schemars::JsonSchema` on JSON request and response types. The macro
+uses the same `body: json(T)` and `response: U` types for dispatch and schema
+generation. Requests describe deserialization and responses describe
+serialization. `body: empty` emits no request body.
+
+`auth` describes which credentials callers need. It does not override
+`authz::decide` or permit callers to skip live resource checks. Declare
+`pagination: cursor` for lists that consume the bounded `cursor`/`limit`
+query and `precondition: if_match` for versioned edits. These declarations
+describe the contract. When adding such a route, parse the inputs at the
+transport boundary and check the version again in the committing operation.
+
+After `pnpm --dir web install --frozen-lockfile`, run `cargo xtask openapi`.
+It regenerates `web/src/api/openapi.json` from `ROUTES` and then generates
+`web/src/api/schema.ts` from that document. Neither file is hand-edited.
+The generator uses a separate TypeScript compiler dependency for its AST
+API. It does not change the compiler used to check the web app.
+Web code calls `createApiClient()` from `web/src/api/client.ts`. The result
+exposes `data`, the typed `error.code` on API failures, and `response`;
+`requestId(result)` reads the response header or the error body. Transport
+failures such as a refused connection can reject without a response.
+
+`/healthz` checks liveness, not storage readiness.

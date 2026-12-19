@@ -4,8 +4,9 @@ mod tests;
 
 use crate::route_macro;
 use braid_authz::{Action, Decision, Principal, Resource, Target, decide, visible_result};
-use braid_db::Db;
+use braid_db::{Db, PageLimit};
 use braid_types::{Actor, ErrorCode};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -28,6 +29,17 @@ pub enum Method {
     Delete,
 }
 
+impl Method {
+    pub(crate) const fn is_safe(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Options)
+    }
+}
+
+pub(crate) const DEFAULT_PAGE_SIZE: u16 = 50;
+pub(crate) const MAX_PAGE_SIZE: u16 = PageLimit::MAX;
+pub(crate) const MAX_CURSOR_BYTES: usize = 512;
+pub(crate) const MAX_IDEMPOTENCY_KEY_BYTES: usize = 128;
+
 /// Which rate-limit policy the transport applies before entering the route.
 /// The transport also applies stricter limits to unauthenticated requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +48,18 @@ pub enum RateLimit {
     Standard,
     /// Cheap infrastructure probes.
     Health,
+}
+
+/// Credential requirements published for API consumers. Dispatch always
+/// applies the declared action to the live resource, even on public routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Authentication {
+    /// No standard credential is needed to start the operation.
+    Public,
+    /// Anonymous access depends on the resource's visibility.
+    Optional,
+    /// A credential is required in addition to live authorization.
+    Required,
 }
 
 /// CSRF policy recorded in the route declaration.
@@ -126,12 +150,15 @@ pub struct Services<'a, D: Db> {
 
 /// Registration data shared by the transport and API schema generation.
 pub struct RouteSpec {
+    pub(crate) operation_id: &'static str,
     /// The exact method matched by the transport.
     pub method: Method,
     /// The full route template, including the `/api/v1` prefix for API routes.
     pub path: &'static str,
     /// The authorization action; `braid_authz` owns its scope mapping.
     pub action: Action,
+    /// When clients need standard credentials to call this operation.
+    pub authentication: Authentication,
     /// Rate-limit class to apply before dispatch.
     pub rate: RateLimit,
     /// Time budget to enforce at the transport.
@@ -140,10 +167,14 @@ pub struct RouteSpec {
     pub body_cap: usize,
     /// CSRF policy derived from the method and any declared exemption reason.
     pub csrf: CsrfPolicy,
+    /// The operation consumes bounded `cursor` and `limit` query parameters.
+    pub cursor_paged: bool,
+    /// The operation requires a version in `If-Match`.
+    pub requires_if_match: bool,
     /// Rust JSON body type name, or `None` for an empty body.
     pub request_type: Option<fn() -> &'static str>,
-    /// Rust JSON success response type name.
-    pub response_type: fn() -> &'static str,
+    pub(crate) request_schema: Option<fn(&mut SchemaGenerator) -> Schema>,
+    pub(crate) response_schema: fn(&mut SchemaGenerator) -> Schema,
 }
 
 fn check_request(spec: &RouteSpec, request: &Request<'_>) -> Result<(), ErrorCode> {
@@ -189,7 +220,7 @@ struct Replay<'a> {
     database: tests::DatabaseFixture,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct Health {
     ok: bool,
 }
@@ -236,6 +267,7 @@ route_macro::routes! {
     Health {
         Get "/healthz";
         action: Action::HealthRead,
+        auth: Authentication::Public,
         load: instance = load_instance,
         body: empty,
         response: Health,
@@ -249,20 +281,38 @@ route_macro::routes! {
     TestEdit {
         Patch tests::COMMENT_PATH;
         action: Action::CommentManage,
+        auth: Authentication::Required,
         load: repo = tests::load_repo,
         child: comment(repo) = tests::load_comment,
         body: json(tests::CommentEdit),
         response: tests::CommentView,
         rate: RateLimit::Standard,
         deadline: Duration::from_secs(1),
-        body_cap: 32,
+        body_cap: 128,
+        precondition: if_match,
         handle: tests::edit,
         replay: tests::edit_fixture,
+    }
+    #[cfg(test)]
+    TestPages {
+        Get tests::PAGE_PATH;
+        action: Action::HealthRead,
+        auth: Authentication::Public,
+        load: instance = load_instance,
+        body: empty,
+        response: tests::TestPage<tests::CommentView>,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(1),
+        body_cap: 0,
+        pagination: cursor,
+        handle: tests::page,
+        replay: health_fixture,
     }
     #[cfg(test)]
     TestExempt {
         Post "/fixture/non-browser";
         action: Action::CommentManage,
+        auth: Authentication::Required,
         load: repo = tests::load_repo,
         child: comment(repo) = tests::load_comment,
         body: json(tests::CommentEdit),
@@ -278,6 +328,7 @@ route_macro::routes! {
     TestDb {
         Post tests::DB_PATH;
         action: Action::InstanceSettingsWrite,
+        auth: Authentication::Required,
         load: instance = tests::load_claimed_instance,
         body: empty,
         response: i64,

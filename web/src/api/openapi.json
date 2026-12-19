@@ -1,0 +1,178 @@
+{
+  "components": {
+    "headers": {
+      "RequestId": {
+        "description": "Correlates the response with server logs.",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/RequestId"
+        }
+      }
+    },
+    "responses": {
+      "ApiError": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        },
+        "description": "An API error. A missing or invisible resource uses the same not_found code.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "description": "Public error body. Keep internal diagnostics in logs keyed by request ID.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode",
+            "description": "Stable code for clients to branch on."
+          },
+          "message": {
+            "description": "Human-facing message, safe to send to the requesting client.",
+            "type": "string"
+          },
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId",
+            "description": "Correlates the error with logs and audit entries."
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "type": "object"
+      },
+      "ErrorCode": {
+        "description": "Machine-readable API error codes. The JSON spellings are stable.",
+        "oneOf": [
+          {
+            "const": "invalid_request",
+            "description": "The request did not pass input validation.",
+            "type": "string"
+          },
+          {
+            "const": "unauthenticated",
+            "description": "Authentication is required or the credential was not accepted.",
+            "type": "string"
+          },
+          {
+            "const": "forbidden",
+            "description": "The caller can see the resource but is not allowed to act on it.",
+            "type": "string"
+          },
+          {
+            "const": "not_found",
+            "description": "The resource does not exist or is not visible to the caller.",
+            "type": "string"
+          },
+          {
+            "const": "conflict",
+            "description": "The request conflicts with current resource state.",
+            "type": "string"
+          },
+          {
+            "const": "payload_too_large",
+            "description": "The request body exceeds its limit.",
+            "type": "string"
+          },
+          {
+            "const": "rate_limited",
+            "description": "The caller exceeded a rate limit.",
+            "type": "string"
+          },
+          {
+            "const": "deadline_exceeded",
+            "description": "The request exceeded its deadline.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable",
+            "description": "The service cannot handle the request at present.",
+            "type": "string"
+          },
+          {
+            "const": "internal",
+            "description": "The service encountered an unexpected failure.",
+            "type": "string"
+          }
+        ]
+      },
+      "Health": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "RequestId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "A request correlation identifier."
+      },
+      "V7": {
+        "format": "uuid",
+        "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "session": {
+        "in": "cookie",
+        "name": "braid_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "Braid API",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "Health",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [],
+        "x-braid-action": "HealthRead",
+        "x-braid-body-cap": 0,
+        "x-braid-deadline-ms": 1000,
+        "x-braid-rate-class": "Health"
+      }
+    }
+  }
+}

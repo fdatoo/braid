@@ -9,8 +9,9 @@ license.workspace = true
 braid-authz = { path = "../braid-authz" }
 braid-db = { path = "../braid-db" }
 braid-rt.workspace = true
-braid-types.workspace = true
+braid-types = { workspace = true, features = ["api-schema"] }
 hex.workspace = true
+schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -1,0 +1,225 @@
+//! OpenAPI generation from the same routes and Rust types used by dispatch.
+
+use crate::{
+    Authentication, CsrfPolicy, Method, ROUTES, Route, RouteSpec,
+    registry::{DEFAULT_PAGE_SIZE, MAX_CURSOR_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_PAGE_SIZE},
+};
+use braid_types::{ApiError, RequestId};
+use schemars::{
+    Schema, SchemaGenerator,
+    generate::SchemaSettings,
+    transform::{RecursiveTransform, Transform},
+};
+use serde_json::{Map, Value, json};
+
+const COMPONENTS: &str = "/components/schemas";
+const INPUT_PREFIX: &str = "Input.";
+
+/// Render the checked-in OpenAPI document. The caller owns filesystem I/O.
+pub fn render() -> Result<String, serde_json::Error> {
+    let mut document = document(ROUTES);
+    document.sort_all_objects();
+    let mut text = serde_json::to_string_pretty(&document)?;
+    text.push('\n');
+    Ok(text)
+}
+
+pub(crate) fn document(routes: &[Route]) -> Value {
+    let settings = SchemaSettings::draft2020_12().with(|s| s.definitions_path = COMPONENTS.into());
+    let mut inputs = settings.clone().for_deserialize().into_generator();
+    let mut outputs = settings.for_serialize().into_generator();
+    let error = outputs.subschema_for::<ApiError>();
+    let request_id = outputs.subschema_for::<RequestId>();
+    let mut paths = Map::new();
+    for route in routes {
+        let spec = route.spec();
+        let path = paths.entry(spec.path).or_insert_with(|| json!({}));
+        let previous = path
+            .as_object_mut()
+            .expect("a path item is an object")
+            .insert(
+                method(spec.method).into(),
+                operation(spec, &mut inputs, &mut outputs),
+            );
+        assert!(
+            previous.is_none(),
+            "duplicate route: {:?} {}",
+            spec.method,
+            spec.path
+        );
+    }
+
+    let mut schemas = outputs.take_definitions(false);
+    for (name, value) in inputs.take_definitions(false) {
+        let schema = input_schema(Schema::try_from(value).expect("definition is a schema"));
+        let previous = schemas.insert(format!("{INPUT_PREFIX}{name}"), schema.to_value());
+        assert!(
+            previous.is_none(),
+            "schema name collision: {INPUT_PREFIX}{name}"
+        );
+    }
+
+    json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Braid API", "version": "v1" },
+        "paths": paths,
+        "components": {
+            "schemas": schemas,
+            "securitySchemes": {
+                "bearer": { "type": "http", "scheme": "bearer" },
+                "session": { "type": "apiKey", "in": "cookie", "name": "braid_session" },
+            },
+            "headers": {
+                "RequestId": {
+                    "description": "Correlates the response with server logs.",
+                    "required": true,
+                    "schema": request_id,
+                },
+            },
+            "responses": {
+                "ApiError": {
+                    "description": "An API error. A missing or invisible resource uses the same not_found code.",
+                    "headers": request_id_header(),
+                    "content": json_content(error),
+                },
+            },
+        },
+    })
+}
+
+fn operation(
+    spec: &RouteSpec,
+    inputs: &mut SchemaGenerator,
+    outputs: &mut SchemaGenerator,
+) -> Value {
+    let mut operation = json!({
+        "operationId": spec.operation_id,
+        "parameters": parameters(spec),
+        "security": security(spec.authentication),
+        "x-braid-action": format!("{:?}", spec.action),
+        "x-braid-body-cap": spec.body_cap,
+        "x-braid-deadline-ms": spec.deadline.as_millis(),
+        "x-braid-rate-class": format!("{:?}", spec.rate),
+        "responses": {
+            "200": {
+                "description": "Success.",
+                "headers": request_id_header(),
+                "content": json_content((spec.response_schema)(outputs)),
+            },
+            "default": { "$ref": "#/components/responses/ApiError" },
+        },
+    });
+    match spec.csrf {
+        CsrfPolicy::SafeMethod => {}
+        CsrfPolicy::Required => operation["x-braid-csrf-required"] = json!(true),
+        CsrfPolicy::Exempt(reason) => operation["x-braid-csrf-exemption"] = json!(reason),
+    }
+    if let Some(request_schema) = spec.request_schema {
+        operation["requestBody"] = json!({
+            "required": true,
+            "content": json_content(input_schema(request_schema(inputs))),
+        });
+    }
+    operation
+}
+
+fn method(method: Method) -> &'static str {
+    match method {
+        Method::Get => "get",
+        Method::Head => "head",
+        Method::Options => "options",
+        Method::Post => "post",
+        Method::Put => "put",
+        Method::Patch => "patch",
+        Method::Delete => "delete",
+    }
+}
+
+fn path_parameters(path: &str) -> Vec<Value> {
+    path.split('/')
+        .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
+        .map(|name| {
+            json!({
+                "in": "path",
+                "name": name,
+                "required": true,
+                "schema": { "type": "string", "minLength": 1 },
+            })
+        })
+        .collect()
+}
+
+fn parameters(spec: &RouteSpec) -> Vec<Value> {
+    let mut parameters = path_parameters(spec.path);
+    if spec.cursor_paged {
+        parameters.extend([
+            json!({
+                "name": "cursor",
+                "in": "query",
+                "description": format!("Opaque continuation from the previous page, at most {MAX_CURSOR_BYTES} UTF-8 bytes after decoding."),
+                "schema": { "type": "string", "minLength": 1, "maxLength": MAX_CURSOR_BYTES,
+                            "pattern": r"^[^\x00-\x1f\x7f]+$" },
+                "x-braid-max-bytes": MAX_CURSOR_BYTES,
+            }),
+            json!({
+                "name": "limit",
+                "in": "query",
+                "description": "Maximum number of items to return.",
+                "schema": { "type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE, "default": DEFAULT_PAGE_SIZE },
+            }),
+        ]);
+    }
+    if !spec.method.is_safe() {
+        parameters.push(json!({
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "An optional retry key for the same write.",
+            "schema": { "type": "string", "minLength": 1, "maxLength": MAX_IDEMPOTENCY_KEY_BYTES,
+                        "pattern": r"^[!-+\x2d-~]+$" },
+        }));
+    }
+    if spec.requires_if_match {
+        parameters.push(json!({
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The version being edited, as a strong entity tag containing a decimal unsigned 64-bit integer without leading zeros.",
+            "schema": { "type": "string", "pattern": r#"^"(0|[1-9][0-9]{0,19})"$"# },
+        }));
+    }
+    parameters
+}
+
+fn security(authentication: Authentication) -> Value {
+    match authentication {
+        Authentication::Public => json!([]),
+        Authentication::Optional => json!([{}, {"bearer": []}, {"session": []}]),
+        Authentication::Required => json!([{"bearer": []}, {"session": []}]),
+    }
+}
+
+fn json_content(schema: Schema) -> Value {
+    json!({ "application/json": { "schema": schema } })
+}
+
+fn request_id_header() -> Value {
+    json!({ "X-Request-Id": { "$ref": "#/components/headers/RequestId" } })
+}
+
+// A type used in both directions can have different serialized and
+// deserialized fields. Keep their component names and references separate.
+fn input_schema(mut schema: Schema) -> Schema {
+    let mut namespace = RecursiveTransform(|subschema: &mut Schema| {
+        let Some(reference) = subschema.get("$ref").and_then(Value::as_str) else {
+            return;
+        };
+        if let Some(name) = reference.strip_prefix("#/components/schemas/") {
+            subschema.insert(
+                "$ref".into(),
+                json!(format!("#{COMPONENTS}/{INPUT_PREFIX}{name}")),
+            );
+        }
+    });
+    namespace.transform(&mut schema);
+    schema
+}

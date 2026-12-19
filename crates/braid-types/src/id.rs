@@ -34,6 +34,7 @@ impl Error for InvalidId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "api-schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "Uuid", into = "Uuid")]
 #[repr(transparent)]
 struct V7(Uuid);
@@ -74,6 +75,7 @@ macro_rules! entity_ids {
     ($($(#[$docs:meta])* $name:ident,)*) => {$(
         $(#[$docs])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "api-schema", derive(schemars::JsonSchema))]
         #[serde(transparent)]
         #[repr(transparent)]
         pub struct $name(V7);

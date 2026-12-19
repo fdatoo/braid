@@ -17,6 +17,7 @@
     "@solidjs/web": "2.0.5",
     "@ui-sdk/core": "0.1.0-beta.26",
     "@ui-sdk/solid": "0.1.0-beta.26",
+    "openapi-fetch": "0.17.0",
     "solid-js": "2.0.5"
   },
   "devDependencies": {

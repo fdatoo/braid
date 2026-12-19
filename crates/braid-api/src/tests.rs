@@ -12,6 +12,7 @@ use braid_types::{
 };
 use rt_sim::{SimRuntime, Simulation, Step};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{future::poll_fn, task::Poll};
 
 const USER: &str = "0194504a-0000-7000-8000-000000000001";
@@ -200,7 +201,7 @@ fn health_dispatches_without_a_body_or_csrf() {
             Err(ErrorCode::PayloadTooLarge)
         );
         assert!(route.spec().request_type.is_none());
-        assert!((route.spec().response_type)().ends_with("::Health"));
+        assert!(route.spec().request_schema.is_none());
     });
 }
 
@@ -228,10 +229,23 @@ pub(super) fn request<'a>(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CommentEdit {
     text: String,
+    state: Option<CommentState>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum CommentState {
+    NeedsReview {
+        #[serde(default)]
+        reviewers: Vec<String>,
+    },
+    Resolved {
+        rationale: String,
+    },
 }
 
 pub(super) struct Repo {
@@ -242,13 +256,22 @@ pub(super) struct Comment {
     number: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(super) struct CommentView {
     comment: u32,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<CommentState>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct TestPage<T> {
+    items: Vec<T>,
+    next_cursor: Option<String>,
 }
 
 pub(super) const COMMENT_PATH: &str = "/api/v1/repos/{repo}/comments/{comment}";
+pub(super) const PAGE_PATH: &str = "/api/v1/fixture/pages";
 const PARAMS: &[(&str, &str)] = &[("repo", "one"), ("comment", "7")];
 const BODY: &[u8] = br#"{"text":"edited"}"#;
 
@@ -343,7 +366,169 @@ pub(super) async fn edit(
     Ok(CommentView {
         comment: comment.number,
         text: body.text,
+        state: body.state,
     })
+}
+
+pub(super) async fn page(
+    _services: &Services<'_, impl Db>,
+    _actor: &Actor,
+    _instance: (),
+    _body: NoBody,
+) -> Result<TestPage<CommentView>, ErrorCode> {
+    Ok(TestPage {
+        items: vec![CommentView {
+            comment: 7,
+            text: "edited".into(),
+            state: None,
+        }],
+        next_cursor: None,
+    })
+}
+
+fn resolve<'a>(document: &'a Value, schema: &'a Value) -> &'a Value {
+    match schema.get("$ref") {
+        Some(reference) => document
+            .pointer(reference.as_str().unwrap().strip_prefix('#').unwrap())
+            .expect("local reference resolves"),
+        None => schema,
+    }
+}
+
+#[test]
+fn openapi_uses_route_types_in_the_correct_serde_direction() {
+    let doc = crate::openapi::document(ROUTES);
+    let op = &doc["paths"][COMMENT_PATH]["patch"];
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(op["security"], json!([{"bearer": []}, {"session": []}]));
+    assert_eq!(op["x-braid-action"], "CommentManage");
+    assert_eq!(op["x-braid-csrf-required"], true);
+    assert_eq!(op["x-braid-body-cap"], 128);
+    assert_eq!(op["x-braid-deadline-ms"], 1000);
+    assert_eq!(op["requestBody"]["required"], true);
+    let input = resolve(
+        &doc,
+        &op["requestBody"]["content"]["application/json"]["schema"],
+    );
+    assert_eq!(input["additionalProperties"], false);
+    assert_eq!(input["required"], json!(["text"]));
+    assert_eq!(input["properties"]["text"]["type"], "string");
+    assert_eq!(
+        input["properties"]["state"]["anyOf"][0]["$ref"],
+        "#/components/schemas/Input.CommentState"
+    );
+    let output = resolve(
+        &doc,
+        &op["responses"]["200"]["content"]["application/json"]["schema"],
+    );
+    assert_eq!(output["required"], json!(["comment", "text"]));
+    assert_eq!(output["properties"]["comment"]["type"], "integer");
+    assert_eq!(
+        output["properties"]["state"]["anyOf"][0]["$ref"],
+        "#/components/schemas/CommentState"
+    );
+    let request_state = &schemas["Input.CommentState"]["oneOf"][0];
+    let response_state = &schemas["CommentState"]["oneOf"][0];
+    assert_eq!(
+        request_state["properties"]["status"]["const"],
+        "needs_review"
+    );
+    assert_eq!(request_state["required"], json!(["status"]));
+    assert!(
+        response_state["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("reviewers")),
+        "a defaulted input field is still emitted on output"
+    );
+    assert_eq!(
+        response_state["properties"]["reviewers"]["items"]["type"],
+        "string"
+    );
+}
+
+#[test]
+fn openapi_publishes_bounded_paging_and_write_preconditions_on_opted_in_routes() {
+    let doc = crate::openapi::document(ROUTES);
+    let page = &doc["paths"][PAGE_PATH]["get"];
+    assert_eq!(page["parameters"][0]["name"], "cursor");
+    assert_eq!(page["parameters"][0]["in"], "query");
+    assert_eq!(page["parameters"][0]["x-braid-max-bytes"], 512);
+    assert_eq!(page["parameters"][1]["name"], "limit");
+    assert_eq!(
+        page["parameters"][1]["schema"],
+        json!({"type": "integer", "minimum": 1, "maximum": 100, "default": 50})
+    );
+    let response = resolve(
+        &doc,
+        &page["responses"]["200"]["content"]["application/json"]["schema"],
+    );
+    let items = &response["properties"]["items"];
+    assert_eq!(items["type"], "array");
+    assert_eq!(
+        resolve(&doc, &items["items"])["properties"]["text"]["type"],
+        "string"
+    );
+    assert_eq!(
+        response["properties"]["next_cursor"]["type"],
+        json!(["string", "null"])
+    );
+
+    let edit = &doc["paths"][COMMENT_PATH]["patch"]["parameters"];
+    assert_eq!(edit.as_array().unwrap().len(), 4);
+    for (i, name) in ["repo", "comment"].into_iter().enumerate() {
+        assert_eq!(edit[i]["name"], name);
+        assert_eq!(edit[i]["in"], "path");
+        assert_eq!(edit[i]["required"], true);
+    }
+    assert_eq!(edit[2]["name"], "Idempotency-Key");
+    assert_eq!(edit[2]["schema"]["maxLength"], 128);
+    assert_eq!(edit[3]["name"], "If-Match");
+    assert_eq!(edit[3]["required"], true);
+
+    let health = &doc["paths"]["/healthz"]["get"];
+    assert_eq!(health["security"], json!([]));
+    assert_eq!(health["parameters"], json!([]));
+    assert!(health.get("requestBody").is_none());
+}
+
+#[test]
+fn openapi_documents_the_shared_error_envelope_and_correlation_id() {
+    let doc = crate::openapi::document(ROUTES);
+    let responses = &doc["paths"]["/healthz"]["get"]["responses"];
+    let error = resolve(&doc, &responses["default"]);
+    let schema = resolve(&doc, &error["content"]["application/json"]["schema"]);
+    assert_eq!(schema["required"], json!(["code", "message", "request_id"]));
+    assert_eq!(schema["properties"]["message"]["type"], "string");
+    let codes = resolve(&doc, &schema["properties"]["code"]);
+    let codes: Vec<_> = codes["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variant| variant["const"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "invalid_request",
+            "unauthenticated",
+            "forbidden",
+            "not_found",
+            "conflict",
+            "payload_too_large",
+            "rate_limited",
+            "deadline_exceeded",
+            "unavailable",
+            "internal",
+        ]
+    );
+
+    let header = resolve(&doc, &error["headers"]["X-Request-Id"]);
+    assert_eq!(header["required"], true);
+    assert_eq!(error["headers"], responses["200"]["headers"]);
+    let id = resolve(&doc, &header["schema"]);
+    assert_eq!(*id, *resolve(&doc, &schema["properties"]["request_id"]));
+    assert_eq!(resolve(&doc, id)["format"], "uuid");
 }
 
 #[test]
@@ -359,6 +544,19 @@ fn wa_3_nested_routes_check_token_scope_and_visibility() {
         assert_eq!(
             route.dispatch(&services, loaded).await.unwrap(),
             br#"{"comment":7,"text":"edited"}"#,
+        );
+        let with_defaulted_state = request(
+            &user,
+            PARAMS,
+            br#"{"text":"edited","state":{"status":"needs_review"}}"#,
+            CsrfProof::Verified,
+        );
+        assert_eq!(
+            route
+                .dispatch(&services, with_defaulted_state)
+                .await
+                .unwrap(),
+            br#"{"comment":7,"text":"edited","state":{"status":"needs_review","reviewers":[]}}"#,
         );
         for params in [
             [("repo", "two"), ("comment", "7")],
@@ -421,7 +619,7 @@ fn typed_body_rejects_wrong_shapes_and_oversize_payloads() {
                 Err(ErrorCode::InvalidRequest)
             );
         }
-        let too_large = [b' '; 33];
+        let too_large = [b' '; 129];
         let request = request(&user, PARAMS, &too_large, CsrfProof::Verified);
         assert_eq!(
             route.dispatch(&services, request).await,

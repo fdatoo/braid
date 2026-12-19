@@ -1,0 +1,11 @@
+{
+  "name": "braid-openapi",
+  "private": true,
+  "scripts": {
+    "generate": "node generate.mjs"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

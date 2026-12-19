@@ -6,6 +6,7 @@ macro_rules! routes {
         $id:ident {
             $method:ident $path:expr;
             action: $action:expr,
+            auth: $auth:expr,
             load: $root:ident = $load_root:path,
             $(child: $child:ident ($parent:ident) = $load_child:path,)*
             body: $format:ident $(($body:ty))?,
@@ -14,6 +15,8 @@ macro_rules! routes {
             deadline: $deadline:expr,
             body_cap: $cap:expr,
             $(csrf_exempt: $reason:literal,)?
+            $(pagination: $pagination:ident,)?
+            $(precondition: $precondition:ident,)?
             handle: $handle:path,
             replay: $replay:path,
         }
@@ -37,9 +40,11 @@ macro_rules! routes {
                 Route {
                     id: RouteId::$id,
                     spec: $crate::registry::RouteSpec {
+                        operation_id: stringify!($id),
                         method: $crate::registry::Method::$method,
                         path: $path,
                         action: $action,
+                        authentication: $auth,
                         rate: $rate,
                         deadline: $deadline,
                         body_cap: $cap,
@@ -47,8 +52,11 @@ macro_rules! routes {
                             $crate::registry::Method::$method,
                             $crate::route_macro::routes!(@exemption $($reason)?),
                         ),
+                        cursor_paged: $crate::route_macro::routes!(@pagination $($pagination)?),
+                        requires_if_match: $crate::route_macro::routes!(@precondition $($precondition)?),
                         request_type: $crate::route_macro::routes!(@request_type $format $(($body))?),
-                        response_type: core::any::type_name::<$response>,
+                        request_schema: $crate::route_macro::routes!(@request_schema $format $(($body))?),
+                        response_schema: schemars::SchemaGenerator::subschema_for::<$response>,
                     },
                     #[cfg(test)]
                     replay: $replay,
@@ -110,8 +118,14 @@ macro_rules! routes {
     };
     (@request_type empty) => { None };
     (@request_type json($body:ty)) => { Some(core::any::type_name::<$body>) };
+    (@request_schema empty) => { None };
+    (@request_schema json($body:ty)) => { Some(schemars::SchemaGenerator::subschema_for::<$body>) };
     (@exemption) => { None };
     (@exemption $reason:literal) => { Some($reason) };
+    (@pagination) => { false };
+    (@pagination cursor) => { true };
+    (@precondition) => { false };
+    (@precondition if_match) => { true };
     (@last $last:ident) => { &$last };
     (@last $first:ident, $($rest:ident),+) => { $crate::route_macro::routes!(@last $($rest),+) };
 }
