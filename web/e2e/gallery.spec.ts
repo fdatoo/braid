@@ -32,13 +32,34 @@ test.describe("development gallery", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Foundations" })).toBeVisible();
   });
 
-  test("controls demonstrate pending, invalid and mixed states", async ({ page }) => {
+  test("controls show hover, focus and pending before interaction", async ({ page }) => {
     await page.goto("/_gallery/controls");
+    const hover = page.locator('[data-gallery-state="hover"]');
+    await expect(hover.getByRole("button", { name: "Hover" })).toBeVisible();
+    await expect(hover).toHaveCSS("filter", "brightness(1.08)");
+    const focus = page.locator('[data-gallery-state="focus-visible"]');
+    const focusButton = focus.getByRole("button", { name: "Focus visible" });
+    await expect(focusButton).not.toBeFocused();
+    await expect(focus).toHaveCSS("outline-style", "solid");
+    await expect(focus).toHaveCSS("outline-width", "2px");
+    const field = page.locator('[data-gallery-state="focused-field"]').getByRole("textbox", { name: "Repository name" });
+    await expect(field).toHaveValue("braid-cli");
+    await expect(field).not.toBeFocused();
+    await expect(field).not.toHaveCSS("box-shadow", "none");
+
     const merge = page.getByRole("button", { name: "Merging" });
-    await merge.click();
     await expect(merge).toHaveAttribute("aria-busy", "true");
+    await expect(merge.locator('[data-slot="spinner"]')).toBeVisible();
     await page.getByRole("button", { name: "Finish merge" }).click();
     await expect(merge).not.toHaveAttribute("aria-busy", "true");
+    await merge.press("Enter");
+    await expect(merge).toHaveAttribute("aria-busy", "true");
+    await expect(merge).toBeFocused();
+    await page.getByRole("button", { name: "Finish merge" }).click();
+    await expect(merge).not.toHaveAttribute("aria-busy", "true");
+    await field.press("End");
+    await expect(field).toBeFocused();
+
     await expect(page.getByRole("textbox", { name: "Repository name" }).and(page.locator('[aria-invalid="true"]')))
       .toHaveAccessibleDescription("braid already exists in jonas.");
     await expect(page.getByRole("checkbox", { name: "Select all" })).toHaveAttribute("aria-checked", "mixed");
@@ -69,6 +90,45 @@ test.describe("development gallery", () => {
     await rows.press("x");
     await expect(next).toHaveAttribute("aria-selected", "true");
     await expect(selected).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("data sheet shows the changed lines, review, six checks and timeline", async ({ page }) => {
+    await page.goto("/_gallery/data");
+    const diff = page.getByRole("group", { name: "Diff for queue/batcher.rs" });
+    await expect(diff.locator("del")).toHaveText("pending[..1].to_vec()");
+    await expect(diff.locator("ins")).toHaveText("Batch::default()");
+    await expect(diff.getByRole("article", { name: "Review thread" })).toContainText(
+      "Does order hold for changes touching the same file?",
+    );
+    const viewed = diff.getByRole("checkbox", { name: "Viewed" });
+    await expect(viewed).not.toBeChecked();
+    await viewed.press("Space");
+    await expect(viewed).toBeChecked();
+
+    const checks = page.getByRole("list", { name: "Pipeline checks" });
+    await expect(checks.getByRole("listitem")).toHaveText([
+      "build 1m 12s", "unit 48s", "e2e-queue running on runner-2 4m 02s", "lint 3 errors 22s",
+      "integration queue only −", "docs-preview no docs changed −",
+    ], { useInnerText: true });
+    await expect(checks.getByRole("img", { name: "Passed" })).toHaveCount(2);
+    for (const status of ["Running", "Failed", "Waiting", "Skipped"]) {
+      await expect(checks.getByRole("img", { name: status })).toBeVisible();
+    }
+    const timeline = page.getByRole("list", { name: "Pull request activity" });
+    await expect(timeline.getByRole("listitem")).toHaveCount(3);
+    await expect(timeline.locator('[data-slot="timeline-title"]')).toHaveText([
+      "mira opened this · yesterday", "4 commits pushed", "jonas added this to the merge queue · 2m",
+    ]);
+    await expect(timeline.locator('[aria-current="step"]')).toContainText("jonas added this to the merge queue");
+  });
+
+  test("hover card content is available without hovering", async ({ page }) => {
+    await page.goto("/_gallery/overlays");
+    const card = page.locator('[data-slot="hover-card-content"]');
+    await expect(card.getByText("mira", { exact: true })).toBeVisible();
+    await expect(card.getByText("Maintainer · braid")).toBeVisible();
+    await expect(card.getByText("3 open pull requests · 1 session running")).toBeVisible();
+    await expect(card.getByText("Local time 14:20")).toBeVisible();
   });
 
   test("opened dialog traps keyboard focus and restores it on Escape", async ({ page }) => {

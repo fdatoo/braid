@@ -119,6 +119,26 @@ function DisplayExample() {
   );
 }
 
+function HoverCardExample() {
+  return (
+    <Cell title="Hover card" note="HoverCard · on @mentions, avatars, refs and issue IDs">
+      <div data-slot="hover-card-content" style={{
+        width: "min(300px, 100%)", display: "flex", "flex-direction": "column", gap: "8px",
+      }}>
+        <div class="b-row">
+          <Avatar name="mira" initials="M" size="lg" color={1} decorative />
+          <div class="b-stack" style={{ gap: 0 }}>
+            <b style={{ "font-weight": 500 }}>mira</b>
+            <span class="b-faint">Maintainer · braid</span>
+          </div>
+        </div>
+        <span class="b-muted">3 open pull requests · 1 session running</span>
+        <span class="b-faint" style={{ "font-size": "var(--b-fs-sm)" }}>Local time <time datetime="14:20">14:20</time></span>
+      </div>
+    </Cell>
+  );
+}
+
 const toastSamples = [
   { type: "default", title: "Draft saved", description: "Kept on this device." },
   {
@@ -244,7 +264,7 @@ export function Overlays() {
           </Cell>
           <AssigneeExample />
           <DisplayExample />
-          <Cell title="Hover card">Sample arrives with the HoverCard wrapper.</Cell>
+          <HoverCardExample />
           <ToastExample />
         </Grid>
       </Section>
