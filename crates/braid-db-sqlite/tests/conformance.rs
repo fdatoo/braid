@@ -117,3 +117,13 @@ fn pending_password_expired_digest_reuse() {
         async |clock| fixture.open(clock).await,
     ));
 }
+
+#[test]
+fn record_password_denial() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::record_password_denial(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}

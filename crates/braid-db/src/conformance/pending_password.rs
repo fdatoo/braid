@@ -143,3 +143,60 @@ fn accepted_row(seq: OutboxSeq, request_id: u64, user: UserId) -> AuditEntry {
         AuditResult::Applied,
     )
 }
+
+/// Records an already decided denial across a pause deadline without
+/// changing either throttle, the account, or its sessions.
+pub async fn record_password_denial<D: Db>(rt: &impl Runtime, open: impl AsyncFn(TestClock) -> D) {
+    let clock = TestClock::new(rt);
+    let db = open(clock.clone()).await;
+    claim(&db).await;
+    let user = user_id(1);
+    let account = async || db.lookup_login(&login(1)).await.unwrap().unwrap().user;
+    let sessions = async || db.list_web_sessions(user, page(None, 10)).await.unwrap();
+    let initial = (account().await, sessions().await);
+
+    let another_pair = attempt(1, 2);
+    let other_status = db
+        .record_password_failure(request(3), another_pair.clone())
+        .await
+        .unwrap()
+        .value;
+    let pair = attempt(1, 1);
+    for id in 4..8 {
+        db.record_password_failure(request(id), pair.clone())
+            .await
+            .unwrap();
+    }
+    let pause = db
+        .record_password_failure(request(8), pair.clone())
+        .await
+        .unwrap();
+    let deadline = NOW + 15 * 60;
+    let paused = PasswordStatus::Paused {
+        until: time(deadline),
+    };
+    assert_eq!(pause.value, paused);
+
+    clock.set(deadline - 1);
+    assert_eq!(db.password_status(&pair).await.unwrap(), paused);
+    let denial = db.record_password_denial(request(9));
+    clock.set(deadline);
+    let committed = denial.await.unwrap();
+    assert_eq!(
+        db.password_status(&pair).await.unwrap(),
+        PasswordStatus::Ready { remaining: 5 }
+    );
+    assert_eq!(
+        db.password_status(&another_pair).await.unwrap(),
+        other_status
+    );
+    assert_eq!((account().await, sessions().await), initial);
+
+    // Reading at the earlier time distinguishes an untouched expired pause
+    // from a cleared or overwritten bucket that is also ready at the deadline.
+    clock.set(deadline - 1);
+    assert_eq!(db.password_status(&pair).await.unwrap(), paused);
+    let mut audit = denied_row(committed.seq, 9, SignInMethod::Password);
+    audit.recorded_at = time(deadline);
+    assert_changes(&db, pause.seq, vec![audit]).await;
+}

@@ -108,3 +108,12 @@ fn pending_password_expired_digest_reuse() {
         open,
     ));
 }
+
+#[test]
+fn record_password_denial() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::record_password_denial(
+        &executor.handle(),
+        open,
+    ));
+}
