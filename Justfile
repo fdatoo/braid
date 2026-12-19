@@ -25,7 +25,7 @@ replay $seed:
 dst-seed:
     cargo test --locked -p rt-sim --test simulation replay_hash_and_output_are_seeded -- --exact
 
-pbt:
+pbt: (_pending-suite "PBT" "Authorization matrix only. Database properties are pending (BRA-26).")
     cargo test --locked -p braid-authz --test matrix
 
 diff: (_pending-suite "DIFF" "No Git differential suite is wired (Git M1).")
