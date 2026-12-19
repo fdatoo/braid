@@ -77,6 +77,7 @@ version = "0.1.0"
 name = "braid-db"
 version = "0.1.0"
 dependencies = [
+ "braid-rt",
  "braid-types",
  "subtle",
 ]
@@ -89,6 +90,7 @@ dependencies = [
  "braid-rt",
  "braid-types",
  "rt-sim",
+ "rt-tokio",
 ]
 
 [[package]]

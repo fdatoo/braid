@@ -5,7 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+conformance = ["dep:braid-rt"]
+
 [dependencies]
+braid-rt = { workspace = true, optional = true }
 braid-types.workspace = true
 subtle.workspace = true
 
