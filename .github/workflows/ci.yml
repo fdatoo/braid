@@ -73,7 +73,14 @@ jobs:
             recipe: ledger-report
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: matrix.suite != 'LOAD-constrained'
         with:
+          persist-credentials: false
+      - name: Checkout full history for load budget comparison
+        if: matrix.suite == 'LOAD-constrained'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
@@ -82,6 +89,15 @@ jobs:
       - env:
           RECIPE: ${{ matrix.recipe }}
         run: just "$RECIPE"
+      - name: Compare load budgets
+        if: matrix.suite == 'LOAD-constrained'
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_REF: ${{ github.ref }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_check_load_budgets.py
+          python3 scripts/check_load_budgets.py --current tests/load/budgets.toml --repo . --event-ref "$EVENT_REF" --event-before "$EVENT_BEFORE" --head "$HEAD_SHA"
 
   web:
     name: Web
