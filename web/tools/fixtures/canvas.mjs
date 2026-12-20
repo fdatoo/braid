@@ -39,6 +39,7 @@ export function createOperations({ setupOpen = false } = {}) {
   const created_at = Date.parse(canvas.now) * 1000;
   const expires_at = created_at + 30 * 24 * 60 * 60 * 1_000_000;
   const current = "019b30c4-0900-7000-8000-000000000001";
+  const owner = "019b30c4-0900-7000-8000-0000000000a1";
   const other = "019b30c4-0900-7000-8000-000000000002";
   const csrf = "a".repeat(64);
   let awaitingFactor = false;
@@ -161,6 +162,6 @@ export function createOperations({ setupOpen = false } = {}) {
     SignOut: privateOperation(() => ok({ revoked: 1 }, {
       "Set-Cookie": "__Host-braid_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
     }, () => rows.delete(current)), true),
-    ReadSessionCsrf: privateOperation(() => ok({ session_id: current }, { "X-CSRF-Token": csrf })),
+    ReadSessionCsrf: privateOperation(() => ok({ session_id: current, user_id: owner }, { "X-CSRF-Token": csrf })),
   };
 }

@@ -48,6 +48,7 @@ pub(super) struct WebSessionRevocation {
 #[derive(Serialize, JsonSchema)]
 pub(super) struct SessionCsrf {
     session_id: WebSessionId,
+    user_id: UserId,
 }
 
 pub(super) async fn load_session_owner(
@@ -170,11 +171,12 @@ pub(super) async fn sign_out(
 pub(super) async fn read_session_csrf(
     _services: &Services<'_, impl Db>,
     request: &AuthorizedRequest<'_>,
-    _owner: UserId,
+    owner: UserId,
     _body: NoBody,
 ) -> Result<SessionCsrf, ErrorCode> {
     Ok(SessionCsrf {
         session_id: current_session(request)?,
+        user_id: owner,
     })
 }
 

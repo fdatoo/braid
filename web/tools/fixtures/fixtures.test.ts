@@ -190,7 +190,13 @@ test("the generated session client can page, reload CSRF, revoke, and sign out",
   expect(second.data?.next_cursor).toBeNull();
 
   const refresh = await client.GET("/api/v1/auth/csrf");
-  expect(refresh.data?.session_id).toBe(cursor);
+  expect(refresh.response.headers.get("cache-control")).toBe("no-store");
+  expect(refresh.data).toEqual({
+    session_id: cursor,
+    user_id: "019b30c4-0900-7000-8000-0000000000a1",
+  });
+  expect(refresh.data?.user_id).not.toBe(refresh.data?.session_id);
+  expect(refresh.data?.user_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   expect(refresh.response.headers.get("set-cookie")).toBeNull();
   const csrf = refresh.response.headers.get("x-csrf-token") ?? "";
   expect(csrf).toMatch(/^[a-f0-9]{64}$/);
