@@ -4,7 +4,7 @@ import { renderInDom } from "../test/render";
 import { apiData, ApiFailure, createDataLayer, createPendingMutation, defineResource, type EventStream } from ".";
 
 const health = defineResource(async (api, _key: readonly [], signal) => apiData(await api.GET("/healthz", { signal })));
-const url = "https://braid.example";
+const url = location.origin;
 
 function layer(fetch: (request: Request) => Promise<Response>) {
   const data = createDataLayer({ accountId: "alice", baseUrl: url, fetch });

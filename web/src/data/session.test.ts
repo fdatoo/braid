@@ -4,7 +4,8 @@ import { createDataLayer } from "./index";
 import { createSession, CsrfUnavailableError, SessionEndedError } from "./session";
 
 const unauthorized = () => new Response("expired", { status: 401 });
-const request = () => new Request("https://braid.example/healthz");
+const foreignOrigin = () => location.origin === "https://evil.example" ? "https://other.example" : "https://evil.example";
+const request = () => new Request(`${location.origin}/healthz`);
 
 test("concurrent 401s wait for the same sign-in, and a second 401 does not replay again", async () => {
   const fetch = vi.fn(async () => unauthorized());
@@ -36,7 +37,7 @@ test("replay sends the captured write body and the original idempotency key", as
     });
     return attempts.length === 1 ? unauthorized() : new Response(null, { status: 204 });
   });
-  const result = session.fetch(new Request("https://braid.example/write", {
+  const result = session.fetch(new Request(`${location.origin}/write`, {
     method: "PATCH",
     body: '{"description":"first edit"}',
     headers: { "Idempotency-Key": "original", "If-Match": '"7"' },
@@ -88,6 +89,29 @@ test("a different sign-in revokes the old scope without replaying work", async (
   expect(fetch).toHaveBeenCalledOnce();
 });
 
+test("an initial unsafe send injects the live CSRF token and preserves the write preconditions", async () => {
+  const attempts: Array<{ body: string; key: string | null; version: string | null; csrf: string | null; redirect: RequestRedirect }> = [];
+  const session = createSession("alice", async (request) => {
+    attempts.push({
+      body: await request.text(),
+      key: request.headers.get("Idempotency-Key"),
+      version: request.headers.get("If-Match"),
+      csrf: request.headers.get("X-CSRF-Token"),
+      redirect: request.redirect,
+    });
+    return new Response(null, { status: 204 });
+  }, { csrfToken: () => "live-token", baseUrl: location.origin });
+  const result = await session.fetch(new Request(`${location.origin}/write`, {
+    method: "POST",
+    body: '{"description":"initial edit"}',
+    headers: { "Idempotency-Key": "initial-key", "If-Match": '"3"', "X-CSRF-Token": "stale" },
+  }));
+  expect(result.status).toBe(204);
+  expect(attempts).toEqual([
+    { body: '{"description":"initial edit"}', key: "initial-key", version: '"3"', csrf: "live-token", redirect: "manual" },
+  ]);
+});
+
 test("replay reads a rotated CSRF token at send time and preserves the write preconditions", async () => {
   let current = "first-token";
   const attempts: Array<{ body: string; key: string | null; version: string | null; csrf: string | null; redirect: RequestRedirect }> = [];
@@ -100,8 +124,8 @@ test("replay reads a rotated CSRF token at send time and preserves the write pre
       redirect: request.redirect,
     });
     return attempts.length === 1 ? unauthorized() : new Response(null, { status: 204 });
-  }, { csrfToken: () => current, baseUrl: "https://braid.example" });
-  const result = session.fetch(new Request("https://braid.example/write", {
+  }, { csrfToken: () => current, baseUrl: location.origin });
+  const result = session.fetch(new Request(`${location.origin}/write`, {
     method: "PATCH",
     body: '{"description":"first edit"}',
     headers: { "Idempotency-Key": "original", "If-Match": '"7"', "X-CSRF-Token": "stale" },
@@ -125,9 +149,9 @@ test("a write waiting for sign-in uses the token live at its send, not at captur
   const session = createSession("alice", async (request) => {
     attempts.push({ csrf: request.headers.get("X-CSRF-Token"), body: await request.text() });
     return new Response(null, { status: 204 });
-  }, { csrfToken: () => current, baseUrl: "https://braid.example" });
+  }, { csrfToken: () => current, baseUrl: location.origin });
   session.expire();
-  const write = session.fetch(new Request("https://braid.example/write", {
+  const write = session.fetch(new Request(`${location.origin}/write`, {
     method: "POST", body: '{"description":"queued"}',
   }));
   expect(attempts).toEqual([]);
@@ -142,9 +166,9 @@ test("an account change does not replay a waiting write with a new CSRF token", 
   let tokenCalls = 0;
   const session = createSession("alice", fetch, {
     csrfToken: () => { tokenCalls++; return "alice-token"; },
-    baseUrl: "https://braid.example",
+    baseUrl: location.origin,
   });
-  const waiting = expect(session.fetch(new Request("https://braid.example/write", {
+  const waiting = expect(session.fetch(new Request(`${location.origin}/write`, {
     method: "POST", body: "{}",
   }))).rejects.toBeInstanceOf(SessionEndedError);
   await vi.waitFor(() => {
@@ -155,7 +179,7 @@ test("an account change does not replay a waiting write with a new CSRF token", 
   expect(tokenCalls).toBe(1);
   expect(session.resume("bob")).toBe(false);
   await waiting;
-  await expect(session.fetch(new Request("https://braid.example/write", {
+  await expect(session.fetch(new Request(`${location.origin}/write`, {
     method: "POST", body: "{}",
   }))).rejects.toBeInstanceOf(SessionEndedError);
   expect(fetch).toHaveBeenCalledOnce();
@@ -167,9 +191,9 @@ test("a missing CSRF token fails closed on unsafe sends but does not block GETs"
   const fetch = vi.fn(async () => new Response("ok"));
   const session = createSession("alice", fetch, {
     csrfToken: () => { tokenCalls++; return undefined; },
-    baseUrl: "https://braid.example",
+    baseUrl: location.origin,
   });
-  await expect(session.fetch(new Request("https://braid.example/write", {
+  await expect(session.fetch(new Request(`${location.origin}/write`, {
     method: "POST", body: "{}",
   }))).rejects.toBeInstanceOf(CsrfUnavailableError);
   expect(fetch).not.toHaveBeenCalled();
@@ -183,18 +207,89 @@ test("a CSRF send to a different origin fails closed", async () => {
   const fetch = vi.fn(async () => new Response("ok"));
   const session = createSession("alice", fetch, {
     csrfToken: () => "token",
-    baseUrl: "https://braid.example",
+    baseUrl: location.origin,
   });
-  await expect(session.fetch(new Request("https://evil.example/write", {
+  await expect(session.fetch(new Request(`${foreignOrigin()}/write`, {
     method: "POST", body: "{}",
   }))).rejects.toBeInstanceOf(CsrfUnavailableError);
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test.each(["https://braid.example", "https://other.example"])(
+test("a configured baseUrl that differs from location.origin fails closed", async () => {
+  let tokenCalls = 0;
+  const fetch = vi.fn(async () => new Response("ok"));
+  const session = createSession("alice", fetch, {
+    csrfToken: () => { tokenCalls++; return "token"; },
+    baseUrl: foreignOrigin(),
+  });
+  for (const origin of [location.origin, foreignOrigin()]) {
+    await expect(session.fetch(new Request(`${origin}/write`, {
+      method: "POST", body: "{}",
+    }))).rejects.toBeInstanceOf(CsrfUnavailableError);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  expect(tokenCalls).toBe(0);
+});
+
+test("an unsafe send without a CSRF provider fails closed to a foreign origin", async () => {
+  for (const options of [undefined, { baseUrl: location.origin }]) {
+    const fetch = vi.fn(async () => new Response("ok"));
+    const session = createSession("alice", fetch, options);
+    await expect(session.fetch(new Request(`${foreignOrigin()}/write`, {
+      method: "POST", body: "{}",
+    }))).rejects.toBeInstanceOf(CsrfUnavailableError);
+    expect(fetch).not.toHaveBeenCalled();
+  }
+});
+
+test("an unsafe send without a CSRF provider is sent to the browser origin without a proof", async () => {
+  const seen: Array<{ csrf: string | null; body: string }> = [];
+  const session = createSession("alice", async (request) => {
+    seen.push({ csrf: request.headers.get("X-CSRF-Token"), body: await request.text() });
+    return new Response(null, { status: 204 });
+  });
+  const result = await session.fetch(new Request(`${location.origin}/write`, {
+    method: "POST", body: '{"description":"unprotected"}',
+  }));
+  expect(result.status).toBe(204);
+  expect(seen).toEqual([{ csrf: null, body: '{"description":"unprotected"}' }]);
+});
+
+test("a stubbed browser origin authorizes a matching baseUrl and rejects the unstubbed origin", async () => {
+  vi.stubGlobal("location", { origin: "https://braid.example" });
+  try {
+    const seen: Array<string | null> = [];
+    const session = createSession("alice", async (request) => {
+      seen.push(request.headers.get("X-CSRF-Token"));
+      return new Response(null, { status: 204 });
+    }, { csrfToken: () => "stub-token", baseUrl: "https://braid.example" });
+    expect((await session.fetch(new Request("https://braid.example/write", {
+      method: "POST", body: "{}",
+    }))).status).toBe(204);
+    expect(seen).toEqual(["stub-token"]);
+    await expect(session.fetch(new Request("http://localhost:3000/write", {
+      method: "POST", body: "{}",
+    }))).rejects.toBeInstanceOf(CsrfUnavailableError);
+    expect(seen).toEqual(["stub-token"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a captured token fails closed without a provider even on the browser origin", async () => {
+  const fetch = vi.fn(async () => unauthorized());
+  const session = createSession("alice", fetch);
+  await expect(session.fetch(new Request(`${location.origin}/write`, {
+    method: "POST", headers: { "X-CSRF-Token": "captured" },
+  }))).rejects.toBeInstanceOf(CsrfUnavailableError);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(session.expired()).toBe(false);
+});
+
+test.each([location.origin, foreignOrigin()])(
   "a captured token alone cannot authorize a write to %s or its replay", async origin => {
     const fetch = vi.fn(async () => unauthorized());
-    const session = createSession("alice", fetch, { baseUrl: "https://braid.example" });
+    const session = createSession("alice", fetch, { baseUrl: location.origin });
     await expect(session.fetch(new Request(`${origin}/write`, {
       method: "POST", headers: { "X-CSRF-Token": "captured" },
     }))).rejects.toBeInstanceOf(CsrfUnavailableError);
@@ -206,9 +301,9 @@ test.each(["https://braid.example", "https://other.example"])(
 test("safe requests strip supplied proof before a cross-origin send or redirect", async () => {
   const session = createSession("alice", async request => {
     expect(request.headers.has("X-CSRF-Token")).toBe(false);
-    return Response.redirect("https://other.example/redirect");
+    return Response.redirect(`${foreignOrigin()}/redirect`);
   });
-  for (const origin of ["https://braid.example", "https://other.example"]) {
+  for (const origin of [location.origin, foreignOrigin()]) {
     const response = await session.fetch(new Request(origin, { headers: { "X-CSRF-Token": "stale" } }));
     expect(response.status).toBe(302);
   }
@@ -222,7 +317,7 @@ test("CSRF is not injected on GETs", async () => {
     return Response.json({ ok: true });
   }, {
     csrfToken: () => { tokenCalls++; return "token"; },
-    baseUrl: "https://braid.example",
+    baseUrl: location.origin,
   });
   expect((await session.fetch(request())).status).toBe(200);
   expect(seen).toEqual([{ csrf: null, redirect: "follow" }]);
@@ -246,7 +341,7 @@ test("createDataLayer passes its live CSRF token to unsafe sends", async () => {
   const seen: Array<{ csrf: string | null; body: string; redirect: RequestRedirect }> = [];
   const data = createDataLayer({
     accountId: "alice",
-    baseUrl: "https://braid.example",
+    baseUrl: location.origin,
     csrfToken: () => "live-token",
     fetch: async (request) => {
       seen.push({
