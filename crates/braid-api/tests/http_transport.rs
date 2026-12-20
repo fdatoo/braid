@@ -1,17 +1,19 @@
 //! Exercise the same HTTP listener on live and simulated TCP streams.
 
 use braid_api::http::{
-    BucketPolicy, HashedAsset, RateLimits, Server, Verified, Verifier, VerifyRequest, WebApp,
+    BucketPolicy, HashedAsset, RateLimits, Server, SessionCookies, Verified, Verifier,
+    VerifyRequest, WebApp,
 };
-use braid_db::Db;
+use braid_api::setup::{SetupPasswordHashJob, SetupPasswordHasher, rotate_on_startup};
+use braid_db::{Db, PasswordHash, Request};
 use braid_db_mem::MemDb;
-use braid_rt::{Duration, Runtime};
+use braid_rt::{Duration, Runtime, oneshot};
 use braid_types::{ApiError, ErrorCode, RequestId};
 use futures_util::{
     future::{Either, join, select},
     io::{AsyncReadExt, AsyncWriteExt},
 };
-use rt_sim::{Simulation, Step};
+use rt_sim::{SimRuntime, Simulation, Step};
 use rt_tokio::Executor;
 use std::{
     collections::BTreeMap,
@@ -20,6 +22,7 @@ use std::{
     net::SocketAddr,
     num::NonZeroU32,
     pin::pin,
+    sync::atomic::{AtomicUsize, Ordering},
     sync::{Arc, Mutex},
 };
 use tracing::{
@@ -500,6 +503,123 @@ fn ad_4_simulated_http_caps_and_deadlines() {
         }
         panic!("HTTP workload did not complete:\n{}", sim.trace());
     });
+}
+
+struct ScriptedSetupHash {
+    rt: SimRuntime,
+    submissions: Arc<AtomicUsize>,
+}
+
+impl SetupPasswordHasher for ScriptedSetupHash {
+    async fn hash(&self, job: SetupPasswordHashJob) -> std::io::Result<PasswordHash> {
+        self.submissions.fetch_add(1, Ordering::Relaxed);
+        self.rt.sleep(Duration::from_millis(50)).await;
+        drop(job);
+        Ok(PasswordHash::from_phc("fixture".into()))
+    }
+}
+
+#[test]
+fn ad_10_simulated_http_setup_rate_claim_and_lockout() {
+    let seed = std::env::var("BRAID_SEED").map_or(29, |seed| seed.parse().unwrap());
+    let mut sim = Simulation::new(seed);
+    let rt = sim.runtime();
+    rt.clone().spawn_detached(async move {
+        let db = MemDb::new(rt.clone());
+        let instructions = rotate_on_startup(
+            &db,
+            Request {
+                id: "0194504a-0000-7000-8000-000000000001".parse().unwrap(),
+            },
+            "http://localhost".parse().unwrap(),
+            &rt,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let cookies = SessionCookies::localhost_http(bind).unwrap();
+        let submissions = Arc::new(AtomicUsize::new(0));
+        let server = Server::bind(rt.clone(), bind, db, cookies)
+            .await
+            .unwrap()
+            .with_first_run_setup(ScriptedSetupHash {
+                rt: rt.clone(),
+                submissions: Arc::clone(&submissions),
+            });
+        let addr = server.local_addr().unwrap();
+        let (stop, shutdown) = oneshot::channel();
+        let client = async {
+            let send = |route, body: &str, forwarded| format!(
+                "POST /api/v1/setup/{route} HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 192.0.2.{forwarded}\r\nCookie: braid_session_dev=stale\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let token = instructions.token();
+            let wrong = format!(r#"{{"token":"brd_setup_{}"}}"#, "0".repeat(64));
+            let validate = serde_json::json!({ "token": token }).to_string();
+            let invalid = serde_json::json!({
+                "token": token, "username": ["admin"], "password": "fixture password",
+            }).to_string();
+            for (route, body, status, code) in [
+                ("validate", wrong.as_str(), 403, ErrorCode::Forbidden),
+                ("claim", invalid.as_str(), 400, ErrorCode::InvalidRequest),
+                ("validate", "{}", 400, ErrorCode::InvalidRequest),
+            ] {
+                let response = exchange(&rt, addr, &send(route, body, 1)).await;
+                assert_error(&response, status, code);
+            }
+            let checked = exchange(&rt, addr, &send("validate", &validate, 2)).await;
+            assert!(checked.starts_with("HTTP/1.1 200 ") && !checked.contains("set-cookie:"));
+            let limited = exchange(&rt, addr, &send("validate", &validate, 3)).await;
+            assert_error(&limited, 429, ErrorCode::RateLimited);
+            assert!(limited.contains("\r\nretry-after: 8\r\n"));
+            assert_eq!(submissions.load(Ordering::Relaxed), 0);
+
+            rt.sleep(Duration::from_secs(15)).await;
+            let body = serde_json::json!({
+                "token": token, "username": "admin", "password": "fixture password",
+            }).to_string();
+            let one = send("claim", &body, 4);
+            let two = send("claim", &body, 5);
+            let (one, two) = join(exchange(&rt, addr, &one), exchange(&rt, addr, &two)).await;
+            let successful = |wire: &str| wire.starts_with("HTTP/1.1 200 ");
+            assert!(successful(&one) ^ successful(&two));
+            let (welcome, rejected) = if successful(&one) { (one, two) } else { (two, one) };
+            assert!(welcome.contains("\r\nset-cookie: braid_session_dev="));
+            assert!(welcome.contains("\r\nx-csrf-token: "));
+            assert_eq!(rejected.lines().next(), Some("HTTP/1.1 503 Service Unavailable"));
+            assert_error(&rejected, 503, ErrorCode::Unavailable);
+            assert!(!rejected.contains("set-cookie:") && !rejected.contains("x-csrf-token:"));
+            assert_eq!(submissions.load(Ordering::Relaxed), 1);
+
+            // The peer has no setup budget left. The gate also precedes
+            // content type, cookie handling and the transport's body receive.
+            let hidden = |route| format!("POST /api/v1/setup/{route} HTTP/1.1\r\nHost: not-local\r\nContent-Length: 99999\r\nExpect: 100-continue\r\n\r\n");
+            let unregistered = exchange(&rt, addr, &hidden("missing")).await;
+            let scrub_id = |wire: &str| wire.replace(&response_id(wire).to_string(), "request-id");
+            for route in ["claim", "validate"] {
+                let closed = exchange(&rt, addr, &hidden(route)).await;
+                assert_eq!(scrub_id(&unregistered), scrub_id(&closed));
+                assert_error(&closed, 404, ErrorCode::NotFound);
+            }
+            stop.send(()).unwrap();
+        };
+        let ((db, drain), ()) = join(
+            server.serve_until(async { shutdown.await.unwrap() }, Duration::from_secs(1)),
+            client,
+        )
+        .await;
+        drain.unwrap();
+        assert!(db.is_claimed().await.unwrap());
+    });
+    for _ in 0..1000 {
+        match sim.step() {
+            Step::Complete => return,
+            Step::Stalled => panic!("setup HTTP workload stalled:\n{}", sim.trace()),
+            _ => {}
+        }
+    }
+    panic!("setup HTTP workload did not complete:\n{}", sim.trace());
 }
 
 async fn exercise_rate_limit(rt: impl Runtime, virtual_time: bool, log: RequestLog) {

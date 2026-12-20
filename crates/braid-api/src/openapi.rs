@@ -72,6 +72,10 @@ pub(crate) fn document(routes: &[Route]) -> Value {
                     "type": "apiKey", "in": "cookie", "name": "__Host-braid_session",
                     "description": "Secure browser session. Explicit loopback development uses braid_session_dev."
                 },
+                "pendingPassword": {
+                    "type": "apiKey", "in": "cookie", "name": "__Host-braid_pending_password",
+                    "description": "Short-lived browser continuation, not a web session."
+                },
             },
             "headers": {
                 "RequestId": {
@@ -125,14 +129,48 @@ fn operation(
             "429": { "$ref": "#/components/responses/RateLimited" },
         },
     });
+    if spec.issues_session {
+        let headers = &mut operation["responses"]["200"]["headers"];
+        headers["Set-Cookie"] = json!({
+            "description": "New browser session cookie, issued after commit.",
+            "required": true,
+            "schema": { "type": "string" },
+        });
+        headers["X-CSRF-Token"] = json!({
+            "description": "Proof for writes using the new browser session.",
+            "required": true,
+            "schema": { "type": "string" },
+        });
+    }
     match spec.csrf {
         CsrfPolicy::SafeMethod => {}
         CsrfPolicy::Required => operation["x-braid-csrf-required"] = json!(true),
         CsrfPolicy::Exempt(reason) => operation["x-braid-csrf-exemption"] = json!(reason),
     }
-    if spec.authentication == Authentication::WebSession {
+    let password = matches!(
+        spec.authentication,
+        Authentication::PasswordSignIn | Authentication::PasswordContinuation
+    );
+    if matches!(
+        spec.authentication,
+        Authentication::WebSession | Authentication::SetupToken
+    ) || password
+    {
         operation["responses"]["200"]["headers"]["Cache-Control"] = json!({
             "required": true, "schema": { "type": "string", "const": "no-store" }
+        });
+    }
+    if password {
+        operation["description"] = json!(
+            "Requires the trusted startup Origin. Second-factor continuations are only available over HTTPS. Rejected passwords and D47 admission decisions are typed form outcomes; transport and authorization failures use the API error envelope."
+        );
+        operation["responses"]["200"]["headers"]["Set-Cookie"] = json!({
+            "description": "Issues the short-lived continuation for second_factor_required, or the session and a continuation expiry for signed_in.",
+            "schema": { "type": "string" }
+        });
+        operation["responses"]["200"]["headers"]["X-CSRF-Token"] = json!({
+            "description": "Present only when signed_in.",
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
         });
     }
     match spec.browser_reply {
@@ -226,6 +264,11 @@ fn parameters(spec: &RouteSpec) -> Vec<Value> {
     if !spec.method.is_safe() {
         let retry_description = if spec.authentication == Authentication::WebSession {
             "Accepted as a request option. Browser session mutations do not persist retry outcomes."
+        } else if matches!(
+            spec.authentication,
+            Authentication::PasswordSignIn | Authentication::PasswordContinuation
+        ) {
+            "Accepted as a request option. Password attempts are not replayed by key."
         } else {
             "An optional retry key for the same write."
         };
@@ -260,10 +303,14 @@ fn parameters(spec: &RouteSpec) -> Vec<Value> {
 
 fn security(authentication: Authentication) -> Value {
     match authentication {
-        Authentication::Public => json!([]),
+        // Setup authenticates with the token published in its request schema.
+        Authentication::Public | Authentication::SetupToken | Authentication::PasswordSignIn => {
+            json!([])
+        }
         Authentication::Optional => json!([{}, {"bearer": []}, {"session": []}]),
         Authentication::Required => json!([{"bearer": []}, {"session": []}]),
         Authentication::WebSession => json!([{"session": []}]),
+        Authentication::PasswordContinuation => json!([{"pendingPassword": []}]),
     }
 }
 

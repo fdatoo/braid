@@ -1,4 +1,5 @@
-use braid_api::http::{BucketPolicy, RateLimits};
+use braid_api::http::{BucketPolicy, PasswordOrigin, RateLimits};
+use http::Uri;
 use std::{
     fmt,
     num::{NonZeroU16, NonZeroU32},
@@ -24,6 +25,7 @@ pub struct Config {
     /// HTTP token bucket policies and per-pool key limit.
     pub http_rate_limits: RateLimits,
     pub(crate) tls: Option<TlsFiles>,
+    pub(crate) setup_origin: Option<Uri>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -49,6 +51,7 @@ impl Default for Config {
             https_ingress: false,
             http_rate_limits: RateLimits::default(),
             tls: None,
+            setup_origin: None,
         }
     }
 }
@@ -70,6 +73,7 @@ impl Config {
             match key.as_str() {
                 "http_port" => config.http_port = port("http_port", &value)?,
                 "https_ingress" => config.https_ingress = boolean("https_ingress", &value)?,
+                "setup_origin" => config.setup_origin = Some(https_origin(&value)?),
                 "ssh_port" => config.ssh_port = port("ssh_port", &value)?,
                 "signup_open" => config.signup_open = boolean("signup_open", &value)?,
                 "anonymous_access" => {
@@ -99,8 +103,26 @@ impl Config {
                 });
             }
         };
+        if config.https_ingress != config.setup_origin.is_some() {
+            return Err(ConfigError::InvalidKey {
+                key: "setup_origin",
+                expected: "an HTTPS origin when and only when https_ingress is true",
+            });
+        }
         Ok(config)
     }
+}
+
+fn https_origin(value: &Value) -> Result<Uri, ConfigError> {
+    value
+        .as_str()
+        .filter(|value| !value.contains('#'))
+        .and_then(|value| value.parse::<Uri>().ok())
+        .filter(|uri| PasswordOrigin::from_uri(uri).is_some())
+        .ok_or(ConfigError::InvalidKey {
+            key: "setup_origin",
+            expected: "an HTTPS origin without credentials, path, query or fragment",
+        })
 }
 
 fn parse_rate_limits(value: &Value, limits: &mut RateLimits) -> Result<(), ConfigError> {
@@ -276,6 +298,33 @@ mod tests {
         ));
         assert!(!error.to_string().contains("sensitive"));
         assert!(!format!("{error:?}").contains("sensitive"));
+    }
+
+    #[test]
+    fn setup_origin_must_match_the_trusted_ingress() {
+        let config =
+            Config::parse(b"https_ingress = true\nsetup_origin = 'https://forge.example:8443/'\n")
+                .unwrap();
+        assert_eq!(
+            config.setup_origin.unwrap().to_string(),
+            "https://forge.example:8443/"
+        );
+        assert!(Config::default().setup_origin.is_none());
+        for input in [
+            "https_ingress = true",
+            "setup_origin = 'https://hidden.example'",
+            "https_ingress = true\nsetup_origin = 'http://hidden.example'",
+            "https_ingress = true\nsetup_origin = 'https://person@hidden.example'",
+            "https_ingress = true\nsetup_origin = 'https://hidden.example:bad'",
+            "https_ingress = true\nsetup_origin = 'https://hidden.example:0'",
+            "https_ingress = true\nsetup_origin = 'https://hidden.example/path'",
+            "https_ingress = true\nsetup_origin = 'https://hidden.example/?query'",
+            "https_ingress = true\nsetup_origin = 'https://hidden.example/#fragment'",
+        ] {
+            let error = Config::parse(input.as_bytes()).unwrap_err().to_string();
+            assert!(error.contains("setup_origin"));
+            assert!(!error.contains("hidden"));
+        }
     }
 
     #[test]

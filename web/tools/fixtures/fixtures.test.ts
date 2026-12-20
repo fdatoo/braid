@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { expect, onTestFinished, test, vi } from "vitest";
 import generated from "../../src/api/openapi.json";
 import { createApiClient } from "../../src/api/client";
-import { canvas, canvasEvents, createOperations } from "./canvas.mjs";
+import { canvas, canvasEvents, createOperations, fixtureSetupToken } from "./canvas.mjs";
 import { fixtureMiddleware } from "./server.mjs";
 
 const repos = "/api/v1/repos/jonas";
@@ -212,6 +212,29 @@ test("the generated session client can page, reload CSRF, revoke, and sign out",
   expect(after.error?.code).toBe("unauthenticated");
 });
 
+test("generated setup fixtures require the token and issue session headers only on claim", async () => {
+  const fetchFixture = await listen(generated, createOperations({ setupOpen: true }));
+  const post = (route: string, body: object) => fetchFixture(`/api/v1/setup/${route}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const wrong = await post("validate", { token: "wrong" });
+  expect(wrong.status).toBe(403);
+  const valid = await post("validate", { token: fixtureSetupToken });
+  expect(valid.status).toBe(200);
+  expect(valid.headers.has("set-cookie")).toBe(false);
+  const malformed = await post("claim", { token: fixtureSetupToken, username: ["admin"], password: "fixture password" });
+  expect(malformed.status).toBe(400);
+  expect(malformed.headers.has("set-cookie")).toBe(false);
+  const claimed = await post("claim", { token: fixtureSetupToken, username: "admin", password: "fixture password" });
+  expect(claimed.status).toBe(200);
+  expect(await claimed.json()).toEqual({ ok: true });
+  expect(claimed.headers.get("set-cookie")).toContain("HttpOnly");
+  expect(claimed.headers.get("x-csrf-token")).toHaveLength(64);
+  expect((await post("validate", { token: fixtureSetupToken })).status).toBe(404);
+});
+
 test("a missing, stale, or unsupported fixture contract fails at startup", () => {
   const { EditRepo, ...missing } = handlers();
   expect(() => fixtureMiddleware(document, missing)).toThrow(/PATCH .*EditRepo/);
@@ -219,6 +242,39 @@ test("a missing, stale, or unsupported fixture contract fails at startup", () =>
   const changed = structuredClone(document);
   changed.paths[events].get.responses[200].content["application/xml"] = { schema: { type: "string" } };
   expect(() => fixtureMiddleware(changed, handlers())).toThrow(/Events.*application\/xml/);
+});
+
+test("the generated password client keeps its continuation and session in cookies", async () => {
+  const fetchFixture = await listen(generated, createOperations());
+  const client = createApiClient({
+    baseUrl: "http://fixture.invalid",
+    async fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      return fetchFixture(`${pathname}${search}`, {
+        method: request.method,
+        headers: request.headers,
+        body: await request.text(),
+      });
+    },
+  });
+  const denied = await client.POST("/api/v1/auth/sign-in/password", {
+    body: { login: "admin", password: "bad" },
+  });
+  expect(denied.data).toEqual({ status: "invalid_credentials", remaining: 4 });
+  expect(denied.response.headers.get("set-cookie")).toBeNull();
+  const pending = await client.POST("/api/v1/auth/sign-in/password", {
+    body: { login: "mfa", password: "fixture-password" },
+  });
+  expect(pending.data).toEqual({ status: "second_factor_required" });
+  expect(pending.response.headers.get("set-cookie")).toContain("__Host-braid_pending_password=fixture");
+  expect(pending.response.headers.get("x-csrf-token")).toBeNull();
+  const finish = { body: { method: "totp", code: "012345" } } as const;
+  const signedIn = await client.POST("/api/v1/auth/sign-in/password/complete", finish);
+  expect(signedIn.data).toEqual({ status: "signed_in" });
+  expect(signedIn.response.headers.getSetCookie()).toHaveLength(2);
+  expect(signedIn.response.headers.get("x-csrf-token")).toMatch(/^[a-f0-9]{64}$/);
+  const replay = await client.POST("/api/v1/auth/sign-in/password/complete", finish);
+  expect(replay.response.status).toBe(401);
 });
 
 test("static paths beat templates and decoded query values must satisfy the schema", async () => {

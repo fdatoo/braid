@@ -24,6 +24,20 @@ impl<'de> Deserialize<'de> for SetupToken {
     }
 }
 
+/// First-run token validation form. The caller supplies the operator token
+/// in the JSON body, never in the URL or in a session cookie.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupTokenBody {
+    #[schemars(with = "String")]
+    pub(super) token: SetupToken,
+}
+
+impl SetupTokenBody {
+    /// Validation needs only a short, single-field JSON object.
+    pub const MAX_BODY_BYTES: usize = 512;
+}
+
 /// Exact first-admin form. The token, username and password are required
 /// strings. Email is an optional string, omitted when absent.
 #[derive(JsonSchema)]

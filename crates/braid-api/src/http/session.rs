@@ -2,22 +2,26 @@ use crate::{
     CsrfPolicy, CsrfProof,
     credentials::{
         CredentialKind, CredentialSubject, MintedCredential,
-        authenticate_web_session_with_activity, mint,
+        authenticate_web_session_with_activity, mint, present_pending_password,
     },
     http::{Verified, Verifier, VerifyRequest},
+    identity::PasswordContinuation,
     registry::BrowserReply,
 };
 use braid_authz::Principal;
 use braid_db::{
-    Db, InstanceRole, NewWebSession, WebSession, WebSessionActivity, WebSessionClient,
-    WebSessionHash,
+    Db, InstanceRole, NewWebSession, PendingPasswordPresentation, WebSession, WebSessionActivity,
+    WebSessionClient, WebSessionHash,
 };
 use braid_rt::{Clock, Rng};
 use braid_types::{Actor, ErrorCode, Timestamp, UserId, WebSessionId};
 use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, HeaderValue, header};
 use sha2::Sha256;
-use std::{io, net::SocketAddr};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+};
 
 use super::input::localhost_host;
 
@@ -26,6 +30,8 @@ mod tests;
 
 const SECURE_NAME: &str = "__Host-braid_session";
 const LOCAL_NAME: &str = "braid_session_dev";
+/// Host-only HTTPS cookie for an uncompleted password sign-in.
+pub(crate) const PENDING_PASSWORD_COOKIE: &str = "__Host-braid_pending_password";
 const CSRF_HEADER: header::HeaderName = header::HeaderName::from_static("x-csrf-token");
 const MICROS_PER_SECOND: i64 = 1_000_000;
 const REJECTED: ErrorCode = ErrorCode::Unauthenticated;
@@ -38,6 +44,10 @@ pub struct SessionCookies {
 }
 
 impl SessionCookies {
+    pub(super) fn is_secure(self) -> bool {
+        !self.localhost_http
+    }
+
     /// Explicit development override. Pass the actual listener bind address,
     /// never a peer or address derived from request headers. Do not use this
     /// mode behind a proxy. It uses a separate cookie name from HTTPS.
@@ -61,7 +71,7 @@ impl SessionCookies {
         self,
         user: UserId,
         client: WebSessionClient,
-        rt: &(impl Clock + Rng),
+        rt: &(impl Clock + Rng + ?Sized),
     ) -> io::Result<PreparedWebSession> {
         let now = rt.now();
         let mut entropy = [0; 10];
@@ -89,6 +99,7 @@ impl SessionCookies {
         SessionHeaders {
             cookie: Some(self.cookie("", 0)),
             csrf: None,
+            pending: None,
         }
     }
 
@@ -155,6 +166,7 @@ impl PreparedWebSession {
                     .cookie(&format!("{}.{bearer}", self.id), remaining),
             ),
             csrf: Some(csrf_response_header(self.id, bearer)),
+            pending: None,
         })
     }
 }
@@ -164,12 +176,56 @@ impl PreparedWebSession {
 pub struct SessionHeaders {
     cookie: Option<HeaderValue>,
     csrf: Option<HeaderValue>,
+    pending: Option<HeaderValue>,
 }
 
 impl SessionHeaders {
+    /// Issues only the TLS-only continuation cookie, until the exclusive
+    /// deadline committed by the first-factor writer.
+    pub fn pending_password(
+        continuation: &PasswordContinuation,
+        expires_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<Self, ErrorCode> {
+        let age = expires_at
+            .as_unix_micros()
+            .saturating_sub(now.as_unix_micros())
+            / MICROS_PER_SECOND;
+        if age <= 0 {
+            return Err(REJECTED);
+        }
+        let value = format!("{}.{}", continuation.selector(), continuation.bearer());
+        Ok(Self {
+            cookie: None,
+            csrf: None,
+            pending: Some(pending_cookie(&value, age.min(300))),
+        })
+    }
+
+    /// Clears the continuation alongside a committed session grant.
+    pub fn clearing_pending_password(mut self) -> Self {
+        self.pending = Some(pending_cookie("", 0));
+        self
+    }
+
+    /// Reads only the continuation cookie and binds it to the accepted peer.
+    /// Presence and purpose do not prove it is live. Check that in `Db`.
+    pub(crate) fn read_pending_password(
+        headers: &HeaderMap,
+        source: IpAddr,
+    ) -> Result<PendingPasswordPresentation, ErrorCode> {
+        let value = cookie_value(headers, PENDING_PASSWORD_COOKIE)?.ok_or(REJECTED)?;
+        let (selector, bearer) = value.split_once('.').ok_or(REJECTED)?;
+        present_pending_password(selector.parse().map_err(|_| REJECTED)?, bearer, source)
+            .ok_or(REJECTED)
+    }
+
     /// Writes a private session response, which must not be cached.
     pub(crate) fn apply(self, headers: &mut HeaderMap) {
         if let Some(cookie) = self.cookie {
+            headers.append(header::SET_COOKIE, cookie);
+        }
+        if let Some(cookie) = self.pending {
             headers.append(header::SET_COOKIE, cookie);
         }
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -190,14 +246,14 @@ impl Verifier for SessionCookies {
         if request.headers.contains_key(header::AUTHORIZATION) {
             return Err(REJECTED);
         }
+        let Some(value) = cookie_value(request.headers, self.name())? else {
+            return Ok(Verified::anonymous());
+        };
         if self.localhost_http
             && !(request.peer.ip().is_loopback() && localhost_host(request.headers))
         {
             return Err(REJECTED);
         }
-        let Some(value) = cookie_value(request.headers, self.name())? else {
-            return Ok(Verified::anonymous());
-        };
         let (selector, bearer) = value.split_once('.').ok_or(REJECTED)?;
         let id = selector.parse::<WebSessionId>().map_err(|_| REJECTED)?;
         let required = request.route.csrf == CsrfPolicy::Required;
@@ -231,11 +287,18 @@ impl Verifier for SessionCookies {
                 BrowserReply::Csrf => Some(SessionHeaders {
                     cookie: None,
                     csrf: Some(csrf_response_header(id, bearer)),
+                    pending: None,
                 }),
                 BrowserReply::ClearCookie => Some(self.clear()),
             },
         })
     }
+}
+
+fn pending_cookie(value: &str, age: i64) -> HeaderValue {
+    sensitive_header(&format!(
+        "{PENDING_PASSWORD_COOKIE}={value}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict; Secure"
+    ))
 }
 
 fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ErrorCode> {

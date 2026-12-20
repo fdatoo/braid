@@ -243,7 +243,7 @@ pub fn mint(
     kind: CredentialKind,
     subject: CredentialSubject,
     expires_at: Option<Timestamp>,
-    rng: &impl Rng,
+    rng: &(impl Rng + ?Sized),
 ) -> io::Result<MintedCredential> {
     if !kind.allows(subject, expires_at) {
         return Err(io::Error::new(

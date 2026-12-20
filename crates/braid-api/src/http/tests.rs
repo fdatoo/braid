@@ -112,7 +112,15 @@ async fn respond_with_live(
         live,
         web: None,
         https_ingress: false,
+        password: None,
     };
+    respond_to(&app, request).await
+}
+
+async fn respond_to(
+    app: &App<'_, SimRuntime, MemDb, impl Verifier>,
+    request: Request<Full<Bytes>>,
+) -> (StatusCode, HeaderMap, Bytes) {
     let id: RequestId = FIXTURE_ID.parse().unwrap();
     let peer: SocketAddr = "127.0.0.1:26000".parse().unwrap();
     let matched = match_request(&request);
@@ -176,6 +184,7 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
             }),
             web: None,
             https_ingress: false,
+            password: None,
         };
         let counts = || {
             (
@@ -440,8 +449,21 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
             .map(|r| r.spec())
             .filter(|spec| spec.path.starts_with("/api/v1/") && spec.request_type.is_some())
         {
+            if matches!(
+                route.authentication,
+                crate::Authentication::PasswordSignIn | crate::Authentication::PasswordContinuation
+            ) {
+                check_password_form(&rt, route).await;
+                exercised += 1;
+                continue;
+            }
             if route.path == "/api/v1/events/{stream_id}/topics" {
                 check_topic_form(&rt).await;
+                exercised += 1;
+                continue;
+            }
+            if matches!(route.path, "/api/v1/setup/validate" | "/api/v1/setup/claim") {
+                check_setup_form(&rt, route.path).await;
                 exercised += 1;
                 continue;
             }
@@ -480,6 +502,164 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
         }
         assert!(exercised > 0);
     });
+}
+
+async fn check_password_form(rt: &SimRuntime, route: &crate::RouteSpec) {
+    use crate::registry::tests::{DatabaseFixture, DenyPassword};
+    use crate::{
+        Authentication,
+        http::{PasswordOrigin, password::PasswordHttp},
+        identity::totp::TotpService,
+    };
+    let db = DatabaseFixture::Claimed.open(rt.clone()).await;
+    let password = PasswordHttp {
+        origin: PasswordOrigin::from_uri(&"https://forge.example".parse().unwrap()).unwrap(),
+        starter: Box::new(DenyPassword),
+        totp: TotpService::new(&[7; 32]),
+        cookies: crate::http::SessionCookies::default(),
+    };
+    let send = |body: &str| {
+        let request = Request::post(route.path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, "https://forge.example")
+            .body(Full::new(Bytes::copy_from_slice(body.as_bytes())))
+            .unwrap();
+        let db = &db;
+        let password = &password;
+        async move {
+            let app = App {
+                rt,
+                services: Services::new(db),
+                verifier: &TestAuth(None),
+                limiter: Limiter::new(RateLimits::default()),
+                live: &Live::new(Wake::default()),
+                web: None,
+                https_ingress: true,
+                password: Some(password),
+            };
+            let matched = match_request(&request);
+            let reply = app
+                .respond(
+                    FIXTURE_ID.parse().unwrap(),
+                    "127.0.0.1:26000".parse().unwrap(),
+                    matched,
+                    request,
+                    None,
+                )
+                .await;
+            (
+                reply.status(),
+                reply.into_body().collect().await.unwrap().to_bytes(),
+            )
+        }
+    };
+    let (valid, accepted, invalid) = if route.authentication == Authentication::PasswordSignIn {
+        (
+            r#"{"login":"admin","password":"fixture"}"#,
+            StatusCode::OK,
+            [
+                r#"["admin","fixture"]"#,
+                r#"{"login":"admin","password":["fixture"]}"#,
+                r#"{"login":"admin","password":"fixture","source":"127.0.0.1"}"#,
+                r#"{"login":"admin","login":"again","password":"fixture"}"#,
+            ],
+        )
+    } else {
+        (
+            r#"{"method":"totp","code":"000000"}"#,
+            StatusCode::UNAUTHORIZED,
+            [
+                r#"["totp","000000"]"#,
+                r#"{"method":"totp","code":["000000"]}"#,
+                r#"{"method":"totp","code":"000000","selector":"hidden"}"#,
+                r#"{"method":"totp","code":"000000","code":"111111"}"#,
+            ],
+        )
+    };
+    assert_eq!(send(valid).await.0, accepted);
+    for body in invalid {
+        let (status, payload) = send(body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<ApiError>(&payload).unwrap().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+    assert_eq!(
+        send(&" ".repeat(route.body_cap + 1)).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
+async fn check_setup_form(rt: &SimRuntime, path: &str) {
+    use crate::{
+        http::SessionCookies,
+        registry::tests::{DatabaseFixture, FixtureSetupHasher, VALID_SETUP_TOKEN},
+        setup::routes::SetupService,
+    };
+    let db = DatabaseFixture::SetupOpen.open(rt.clone()).await;
+    let setup = SetupService::new(rt.clone(), FixtureSetupHasher, SessionCookies::default());
+    let mut services = Services::new(&db);
+    services.setup = Some(&setup);
+    let auth = TestAuth(None);
+    let live = Live::new(Wake::default());
+    let mut limits = RateLimits::default();
+    limits.setup.burst = NonZeroU32::new(32).unwrap();
+    let app = App {
+        rt,
+        services,
+        verifier: &auth,
+        limiter: Limiter::new(limits),
+        live: &live,
+        web: None,
+        https_ingress: true,
+        password: None,
+    };
+    let post = |body: String| {
+        respond_to(
+            &app,
+            Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Full::new(Bytes::from(body)))
+                .unwrap(),
+        )
+    };
+    let token = VALID_SETUP_TOKEN;
+    let claim = path.ends_with("/claim");
+    let fields = if claim {
+        r#","username":"admin","password":"fixture password""#
+    } else {
+        ""
+    };
+    let mut invalid = vec![
+        format!(r#"["{token}"]"#),
+        format!(r#"{{"token":["{token}"]{fields}}}"#),
+        format!(r#"{{"token":{{"value":"{token}"}}{fields}}}"#),
+        format!(r#"{{"token":"{token}","toke\u006e":"{token}"{fields}}}"#),
+        format!(r#"{{"token":"{token}"{fields},"extra":true}}"#),
+    ];
+    if claim {
+        invalid.extend([
+            format!(r#"{{"token":"{token}","username":["admin"],"password":"fixture password"}}"#),
+            format!(r#"{{"token":"{token}","username":"admin","password":{{"value":"fixture"}}}}"#),
+            format!(r#"{{"token":"{token}"{fields},"email":["admin@example.org"]}}"#),
+        ]);
+    }
+    for body in invalid {
+        let (status, headers, response) = post(body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            serde_json::from_slice::<ApiError>(&response).unwrap().code,
+            ErrorCode::InvalidRequest,
+        );
+        assert!(!headers.contains_key(header::SET_COOKIE));
+        assert!(!db.is_claimed().await.unwrap());
+    }
+    let (status, headers, response) = post(format!(r#"{{"token":"{token}"{fields}}}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(response, r#"{"ok":true}"#);
+    assert_eq!(headers.contains_key(header::SET_COOKIE), claim);
+    assert_eq!(db.is_claimed().await.unwrap(), claim);
 }
 
 async fn check_topic_form(rt: &SimRuntime) {

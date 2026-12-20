@@ -1,4 +1,6 @@
 use super::{input, output};
+use crate::setup::{require_open, routes::api_error};
+use braid_db::Db;
 use braid_rt::{Duration, Runtime};
 use braid_types::ErrorCode;
 use bytes::Bytes;
@@ -72,9 +74,13 @@ impl WebApp {
     pub(super) async fn respond(
         &self,
         _rt: &impl Runtime,
+        db: &impl Db,
         head: &Parts,
     ) -> Result<output::WireResponse, ErrorCode> {
         let path = web_path(&head.method, head.uri.path())?;
+        if path.trim_end_matches('/') == "/setup" {
+            require_open(db).await.map_err(api_error)?;
+        }
         let head_only = head.method == Method::HEAD;
         match self.0 {
             Source::Embedded { index, assets } => {

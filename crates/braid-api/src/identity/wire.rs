@@ -1,4 +1,5 @@
 use braid_db::LoginKey;
+use schemars::JsonSchema;
 use serde::de::{self, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 use std::{error::Error, fmt};
@@ -6,8 +7,12 @@ use zeroize::Zeroizing;
 
 /// Exact request body for the interactive password form. It never accepts a
 /// source address, MFA state, redirect or any other client-supplied fields.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PasswordSignInBody {
+    #[schemars(with = "String")]
     pub(super) login: LoginKey,
+    #[schemars(with = "String", length(min = 1, max = 1024))]
     pub(super) password: Password,
 }
 

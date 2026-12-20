@@ -3,12 +3,7 @@ positive case checks that the fixture has access to the same private types
 and functions as a route author.
 
 ```standalone_crate
-# mod http { pub use braid_api::http::SessionHeaders; }
-# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
-# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
-# use form::FormObject;
-# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
-# mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
+# include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/registration_prelude.rs"));
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
 # mod fixture { use super::*;
@@ -34,12 +29,7 @@ route_macro::routes! { Valid {
 `wa_3_missing_action`: authentication alone cannot register a route.
 
 ```compile_fail
-# mod http { pub use braid_api::http::SessionHeaders; }
-# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
-# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
-# use form::FormObject;
-# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
-# mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
+# include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/registration_prelude.rs"));
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
 # mod fixture { use super::*;
@@ -63,12 +53,7 @@ route_macro::routes! { Wa3MissingAction {
 `wa_3_missing_loader`: an action without a live resource is insufficient.
 
 ```compile_fail
-# mod http { pub use braid_api::http::SessionHeaders; }
-# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
-# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
-# use form::FormObject;
-# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
-# mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
+# include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/registration_prelude.rs"));
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
 # mod fixture { use super::*;
@@ -93,12 +78,7 @@ route_macro::routes! { Wa3MissingLoader {
 parent, not a key from the URL.
 
 ```compile_fail,E0425
-# mod http { pub use braid_api::http::SessionHeaders; }
-# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
-# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
-# use form::FormObject;
-# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
-# mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
+# include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/registration_prelude.rs"));
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
 # mod fixture { use super::*;
@@ -138,12 +118,7 @@ route_macro::routes! { Wa3ChildWithoutParent {
 the request context and body cannot be used for a child.
 
 ```compile_fail,E0061
-# mod http { pub use braid_api::http::SessionHeaders; }
-# mod events { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/events.rs")); }
-# mod form { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/form.rs")); }
-# use form::FormObject;
-# mod request_meta { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/request_meta.rs")); }
-# mod route_macro { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/route_macro.rs")); }
+# include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/registration_prelude.rs"));
 # mod registry {
 # include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/registry.rs"));
 # mod fixture { use super::*;

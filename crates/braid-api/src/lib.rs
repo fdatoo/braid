@@ -14,6 +14,7 @@ mod route_macro;
 pub mod setup;
 
 pub use form::FormObject;
+pub use registry::password_routes::PasswordStarter;
 pub use registry::{
     AuditEntryView, Authentication, CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit,
     ReadinessProbe, Request, Route, RouteResponse, RouteSpec, Services, SessionResponse,

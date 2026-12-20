@@ -34,10 +34,13 @@
 mod input;
 mod limits;
 mod output;
+mod password;
 mod routes;
 mod server;
 mod session;
 mod web;
+
+pub use password::PasswordOrigin;
 
 #[cfg(test)]
 mod tests;

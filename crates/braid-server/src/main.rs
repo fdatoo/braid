@@ -35,7 +35,7 @@ fn run_server(options: &braid_server::ServeOptions) -> ExitCode {
         .with_max_level(tracing::Level::INFO)
         .with_writer(std::io::stderr)
         .init();
-    match braid_server::serve(options) {
+    match braid_server::serve(options, &mut std::io::stdout()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // The tagged error is sanitized. Do not walk arbitrary sources

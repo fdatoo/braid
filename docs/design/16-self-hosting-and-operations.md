@@ -47,20 +47,52 @@ Anonymous traffic is keyed by the TCP peer IP, not by the source port, `Forwarde
 provisioning or database startup. An upgrade plan refuses to inspect a running
 instance. SIGTERM stops accepts, finishes open event streams so browsers can
 reconnect, and gives accepted connections up to three seconds to finish.
-Storage closes before the process releases ownership.
+After HTTP drains, the server waits for admitted setup hashing and password
+verification and accounting before closing storage and releasing ownership.
 
-The listener speaks HTTP behind an HTTPS reverse proxy. It does not trust
-forwarded headers. Restrict listener access to the proxy and set
-`https_ingress = true` in `braid.toml` once the public site serves only
-HTTPS. This sends a one-year HSTS policy on every response. It does not
-enable TLS or change how Braid determines the peer address. The default
-is false. Configuring `tls_cert` and `tls_key` fails startup rather
-than silently serving plaintext. The browser session verifier is live, but
-setup and sign-in routes are not part of this listener yet.
+By default the listener binds to `127.0.0.1`, advertises
+`http://127.0.0.1:<http_port>/setup`, and uses a separate browser session
+cookie for local HTTP. Password-only sign-in uses that same cookie and
+requires the advertised loopback origin. Second-factor sign-in requires
+HTTPS. Keep local HTTP on loopback and do not proxy it.
+For a deployment behind an HTTPS reverse proxy, configure the public origin
+explicitly in `braid.toml`:
+
+```toml
+https_ingress = true
+setup_origin = "https://forge.example"
+```
+
+`setup_origin` is required in this mode and takes an HTTPS origin, with an
+optional port but no path, query, fragment, or credentials. It supplies the
+startup setup link and the password sign-in origin, not the instance URL
+saved in step 2. Release builds then
+bind to all IPv4 interfaces. Restrict listener access to the proxy. Braid
+sends secure browser session cookies and a one-year HSTS policy on responses.
+This does not enable TLS on the listener. Braid ignores forwarded host,
+protocol and peer headers, and it does not use the request's `Host` to build
+the setup URL. Configuring `tls_cert` and `tls_key` fails startup rather than
+silently serving plaintext.
 
 ## First-run setup
 
-`/setup` is reachable only while no account exists. While no account exists, each startup rotates the setup token, invalidates the previous token hash, and prints a fresh token to the server’s log, so a stranger who reaches a fresh instance first cannot claim it. Only a hash is stored, never a retrievable token. The first admin claim consumes the token and creates the admin account and a signed-in session in one transaction, then closes the setup routes (D48). The four steps on the canvas map to:
+`/setup` is reachable only while no account exists. After binding and before
+serving, an unclaimed startup rotates the setup token and prints the URL and
+fresh token on separate lines to operator stdout. The URL does not contain
+the token. Structured server logs go to stderr and never contain it. Treat
+stdout as a secret-bearing stream: keep it out of shared log collection and
+discard it in smoke tests that do not need to claim the instance. Only a hash
+is stored, so an operator who loses the token must restart the unclaimed
+instance.
+
+`POST /api/v1/setup/validate` checks the token in a JSON body without
+consuming it. `POST /api/v1/setup/claim` requires the token and account
+details in a JSON body. A claim consumes the token and creates the admin
+account and signed-in session in one transaction, then returns the session
+cookie and CSRF proof (D48). These two operations require no prior browser
+session and share a peer rate limit. After the claim, they return the same
+404 as unknown routes, even for malformed or oversized bodies. The four
+steps on the canvas map to:
 
 1. **Admin account.** Creates the first user as instance admin.
 2. **Instance URL.** Completed in authenticated admin settings after the claim. The public URL, the SSH host and port, and the optional content origin. Braid checks that it can reach itself at those names.

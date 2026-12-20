@@ -22,7 +22,8 @@ the browser to pick up changes; this mode does not proxy HMR. Do not
 publish either development listener through a reverse proxy. The browser
 may log a CSP violation when Vite tries its direct WebSocket fallback.
 
-The HTTP browser suite starts `braid serve` with a temporary data directory.
+The HTTP browser suite starts `braid serve` with a temporary data directory
+and discards its secret-bearing operator stdout.
 Release builds embed the Vite build output; build it before running release
 Cargo commands. Debug `braid serve` binds to loopback and proxies web requests
 to `pnpm --dir web dev:proxy` at `127.0.0.1:5173`. API and probe requests always

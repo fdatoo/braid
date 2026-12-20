@@ -49,6 +49,17 @@
       }
     },
     "schemas": {
+      "Accepted": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
       "AgentId": {
         "$ref": "#/components/schemas/V7",
         "description": "An agent."
@@ -521,6 +532,40 @@
         ],
         "type": "string"
       },
+      "CompletionReply": {
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "const": "signed_in",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "paused",
+                "type": "string"
+              },
+              "until": {
+                "description": "First allowed attempt, in microseconds since the Unix epoch.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "until"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "DeployKeyId": {
         "$ref": "#/components/schemas/V7",
         "description": "A repository deploy key record."
@@ -680,6 +725,87 @@
         ],
         "type": "object"
       },
+      "Input.FactorMethod": {
+        "enum": [
+          "totp",
+          "recovery_code"
+        ],
+        "type": "string"
+      },
+      "Input.PasswordSignInBody": {
+        "additionalProperties": false,
+        "description": "Exact request body for the interactive password form. It never accepts a\nsource address, MFA state, redirect or any other client-supplied fields.",
+        "properties": {
+          "login": {
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "login",
+          "password"
+        ],
+        "type": "object"
+      },
+      "Input.SecondFactorBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "method": {
+            "$ref": "#/components/schemas/Input.FactorMethod"
+          }
+        },
+        "required": [
+          "method",
+          "code"
+        ],
+        "type": "object"
+      },
+      "Input.SetupClaimBody": {
+        "additionalProperties": false,
+        "description": "Exact first-admin form. The token, username and password are required\nstrings. Email is an optional string, omitted when absent.",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
+      "Input.SetupTokenBody": {
+        "additionalProperties": false,
+        "description": "First-run token validation form. The caller supplies the operator token\nin the JSON body, never in the URL or in a session cookie.",
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "Input.Topic": {
         "enum": [
           "account"
@@ -733,6 +859,95 @@
           "next_cursor"
         ],
         "type": "object"
+      },
+      "PasswordReply": {
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "const": "signed_in",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "second_factor_required",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "remaining": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "const": "invalid_credentials",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "remaining"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "paused",
+                "type": "string"
+              },
+              "until": {
+                "description": "First allowed attempt, in microseconds since the Unix epoch.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "until"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "prehash_limited",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "unsupported_protocol",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "PendingPasswordId": {
         "$ref": "#/components/schemas/V7",
@@ -871,6 +1086,12 @@
       "bearer": {
         "scheme": "bearer",
         "type": "http"
+      },
+      "pendingPassword": {
+        "description": "Short-lived browser continuation, not a web session.",
+        "in": "cookie",
+        "name": "__Host-braid_pending_password",
+        "type": "apiKey"
       },
       "session": {
         "description": "Secure browser session. Explicit loopback development uses braid_session_dev.",
@@ -1258,6 +1479,166 @@
         "x-braid-rate-class": "Read"
       }
     },
+    "/api/v1/auth/sign-in/password": {
+      "post": {
+        "description": "Requires the trusted startup Origin. Second-factor continuations are only available over HTTPS. Rejected passwords and D47 admission decisions are typed form outcomes; transport and authorization failures use the API error envelope.",
+        "operationId": "SignInPassword",
+        "parameters": [
+          {
+            "description": "Accepted as a request option. Password attempts are not replayed by key.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input.PasswordSignInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordReply"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "description": "Issues the short-lived continuation for second_factor_required, or the session and a continuation expiry for signed_in.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "description": "Present only when signed_in.",
+                "schema": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [],
+        "x-braid-action": "LoginPassword",
+        "x-braid-body-cap": 8192,
+        "x-braid-csrf-exemption": "No web session yet. Requires the trusted startup Origin and an exact JSON body.",
+        "x-braid-deadline-ms": 5000,
+        "x-braid-rate-class": "SignIn"
+      }
+    },
+    "/api/v1/auth/sign-in/password/complete": {
+      "post": {
+        "description": "Requires the trusted startup Origin. Second-factor continuations are only available over HTTPS. Rejected passwords and D47 admission decisions are typed form outcomes; transport and authorization failures use the API error envelope.",
+        "operationId": "CompletePasswordSignIn",
+        "parameters": [
+          {
+            "description": "Accepted as a request option. Password attempts are not replayed by key.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input.SecondFactorBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompletionReply"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "description": "Issues the short-lived continuation for second_factor_required, or the session and a continuation expiry for signed_in.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "description": "Present only when signed_in.",
+                "schema": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "pendingPassword": []
+          }
+        ],
+        "x-braid-action": "LoginSecondFactor",
+        "x-braid-body-cap": 1024,
+        "x-braid-csrf-exemption": "No web session yet. Requires the configured HTTPS Origin, the Strict continuation cookie and an exact JSON body.",
+        "x-braid-deadline-ms": 5000,
+        "x-braid-rate-class": "SignIn"
+      }
+    },
     "/api/v1/auth/sign-out": {
       "post": {
         "operationId": "SignOut",
@@ -1474,6 +1855,148 @@
         "x-braid-csrf-required": true,
         "x-braid-deadline-ms": 2000,
         "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/setup/claim": {
+      "post": {
+        "operationId": "ClaimSetup",
+        "parameters": [
+          {
+            "description": "An optional retry key for the same write.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input.SetupClaimBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "description": "New browser session cookie, issued after commit.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "description": "Proof for writes using the new browser session.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [],
+        "x-braid-action": "SetupComplete",
+        "x-braid-body-cap": 10240,
+        "x-braid-csrf-exemption": "First-run setup has no browser session and requires a token in the JSON body",
+        "x-braid-deadline-ms": 5000,
+        "x-braid-rate-class": "Setup"
+      }
+    },
+    "/api/v1/setup/validate": {
+      "post": {
+        "operationId": "ValidateSetupToken",
+        "parameters": [
+          {
+            "description": "An optional retry key for the same write.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input.SetupTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [],
+        "x-braid-action": "SetupRead",
+        "x-braid-body-cap": 512,
+        "x-braid-csrf-exemption": "First-run setup has no browser session and requires a token in the JSON body",
+        "x-braid-deadline-ms": 2000,
+        "x-braid-rate-class": "Setup"
       }
     },
     "/healthz": {

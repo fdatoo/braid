@@ -1,10 +1,13 @@
-use braid_api::identity::{
-    PasswordOutcome, PasswordRequest, PasswordSignIn, PasswordSignInBody, PasswordSignInError,
-    PasswordVerification, PasswordVerifier,
+use braid_api::{
+    PasswordStarter,
+    identity::{
+        PasswordOutcome, PasswordRequest, PasswordSignIn, PasswordSignInBody, PasswordSignInError,
+        PasswordVerification, PasswordVerifier,
+    },
 };
 use braid_db::Db;
 use braid_rt::{Runtime, mpsc, oneshot};
-use std::{io, num::NonZeroUsize, sync::Arc, thread};
+use std::{io, num::NonZeroUsize, pin::Pin, sync::Arc, thread};
 
 #[cfg(test)]
 mod tests;
@@ -19,6 +22,21 @@ pub struct PasswordService<D, R> {
     runtime: R,
     sign_in: PasswordSignIn,
     verifier: Arc<PasswordWorker>,
+}
+
+impl<D: Db + 'static, R: Runtime> PasswordStarter for PasswordService<D, R> {
+    fn start(
+        &self,
+        request: PasswordRequest,
+        body: PasswordSignInBody,
+    ) -> Pin<Box<dyn Future<Output = Result<PasswordOutcome, PasswordSignInError>> + Send + '_>>
+    {
+        Box::pin(Self::start(self, request, body))
+    }
+
+    fn drain(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.sign_in.drain())
+    }
 }
 
 impl<D: Db + 'static, R: Runtime> PasswordService<D, R> {

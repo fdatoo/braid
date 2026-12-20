@@ -84,6 +84,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/sign-in/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Requires the trusted startup Origin. Second-factor continuations are only available over HTTPS. Rejected passwords and D47 admission decisions are typed form outcomes; transport and authorization failures use the API error envelope. */
+        post: operations["SignInPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/sign-in/password/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Requires the trusted startup Origin. Second-factor continuations are only available over HTTPS. Rejected passwords and D47 admission decisions are typed form outcomes; transport and authorization failures use the API error envelope. */
+        post: operations["CompletePasswordSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/sign-out": {
         parameters: {
             query?: never;
@@ -132,6 +166,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/setup/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ClaimSetup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/setup/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ValidateSetupToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -168,6 +234,9 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Accepted: {
+            ok: boolean;
+        };
         /** @description An agent. */
         AgentId: components["schemas"]["V7"];
         /** @description Public error body. Keep internal diagnostics in logs keyed by request ID. */
@@ -285,6 +354,18 @@ export interface components {
         };
         /** @enum {string} */
         AuditSignInMethod: "password" | "totp" | "recovery_code" | "passkey";
+        CompletionReply: {
+            /** @constant */
+            status: "signed_in";
+        } | {
+            /** @constant */
+            status: "paused";
+            /**
+             * Format: int64
+             * @description First allowed attempt, in microseconds since the Unix epoch.
+             */
+            until: number;
+        };
         /** @description A repository deploy key record. */
         DeployKeyId: components["schemas"]["V7"];
         /** @description Machine-readable API error codes. The JSON spellings are stable. */
@@ -311,6 +392,37 @@ export interface components {
             topics: components["schemas"]["Input.Topic"][];
         };
         /** @enum {string} */
+        "Input.FactorMethod": "totp" | "recovery_code";
+        /**
+         * @description Exact request body for the interactive password form. It never accepts a
+         *     source address, MFA state, redirect or any other client-supplied fields.
+         */
+        "Input.PasswordSignInBody": {
+            login: string;
+            password: string;
+        };
+        "Input.SecondFactorBody": {
+            code: string;
+            method: components["schemas"]["Input.FactorMethod"];
+        };
+        /**
+         * @description Exact first-admin form. The token, username and password are required
+         *     strings. Email is an optional string, omitted when absent.
+         */
+        "Input.SetupClaimBody": {
+            email?: string;
+            password: string;
+            token: string;
+            username: string;
+        };
+        /**
+         * @description First-run token validation form. The caller supplies the operator token
+         *     in the JSON body, never in the URL or in a session cookie.
+         */
+        "Input.SetupTokenBody": {
+            token: string;
+        };
+        /** @enum {string} */
         "Input.Topic": "account";
         /** @description A pipeline job. */
         JobId: components["schemas"]["V7"];
@@ -323,6 +435,32 @@ export interface components {
         Page2: {
             items: components["schemas"]["AuditEntryView"][];
             next_cursor: string | null;
+        };
+        PasswordReply: {
+            /** @constant */
+            status: "signed_in";
+        } | {
+            /** @constant */
+            status: "second_factor_required";
+        } | {
+            /** Format: uint8 */
+            remaining: number;
+            /** @constant */
+            status: "invalid_credentials";
+        } | {
+            /** @constant */
+            status: "paused";
+            /**
+             * Format: int64
+             * @description First allowed attempt, in microseconds since the Unix epoch.
+             */
+            until: number;
+        } | {
+            /** @constant */
+            status: "prehash_limited";
+        } | {
+            /** @constant */
+            status: "unsupported_protocol";
         };
         /** @description A pending password sign-in, separate from its continuation secret. */
         PendingPasswordId: components["schemas"]["V7"];
@@ -563,6 +701,76 @@ export interface operations {
             default: components["responses"]["ApiError"];
         };
     };
+    SignInPassword: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Accepted as a request option. Password attempts are not replayed by key. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Input.PasswordSignInBody"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    /** @description Issues the short-lived continuation for second_factor_required, or the session and a continuation expiry for signed_in. */
+                    "Set-Cookie"?: string;
+                    /** @description Present only when signed_in. */
+                    "X-CSRF-Token"?: string;
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordReply"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    CompletePasswordSignIn: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Accepted as a request option. Password attempts are not replayed by key. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Input.SecondFactorBody"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    /** @description Issues the short-lived continuation for second_factor_required, or the session and a continuation expiry for signed_in. */
+                    "Set-Cookie"?: string;
+                    /** @description Present only when signed_in. */
+                    "X-CSRF-Token"?: string;
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompletionReply"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
     SignOut: {
         parameters: {
             query?: never;
@@ -650,6 +858,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EventTopics"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    ClaimSetup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An optional retry key for the same write. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Input.SetupClaimBody"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    /** @description New browser session cookie, issued after commit. */
+                    "Set-Cookie": string;
+                    /** @description Proof for writes using the new browser session. */
+                    "X-CSRF-Token": string;
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    ValidateSetupToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An optional retry key for the same write. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Input.SetupTokenBody"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
                 };
             };
             429: components["responses"]["RateLimited"];

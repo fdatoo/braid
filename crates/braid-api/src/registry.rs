@@ -18,6 +18,10 @@ use std::{pin::Pin, time::Duration};
 mod browser_sessions;
 use browser_sessions::*;
 
+#[path = "registry/password_routes.rs"]
+pub(crate) mod password_routes;
+use password_routes::*;
+
 /// HTTP methods supported by the route table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -72,6 +76,12 @@ pub enum Authentication {
     /// A verified, live browser session is required. Bearer and agent
     /// credentials cannot manage browser sessions.
     WebSession,
+    /// The first-run token is required in the JSON body, not in a browser session.
+    SetupToken,
+    /// An anonymous browser request from the trusted listener origin.
+    PasswordSignIn,
+    /// A same-origin request presenting a live password continuation cookie.
+    PasswordContinuation,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,6 +191,8 @@ pub struct Services<'a, D: Db> {
     /// Database port used by this request.
     pub db: &'a D,
     readiness: Option<&'a dyn ReadinessProbe<D>>,
+    pub(crate) password: Option<PasswordCall<'a>>,
+    pub(crate) setup: Option<&'a dyn crate::setup::routes::ClaimService<D>>,
 }
 
 /// Live infrastructure checks used by the public readiness route. Details
@@ -196,6 +208,8 @@ impl<'a, D: Db> Services<'a, D> {
         Self {
             db,
             readiness: None,
+            password: None,
+            setup: None,
         }
     }
 
@@ -203,6 +217,10 @@ impl<'a, D: Db> Services<'a, D> {
     pub fn with_readiness(mut self, readiness: Option<&'a dyn ReadinessProbe<D>>) -> Self {
         self.readiness = readiness;
         self
+    }
+
+    pub(crate) fn for_request(&self, password: Option<PasswordCall<'a>>) -> Self {
+        Self { password, ..*self }
     }
 }
 
@@ -219,6 +237,13 @@ impl<T> SessionResponse<T> {
         Self {
             body,
             session: Some(session),
+        }
+    }
+
+    pub(crate) fn map<U>(self, map: impl FnOnce(T) -> U) -> SessionResponse<U> {
+        SessionResponse {
+            body: map(self.body),
+            session: self.session,
         }
     }
 
@@ -282,6 +307,7 @@ pub struct RouteSpec {
     pub requires_if_match: bool,
     /// The response is a server-sent event stream, not a JSON document.
     pub server_sent_events: bool,
+    pub(crate) issues_session: bool,
     /// Rust JSON body type name, or `None` for an empty body.
     pub request_type: Option<fn() -> &'static str>,
     pub(crate) request_schema: Option<fn(&mut SchemaGenerator) -> Schema>,
@@ -478,6 +504,34 @@ route_macro::routes! {
         handle: readiness,
         replay: health_fixture,
     }
+    SignInPassword {
+        Post "/api/v1/auth/sign-in/password";
+        action: Action::LoginPassword,
+        auth: Authentication::PasswordSignIn,
+        load: instance = load_password,
+        body: json(crate::identity::PasswordSignInBody),
+        response: PasswordReply,
+        rate: RateLimit::SignIn,
+        deadline: Duration::from_secs(5),
+        body_cap: crate::identity::PasswordSignInBody::MAX_BODY_BYTES,
+        csrf_exempt: "No web session yet. Requires the trusted startup Origin and an exact JSON body.",
+        handle: sign_in_password,
+        replay: password_fixture,
+    }
+    CompletePasswordSignIn {
+        Post "/api/v1/auth/sign-in/password/complete";
+        action: Action::LoginSecondFactor,
+        auth: Authentication::PasswordContinuation,
+        load: pending = load_second_factor,
+        body: json(SecondFactorBody),
+        response: CompletionReply,
+        rate: RateLimit::SignIn,
+        deadline: Duration::from_secs(5),
+        body_cap: 1024,
+        csrf_exempt: "No web session yet. Requires the configured HTTPS Origin, the Strict continuation cookie and an exact JSON body.",
+        handle: complete_password,
+        replay: factor_fixture,
+    }
     ListWebSessions {
         Get "/api/v1/account/sessions";
         action: Action::AccountRead,
@@ -560,6 +614,35 @@ route_macro::routes! {
         filters: audit::FILTERS,
         handle: audit::read,
         replay: audit::replay,
+    }
+    ValidateSetupToken {
+        Post "/api/v1/setup/validate";
+        action: Action::SetupRead,
+        auth: Authentication::SetupToken,
+        load: instance = crate::setup::routes::load_token,
+        body: json(crate::setup::SetupTokenBody),
+        response: crate::setup::routes::Accepted,
+        rate: RateLimit::Setup,
+        deadline: Duration::from_secs(2),
+        body_cap: crate::setup::SetupTokenBody::MAX_BODY_BYTES,
+        csrf_exempt: "First-run setup has no browser session and requires a token in the JSON body",
+        handle: crate::setup::routes::validate,
+        replay: tests::validate_setup_fixture,
+    }
+    ClaimSetup {
+        Post "/api/v1/setup/claim";
+        action: Action::SetupComplete,
+        auth: Authentication::SetupToken,
+        load: instance = crate::setup::routes::load_claim,
+        body: json(crate::setup::SetupClaimBody),
+        response: crate::setup::routes::Accepted,
+        session: issue,
+        rate: RateLimit::Setup,
+        deadline: Duration::from_secs(5),
+        body_cap: crate::setup::SetupClaimBody::MAX_BODY_BYTES,
+        csrf_exempt: "First-run setup has no browser session and requires a token in the JSON body",
+        handle: crate::setup::routes::claim,
+        replay: tests::claim_setup_fixture,
     }
     #[cfg(test)]
     TestEdit {

@@ -23,6 +23,8 @@ diagnostics, and have no request ID.
 
 Browser session mutations accept the request key but do not yet persist retry outcomes. After an uncertain result, fetch the live session list rather than retrying bulk revocation, which could affect newly created sessions.
 
+The password form reports `invalid_credentials` with `remaining`, `paused` with an absolute `until` in Unix microseconds, `prehash_limited`, and `unsupported_protocol` as typed form outcomes, distinct from the HTTP limiter's 429. Transport, continuation authentication and authorization failures use the normal API errors. The client must not follow a password response with a session request unless it reports `signed_in`; `second_factor_required` issues no web session. Password attempts are not replayed by `Idempotency-Key`.
+
 ## Rendered content is data
 
 The server never sends HTML for user content (D19).

@@ -7,16 +7,14 @@ use braid_db::{
     Db, DbError, IssuedCredential, NewPendingPassword, PasswordAttempt, PasswordHash,
     PasswordProof, PasswordStart, PasswordStatus, PendingPasswordHash, Request,
 };
-use braid_rt::{JoinError, Runtime};
+use braid_rt::{JoinError, Runtime, oneshot};
 use braid_types::{PendingPasswordId, Timestamp};
+use futures_util::{FutureExt, future::Shared};
 use std::{
     error::Error,
     fmt, io,
     net::IpAddr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 const PENDING_MICROS: i64 = 5 * 60 * 1_000_000;
@@ -142,7 +140,7 @@ pub trait PasswordVerifier: Send + Sync {
 pub struct PasswordVerification {
     password: Password,
     record: Option<PasswordHash>,
-    _lease: Arc<AttemptLease>,
+    _lease: Arc<oneshot::Sender<()>>,
 }
 
 impl PasswordVerification {
@@ -153,19 +151,7 @@ impl PasswordVerification {
     }
 }
 
-struct AttemptLease(Arc<AtomicBool>);
-
-impl AttemptLease {
-    fn take(busy: &Arc<AtomicBool>) -> Option<Arc<Self>> {
-        (!busy.swap(true, Ordering::Relaxed)).then(|| Arc::new(Self(Arc::clone(busy))))
-    }
-}
-
-impl Drop for AttemptLease {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
-    }
-}
+type AttemptDone = Shared<oneshot::Receiver<()>>;
 
 /// The sign-in service's shared prehash state. Keep one service per instance
 /// process, not per request. One in-flight attempt bounds Argon2 memory to
@@ -173,10 +159,39 @@ impl Drop for AttemptLease {
 #[derive(Default)]
 pub struct PasswordSignIn {
     limits: Mutex<PrehashLimits>,
-    in_flight: Arc<AtomicBool>,
+    in_flight: Mutex<Option<AttemptDone>>,
 }
 
 impl PasswordSignIn {
+    fn admit_attempt(&self) -> Result<Option<Arc<oneshot::Sender<()>>>, PasswordSignInError> {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .map_err(|_| PasswordSignInError::Limiter)?;
+        if in_flight
+            .as_ref()
+            .is_some_and(|done| done.clone().now_or_never().is_none())
+        {
+            return Ok(None);
+        }
+        let (lease, done) = oneshot::channel();
+        *in_flight = Some(done.shared());
+        Ok(Some(Arc::new(lease)))
+    }
+
+    /// Waits for the admitted worker and accounting task after the caller
+    /// stops admitting new attempts. The last lease holder closes the signal.
+    pub async fn drain(&self) {
+        let done = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(done) = done {
+            let _ = done.await;
+        }
+    }
+
     /// Handles the already-authorized `LoginPassword` action. The authorization
     /// loader selects the initialized web password form. The writer rechecks
     /// credential-dependent facts after the external verification finishes.
@@ -225,7 +240,7 @@ impl PasswordSignIn {
         let key = login
             .as_ref()
             .map_or(attempt.login(), |login| &login.user.username);
-        let Some(lease) = AttemptLease::take(&self.in_flight) else {
+        let Some(lease) = self.admit_attempt()? else {
             return record_prehash_denial(db.as_ref(), request, body.password).await;
         };
         if !self.with_limits(|limits| limits.admit_account(key.clone(), arrival))? {
@@ -249,68 +264,74 @@ impl PasswordSignIn {
         let task_runtime = runtime.clone();
         runtime
             .spawn(async move {
-                let _accounting_lease = lease;
-                let matches = verifier
-                    .verify(job)
-                    .await
-                    .map_err(PasswordSignInError::Verification)?;
-                let Some(user) = user.filter(|_| matches) else {
-                    let failure = db.record_password_failure(request, attempt).await?;
-                    return Ok(pair_rejection(failure.value));
-                };
+                let outcome = async move {
+                    let matches = verifier
+                        .verify(job)
+                        .await
+                        .map_err(PasswordSignInError::Verification)?;
+                    let Some(user) = user.filter(|_| matches) else {
+                        let failure = db.record_password_failure(request, attempt).await?;
+                        return Ok(pair_rejection(failure.value));
+                    };
 
-                let now = task_runtime.now();
-                let expires_at = now
-                    .as_unix_micros()
-                    .checked_add(PENDING_MICROS)
-                    .map(Timestamp::from_unix_micros)
-                    .ok_or(PasswordSignInError::Deadline)?;
-                let proof = PasswordProof {
-                    user: user.id,
-                    auth_version: user.auth_version,
-                    attempt,
-                    expires_at,
-                };
-                let minted = credentials::mint(
-                    CredentialKind::PendingPassword,
-                    CredentialSubject::Account(user.id),
-                    Some(expires_at),
-                    &task_runtime,
-                )
-                .map_err(PasswordSignInError::Entropy)?;
-                let mut selector_entropy = [0; 10];
-                task_runtime
-                    .fill_bytes(&mut selector_entropy)
-                    .map_err(PasswordSignInError::Entropy)?;
-                let selector = PendingPasswordId::from_timestamp(now, selector_entropy)
-                    .map_err(|_| PasswordSignInError::Deadline)?;
-                let stored = minted.stored();
-                let pending = NewPendingPassword {
-                    id: selector,
-                    issued: IssuedCredential {
-                        hash: PendingPasswordHash::from_bytes(*stored.digest().as_bytes()),
-                        display_hint: stored.metadata().display_hint,
-                    },
-                };
-                match db
-                    .begin_password_sign_in(request, proof, pending)
-                    .await?
-                    .value
-                {
-                    PasswordStart::Pending => Ok(PasswordOutcome::Pending {
-                        continuation: PasswordContinuation {
-                            selector,
-                            credential: minted,
-                        },
+                    let now = task_runtime.now();
+                    let expires_at = now
+                        .as_unix_micros()
+                        .checked_add(PENDING_MICROS)
+                        .map(Timestamp::from_unix_micros)
+                        .ok_or(PasswordSignInError::Deadline)?;
+                    let proof = PasswordProof {
+                        user: user.id,
+                        auth_version: user.auth_version,
+                        attempt,
                         expires_at,
-                    }),
-                    PasswordStart::Rejected => {
-                        Ok(PasswordOutcome::InvalidCredentials { remaining })
-                    }
-                    PasswordStart::PasswordPaused { until } => {
-                        Ok(PasswordOutcome::Paused { until })
+                    };
+                    let minted = credentials::mint(
+                        CredentialKind::PendingPassword,
+                        CredentialSubject::Account(user.id),
+                        Some(expires_at),
+                        &task_runtime,
+                    )
+                    .map_err(PasswordSignInError::Entropy)?;
+                    let mut selector_entropy = [0; 10];
+                    task_runtime
+                        .fill_bytes(&mut selector_entropy)
+                        .map_err(PasswordSignInError::Entropy)?;
+                    let selector = PendingPasswordId::from_timestamp(now, selector_entropy)
+                        .map_err(|_| PasswordSignInError::Deadline)?;
+                    let stored = minted.stored();
+                    let pending = NewPendingPassword {
+                        id: selector,
+                        issued: IssuedCredential {
+                            hash: PendingPasswordHash::from_bytes(*stored.digest().as_bytes()),
+                            display_hint: stored.metadata().display_hint,
+                        },
+                    };
+                    match db
+                        .begin_password_sign_in(request, proof, pending)
+                        .await?
+                        .value
+                    {
+                        PasswordStart::Pending => Ok(PasswordOutcome::Pending {
+                            continuation: PasswordContinuation {
+                                selector,
+                                credential: minted,
+                            },
+                            expires_at,
+                        }),
+                        PasswordStart::Rejected => {
+                            Ok(PasswordOutcome::InvalidCredentials { remaining })
+                        }
+                        PasswordStart::PasswordPaused { until } => {
+                            Ok(PasswordOutcome::Paused { until })
+                        }
                     }
                 }
+                .await;
+                // Release the database owned by the inner task before the
+                // signal allows shutdown to close it.
+                drop(lease);
+                outcome
             })
             .join()
             .await
@@ -402,7 +423,7 @@ mod tests {
                         }
                         None
                     }
-                    "worker" => Some(AttemptLease::take(&service.in_flight).unwrap()),
+                    "worker" => Some(service.admit_attempt().unwrap().unwrap()),
                     "account" => {
                         for _ in 0..24 {
                             assert!(
@@ -461,7 +482,7 @@ mod tests {
                 assert_eq!(outbox[1].seq, denied.seq);
                 assert_eq!(outbox[1].kind, OutboxKind::Change(denied.action.clone()));
                 drop(lease);
-                assert!(AttemptLease::take(&service.in_flight).is_some());
+                assert!(service.admit_attempt().unwrap().is_some());
             });
             for _ in 0..32 {
                 if sim.step() == Step::Complete {
@@ -480,19 +501,19 @@ mod tests {
         let job = PasswordVerification {
             password: Password::new("password".into()).unwrap(),
             record: None,
-            _lease: AttemptLease::take(&service.in_flight).unwrap(),
+            _lease: service.admit_attempt().unwrap().unwrap(),
         };
         let reply = rt.clone().spawn(async move {
             rt.sleep(Duration::from_millis(1)).await;
             drop(job);
         });
         drop(reply);
-        assert!(AttemptLease::take(&service.in_flight).is_none());
+        assert!(service.admit_attempt().unwrap().is_none());
         assert_eq!(sim.step(), Step::Polled);
         assert_eq!(sim.step(), Step::AdvancedTime);
-        assert!(AttemptLease::take(&service.in_flight).is_none());
+        assert!(service.admit_attempt().unwrap().is_none());
         assert_eq!(sim.step(), Step::Polled);
-        assert!(AttemptLease::take(&service.in_flight).is_some());
+        assert!(service.admit_attempt().unwrap().is_some());
         assert_eq!(sim.step(), Step::Complete);
     }
 }

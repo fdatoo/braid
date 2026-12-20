@@ -25,6 +25,7 @@ export function fixtureMiddleware(document, fixtures, report = console.error) {
   ajv.addFormat("ip", (value) => isIP(value) !== 0);
   // Exact integer values are all the fixture's JSON number type can represent.
   ajv.addFormat("uint64", { type: "number", validate: (value) => Number.isSafeInteger(value) && value >= 0 });
+  ajv.addFormat("uint8", { type: "number", validate: (value) => Number.isInteger(value) && value >= 0 && value <= 255 });
   // Keep local Schemars references intact, including references between schemas.
   ajv.addKeyword("components");
   const compile = (schema) => {

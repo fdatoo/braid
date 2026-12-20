@@ -16,7 +16,9 @@ braid-cli = { path = "../braid-cli" }
 braid-db = { path = "../braid-db" }
 braid-db-sqlite = { path = "../braid-db-sqlite" }
 braid-rt.workspace = true
+braid-types.workspace = true
 futures-util.workspace = true
+http.workspace = true
 rt-tokio = { path = "../braid-rt/rt-tokio" }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 tracing.workspace = true
@@ -26,11 +28,11 @@ zeroize = { version = "1.9", default-features = false }
 [dev-dependencies]
 base64ct = { version = "1.8", features = ["alloc"] }
 braid-db-mem = { path = "../braid-db-mem" }
-braid-types.workspace = true
 hex.workspace = true
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 serde_json.workspace = true
 tempfile.workspace = true
+totp-rs = { version = "6", default-features = false }
 
 [lints]
 workspace = true

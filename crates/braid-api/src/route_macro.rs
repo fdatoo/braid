@@ -12,6 +12,7 @@ macro_rules! routes {
             body: $format:ident $(($body:ty))?,
             response: $response:ty,
             $(stream: $stream:ty,)?
+            $(session: $session:ident,)?
             rate: $rate:expr,
             deadline: $deadline:expr,
             body_cap: $cap:expr,
@@ -62,6 +63,7 @@ macro_rules! routes {
                         filters: $crate::route_macro::routes!(@filters $($pagination)? $(, $filters)?),
                         requires_if_match: $crate::route_macro::routes!(@precondition $($precondition)?),
                         server_sent_events: $crate::route_macro::routes!(@is_stream $($stream)?),
+                        issues_session: $crate::route_macro::routes!(@issues_session $($session)?),
                         request_type: $crate::route_macro::routes!(@request_type $format $(($body))?),
                         request_schema: $crate::route_macro::routes!(@request_schema $format $(($body))?),
                         response_schema: schemars::SchemaGenerator::subschema_for::<$response>,
@@ -86,10 +88,18 @@ macro_rules! routes {
                 services: &$crate::registry::Services<'_, impl braid_db::Db>,
                 request: $crate::registry::Request<'_>,
             ) -> Result<$crate::registry::RouteResponse, braid_types::ErrorCode> {
+                self.require_open(services.db).await?;
                 match self.dispatch_reply(services, request, None).await? {
                     $crate::registry::Reply::Json(body) => Ok(body),
                     $crate::registry::Reply::Events(_) => Err(braid_types::ErrorCode::Unavailable),
                 }
+            }
+
+            pub(crate) async fn require_open(&self, db: &impl braid_db::Db) -> Result<(), braid_types::ErrorCode> {
+                if self.spec.authentication == $crate::registry::Authentication::SetupToken {
+                    $crate::setup::require_open(db).await.map_err($crate::setup::routes::api_error)?;
+                }
+                Ok(())
             }
 
             pub(crate) async fn dispatch_reply(
@@ -153,6 +163,8 @@ macro_rules! routes {
     (@event_arg $service:ident, events) => { $service.ok_or(braid_types::ErrorCode::Unavailable)? };
     (@is_stream) => { false };
     (@is_stream $stream:ty) => { true };
+    (@issues_session) => { false };
+    (@issues_session issue) => { true };
     (@handler_output $response:ty) => { $crate::registry::SessionResponse<$response> };
     (@handler_output $response:ty, $stream:ty) => { $stream };
     (@reply $response:ident) => {

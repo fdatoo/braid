@@ -31,19 +31,29 @@ export const canvasEvents = [
   { atMs: 400, id: 3, data: { resource_key: "jonas/braid/queue", kind: "queue.updated", sequence: 3 } },
 ];
 
+export const fixtureSetupToken = `brd_setup_${"a".repeat(64)}`;
+
 // A single scripted browser account, not an authentication implementation.
-// A fresh fixture server starts signed in. No fixture bearer is issued.
-export function createOperations() {
+// Canvas fixtures start signed in; setup tests opt into an unclaimed instance.
+export function createOperations({ setupOpen = false } = {}) {
   const created_at = Date.parse(canvas.now) * 1000;
   const expires_at = created_at + 30 * 24 * 60 * 60 * 1_000_000;
   const current = "019b30c4-0900-7000-8000-000000000001";
   const other = "019b30c4-0900-7000-8000-000000000002";
   const csrf = "a".repeat(64);
-  const rows = new Map([
-    [current, {
-      id: current, current: true, created_at, expires_at, last_used_at: created_at,
-      client: { device_description: "Safari on macOS", ip_address: "192.0.2.10" },
-    }],
+  let awaitingFactor = false;
+  const continuation = "__Host-braid_pending_password";
+  const cookieFlags = "Path=/; HttpOnly; Secure";
+  const signedIn = {
+    "Set-Cookie": `__Host-braid_session=fixture; ${cookieFlags}; SameSite=Lax`,
+    "X-CSRF-Token": csrf,
+  };
+  const currentRow = {
+    id: current, current: true, created_at, expires_at, last_used_at: created_at,
+    client: { device_description: "Safari on macOS", ip_address: "192.0.2.10" },
+  };
+  const rows = new Map(setupOpen ? [] : [
+    [current, currentRow],
     [other, {
       id: other, current: false, created_at, expires_at, last_used_at: null, client: null,
     }],
@@ -59,9 +69,22 @@ export function createOperations() {
     }
     return run(input, id);
   };
+  const notFound = (id) => error(404, "not_found", "The requested resource was not found.", id);
+  const setup = ({ body, requestId }, claim = false) => {
+    if (!setupOpen) return notFound(requestId);
+    if (body.token !== fixtureSetupToken) {
+      return error(403, "forbidden", "You are not allowed to do that.", requestId);
+    }
+    return claim ? ok({ ok: true }, signedIn, () => {
+      setupOpen = false;
+      rows.set(current, currentRow);
+    }) : ok({ ok: true });
+  };
   return {
     Health: () => ({ status: 200, body: { ok: true } }),
     Ready: () => ({ status: 200, body: { ok: true } }),
+    ValidateSetupToken: (input) => setup(input),
+    ClaimSetup: (input) => setup(input, true),
     AdminAudit: privateOperation(() => ok({ items: [], next_cursor: null })),
     // The stream stays open after the greeting to avoid a reconnect loop.
     OpenEvents: privateOperation(({ header }, id) => {
@@ -71,6 +94,38 @@ export function createOperations() {
       return { status: 200, events: [{ atMs: 0, id: 0, name: "stream", data: { stream_id: id } }] };
     }),
     ReplaceEventTopics: privateOperation(({ body }) => ok(body), true),
+    // Script the two outcomes without authenticating real credentials.
+    SignInPassword: ({ body, requestId }) => {
+      if (setupOpen) return notFound(requestId);
+      if (body.password !== "fixture-password") return ok({ status: "invalid_credentials", remaining: 4 });
+      if (body.login === "admin") {
+        return ok({ status: "signed_in" }, signedIn, () => {
+          awaitingFactor = false;
+          rows.set(current, currentRow);
+        });
+      }
+      return ok({ status: "second_factor_required" }, {
+        "Set-Cookie": `${continuation}=fixture; Max-Age=300; ${cookieFlags}; SameSite=Strict`,
+      }, () => { awaitingFactor = true; });
+    },
+    CompletePasswordSignIn: ({ body, requestId }) => {
+      if (!awaitingFactor || body.method !== "totp" || body.code !== "012345") {
+        return error(401, "unauthenticated", "Sign in to continue.", requestId);
+      }
+      return {
+        status: 200,
+        body: { status: "signed_in" },
+        headers: [
+          ["Cache-Control", "no-store"],
+          ...Object.entries(signedIn),
+          ["Set-Cookie", `${continuation}=; Max-Age=0; ${cookieFlags}; SameSite=Strict`],
+        ],
+        commit: () => {
+          awaitingFactor = false;
+          rows.set(current, currentRow);
+        },
+      };
+    },
     ListWebSessions: privateOperation(({ query }, id) => {
       if (query.cursor && !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(query.cursor)) {
         return error(400, "invalid_request", "The request is invalid.", id);

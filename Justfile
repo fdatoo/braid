@@ -37,10 +37,12 @@ dst-seed:
     cargo test --locked -p rt-sim --test simulation
     cargo test --locked -p braid-api --lib wa_5_
     cargo test --locked -p braid-api --lib identity::workload::dst_
+    cargo test --locked -p braid-api --lib identity::shell::tests::dst_
     cargo test --locked -p braid-api --lib identity::passkey::tests::dst_
     cargo test --locked -p braid-api --test http_transport simulated_http
     cargo test --locked -p braid-api --lib op_1_admission_
     cargo test --locked -p braid-api --lib dst_session_wire_
+    cargo test --locked -p braid-api --lib dst_password_http_
     cargo test --locked -p braid-api --lib setup::tests::dst_d48_
     cargo test --locked -p braid-api --test live_events dst_live_events_over_simulated_http
     cargo test --locked -p braid-sim --test live_events

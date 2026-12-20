@@ -1,6 +1,7 @@
 //! First-run administrator claim. The next setup step runs in authenticated
 //! admin settings, not through the first-run gate.
 
+pub(crate) mod routes;
 mod wire;
 
 use crate::{
@@ -24,7 +25,7 @@ use std::{
     },
 };
 
-pub use wire::{InvalidSetupBody, SetupClaimBody, SetupToken};
+pub use wire::{InvalidSetupBody, SetupClaimBody, SetupToken, SetupTokenBody};
 
 /// One claim token and the URL where the operator can enter it. This value
 /// has no formatting or serialization implementation.

@@ -157,10 +157,132 @@ impl<D> crate::ReadinessProbe<D> for TestReady {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ScriptedPassword;
+
+impl crate::identity::PasswordVerifier for ScriptedPassword {
+    async fn verify(&self, _: crate::identity::PasswordVerification) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+pub(crate) struct DenyPassword;
+
+impl PasswordStarter for DenyPassword {
+    fn start(
+        &self,
+        _: crate::identity::PasswordRequest,
+        _: crate::identity::PasswordSignInBody,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        crate::identity::PasswordOutcome,
+                        crate::identity::PasswordSignInError,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async {
+            Ok(crate::identity::PasswordOutcome::InvalidCredentials { remaining: 4 })
+        })
+    }
+
+    fn drain(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+}
+
+pub(crate) async fn enroll_fixture(
+    db: &impl Db,
+    totp: &crate::identity::totp::TotpService,
+    rt: &impl Runtime,
+) -> (totp_rs::Totp, crate::identity::totp::RecoveryCodes) {
+    use crate::identity::totp::EnrollmentSession;
+    let login = db
+        .lookup_login(&LoginKey::new("admin").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let session = EnrollmentSession {
+        account: &login.user,
+        id: BROWSER_SESSION.parse().unwrap(),
+    };
+    let (draft, provisioning) = totp.begin_enrollment(session, "Test", rt).unwrap().unwrap();
+    let app = totp_rs::Builder::new()
+        .with_secret(totp_rs::Secret::try_from_base32(provisioning.manual_key()).unwrap())
+        .build()
+        .unwrap();
+    let code = app
+        .generate(u64::try_from(rt.now().as_unix_micros() / 1_000_000).unwrap())
+        .to_string();
+    let codes = totp
+        .confirm_enrollment(db, db_request(), session, draft, &code, rt)
+        .await
+        .unwrap()
+        .unwrap();
+    (app, codes)
+}
+
+async fn replay_factor(
+    rt: &SimRuntime,
+    db: &std::sync::Arc<MemDb>,
+    totp: &crate::identity::totp::TotpService,
+) -> (braid_db::PendingPasswordPresentation, Vec<u8>) {
+    use crate::identity::{
+        PasswordOutcome, PasswordRequest, PasswordSignIn, PasswordSignInBody, Protocol,
+    };
+    use std::sync::Arc;
+    let (_, codes) = enroll_fixture(db.as_ref(), totp, rt).await;
+    let PasswordOutcome::Pending { continuation, .. } = PasswordSignIn::default()
+        .start(
+            Arc::clone(db),
+            rt,
+            Arc::new(ScriptedPassword),
+            PasswordRequest {
+                request: db_request(),
+                protocol: Protocol::WebPassword,
+                source: "127.0.0.1".parse().unwrap(),
+            },
+            PasswordSignInBody::parse_json(br#"{"login":"admin","password":"fixture"}"#).unwrap(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected an enrolled account's continuation")
+    };
+    let pending = crate::credentials::present_pending_password(
+        continuation.selector(),
+        continuation.bearer(),
+        "127.0.0.1".parse().unwrap(),
+    )
+    .unwrap();
+    let body =
+        serde_json::to_vec(&json!({"method":"recovery_code","code":codes.iter().next().unwrap()}))
+            .unwrap();
+    (pending, body)
+}
+
+pub(crate) struct FixtureSetupHasher;
+
+impl crate::setup::SetupPasswordHasher for FixtureSetupHasher {
+    async fn hash(
+        &self,
+        _job: crate::setup::SetupPasswordHashJob,
+    ) -> std::io::Result<PasswordHash> {
+        Ok(PasswordHash::from_phc("fixture".into()))
+    }
+}
+
 fn replay(routes: &'static [Route]) {
     assert!(!routes.is_empty());
     for (index, route) in routes.iter().enumerate() {
         let spec = route.spec();
+        assert_eq!(
+            spec.path.starts_with("/api/v1/setup/"),
+            spec.authentication == Authentication::SetupToken
+        );
         assert!(
             routes[..index].iter().all(|other| {
                 other.spec().path != spec.path || other.spec().method != spec.method
@@ -169,7 +291,7 @@ fn replay(routes: &'static [Route]) {
         for actor in actors() {
             simulate(|rt| async move {
                 let fixture = (route.replay)(&actor);
-                let db = fixture.database.open(rt).await;
+                let db = std::sync::Arc::new(fixture.database.open(rt.clone()).await);
                 let expected = match decide(&actor, spec.action, &fixture.resource) {
                     Decision::Allow => 200,
                     Decision::Deny => match fixture.visibility {
@@ -194,20 +316,45 @@ fn replay(routes: &'static [Route]) {
                 let page = PageRequest::new(PageLimit::new(50).unwrap(), None).unwrap();
                 let mut request = fixture.request;
                 request.metadata.page = spec.cursor_paged.then_some(&page);
+                let totp = crate::identity::totp::TotpService::new(&[5; 32]);
+                let factor_body;
+                let pending = if spec.authentication == Authentication::PasswordContinuation {
+                    let (pending, body) = replay_factor(&rt, &db, &totp).await;
+                    factor_body = body;
+                    request.body = &factor_body;
+                    Some(pending)
+                } else {
+                    None
+                };
+                let password = Some(PasswordCall {
+                    starter: &DenyPassword,
+                    rt: &rt,
+                    totp: &totp,
+                    pending: pending.as_ref(),
+                    cookies: crate::http::SessionCookies::default(),
+                    allow_second_factor: true,
+                });
                 let live = Live::new(Wake::default());
                 let _stream = if let Some(id) = request.context.param("stream_id") {
                     let id: RequestId = id.parse().unwrap();
                     Some(
-                        live.open(&db, id.into(), principal().user, Cursor::Fresh)
+                        live.open(db.as_ref(), id.into(), principal().user, Cursor::Fresh)
                             .await
                             .unwrap(),
                     )
                 } else {
                     None
                 };
+                let setup = crate::setup::routes::SetupService::new(
+                    rt.clone(),
+                    FixtureSetupHasher,
+                    crate::http::SessionCookies::default(),
+                );
+                let mut services = Services::new(db.as_ref()).with_readiness(Some(&TestReady));
+                services.setup = Some(&setup);
                 let actual = route
                     .dispatch_reply(
-                        &Services::new(&db).with_readiness(Some(&TestReady)),
+                        &services.for_request(password),
                         request,
                         Some(crate::events::Call {
                             live: &live,
@@ -225,6 +372,26 @@ fn replay(routes: &'static [Route]) {
                 );
             });
         }
+    }
+}
+
+pub(crate) const VALID_SETUP_TOKEN: &str =
+    "brd_setup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+pub(super) fn validate_setup_fixture(actor: &Actor) -> Replay<'_> {
+    setup_fixture(actor, br#"{"token":"brd_setup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#)
+}
+
+pub(super) fn claim_setup_fixture(actor: &Actor) -> Replay<'_> {
+    setup_fixture(actor, br#"{"token":"brd_setup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","username":"admin","password":"fixture password"}"#)
+}
+
+fn setup_fixture<'a>(actor: &'a Actor, body: &'static [u8]) -> Replay<'a> {
+    Replay {
+        request: request(actor, &[], body, CsrfProof::MissingOrInvalid),
+        resource: Resource::new(Target::Setup(braid_authz::Setup::FreshWithToken)),
+        visibility: None,
+        database: DatabaseFixture::SetupOpen,
     }
 }
 
@@ -836,11 +1003,26 @@ fn typed_body_rejects_wrong_shapes_and_oversize_payloads() {
 pub(crate) enum DatabaseFixture {
     Empty,
     Claimed,
+    SetupOpen,
 }
 
 impl DatabaseFixture {
     pub(crate) async fn open(self, rt: SimRuntime) -> MemDb {
         let db = MemDb::new(rt.clone());
+        if let Self::SetupOpen = self {
+            let digest = crate::credentials::CredentialKind::SetupToken
+                .digest(VALID_SETUP_TOKEN)
+                .unwrap();
+            db.rotate_setup_token(
+                db_request(),
+                IssuedCredential {
+                    hash: SetupTokenHash::from_bytes(*digest.as_bytes()),
+                    display_hint: [1; 4],
+                },
+            )
+            .await
+            .unwrap();
+        }
         if let Self::Claimed = self {
             let token = || SetupTokenHash::from_bytes([1; 32]);
             db.rotate_setup_token(

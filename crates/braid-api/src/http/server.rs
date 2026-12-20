@@ -1,12 +1,16 @@
 use super::{
-    SessionHeaders, WebApp, input,
+    PasswordOrigin, SessionHeaders, WebApp, input,
     limits::{Limiter, RateLimits, RetryAfter},
-    output, routes,
+    output,
+    password::PasswordHttp,
+    routes,
 };
 use crate::{
-    CsrfPolicy, CsrfProof, LoadContext, ROUTES, ReadinessProbe, Request, RequestMetadata, Route,
-    RouteSpec, Services, events,
-    registry::{BrowserReply, Reply},
+    Authentication, CsrfPolicy, CsrfProof, LoadContext, PasswordStarter, ROUTES, ReadinessProbe,
+    Request, RequestMetadata, Route, RouteSpec, Services, events,
+    identity::totp::TotpService,
+    registry::{BrowserReply, Reply, password_routes::PasswordCall},
+    setup::{SetupPasswordHasher, routes::SetupService},
 };
 use braid_authz::Principal;
 use braid_db::Db;
@@ -37,7 +41,10 @@ use std::{
     net::SocketAddr,
     num::NonZeroUsize,
     pin::pin,
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
 };
 
 /// Default HTTP port for `braid serve`.
@@ -137,13 +144,15 @@ impl Verifier for AnonymousOnly {
 pub struct Server<R: Runtime, D, V> {
     rt: R,
     listener: R::TcpListener,
-    db: D,
+    db: Arc<D>,
     verifier: V,
     rate_limits: RateLimits,
     live: Live,
     readiness: Option<Box<dyn ReadinessProbe<D>>>,
+    setup: Option<Box<dyn crate::setup::routes::ClaimService<D>>>,
     web: Option<WebApp>,
     https_ingress: bool,
+    password: Option<PasswordHttp>,
 }
 
 /// A bind failure and the database still owned by the caller.
@@ -200,13 +209,15 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
         Ok(Self {
             rt,
             listener,
-            db,
+            db: Arc::new(db),
             verifier,
             rate_limits,
             live: Live::new(Wake::default()),
             readiness: None,
+            setup: None,
             web: None,
             https_ingress: false,
+            password: None,
         })
     }
 
@@ -223,6 +234,11 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
         self
     }
 
+    /// Borrow the database for startup work after binding, before serving.
+    pub fn database(&self) -> &D {
+        &self.db
+    }
+
     /// Mounts the first-party app without adding routes to the API inventory.
     #[must_use]
     pub fn with_web(mut self, web: WebApp) -> Self {
@@ -237,6 +253,11 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
     pub fn behind_https_ingress(mut self) -> Self {
         self.https_ingress = true;
         self
+    }
+
+    /// Shares the listener's database with a service that owns admitted work.
+    pub fn shared_database(&self) -> Arc<D> {
+        Arc::clone(&self.db)
     }
 
     /// Bound socket address.
@@ -257,12 +278,12 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
     /// accepted connections finish for at most `grace`. End SSE bodies so
     /// browsers can reconnect without waiting out the drain. Returns the database
     /// only after all HTTP work is finished or cancelled, even on accept
-    /// failure, so the caller can then shut down storage.
+    /// failure, and after admitted password work has finished accounting.
     pub async fn serve_until(
         self,
         shutdown: impl Future<Output = ()> + Send,
         grace: Duration,
-    ) -> (D, io::Result<DrainOutcome>) {
+    ) -> (Arc<D>, io::Result<DrainOutcome>) {
         #[cfg(debug_assertions)]
         if self.web.as_ref().is_some_and(WebApp::is_vite) {
             let allowed = self.local_addr().and_then(|addr| {
@@ -287,18 +308,23 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             rate_limits,
             live,
             readiness,
+            setup,
             web,
             https_ingress,
+            password,
         } = self;
         let result = {
+            let mut services = Services::new(db.as_ref()).with_readiness(readiness.as_deref());
+            services.setup = setup.as_deref();
             let app = App {
                 rt: &rt,
-                services: Services::new(&db).with_readiness(readiness.as_deref()),
+                services,
                 verifier: &verifier,
                 limiter: Limiter::new(rate_limits),
                 live: &live,
                 web: web.as_ref(),
                 https_ingress,
+                password: password.as_ref(),
             };
             let (promote, mut promoted) = mpsc::channel(NonZeroUsize::MIN);
             let (end_streams, draining) = oneshot::channel();
@@ -365,7 +391,40 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             };
             accepted.map(|()| drained)
         };
+        if let Some(password) = password {
+            password.starter.drain().await;
+        }
         (db, result)
+    }
+}
+
+impl<R: Runtime, D: Db> Server<R, D, super::SessionCookies> {
+    /// Installs sign-in using the same cookie policy as session verification.
+    pub fn with_password_sign_in(
+        mut self,
+        origin: PasswordOrigin,
+        starter: impl PasswordStarter + 'static,
+        totp: TotpService,
+    ) -> Self {
+        self.password = Some(PasswordHttp {
+            origin,
+            starter: Box::new(starter),
+            totp,
+            cookies: self.verifier,
+        });
+        self
+    }
+
+    /// Installs one first-run hash admission slot. The claim issues cookies
+    /// with the same policy this listener uses to verify browser sessions.
+    #[must_use]
+    pub fn with_first_run_setup(mut self, hasher: impl SetupPasswordHasher + 'static) -> Self {
+        self.setup = Some(Box::new(SetupService::new(
+            self.rt.clone(),
+            hasher,
+            self.verifier,
+        )));
+        self
     }
 }
 
@@ -391,6 +450,7 @@ pub(super) struct App<'a, R, D: Db, V> {
     pub(super) live: &'a Live,
     pub(super) web: Option<&'a WebApp>,
     pub(super) https_ingress: bool,
+    pub(super) password: Option<&'a PasswordHttp>,
 }
 
 enum DispatchError {
@@ -603,9 +663,10 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                     Err(error) => Err(error),
                 }
             }
-            (Err(ErrorCode::NotFound), Some(web)) => {
-                web.respond(self.rt, &head).await.map_err(Into::into)
-            }
+            (Err(ErrorCode::NotFound), Some(web)) => web
+                .respond(self.rt, self.services.db, &head)
+                .await
+                .map_err(Into::into),
             (Err(error), _) => Err(error.into()),
         };
         let (mut response, error) = match result {
@@ -616,13 +677,15 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 Some(ErrorCode::RateLimited),
             ),
         };
+        output::finish(&mut response, id, self.https_ingress);
+        // Apply the private override after common framing so a hidden
+        // registered route and an unknown path also share header order.
         if matched.is_ok_and(|route| route.spec().authentication != crate::Authentication::Public) {
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
                 http::HeaderValue::from_static("no-store"),
             );
         }
-        output::finish(&mut response, id, self.https_ingress);
         let spec = matched.ok().map(Route::spec);
         let action = spec.map(|spec| tracing::field::debug(spec.action));
         tracing::info!(
@@ -698,20 +761,71 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
     ) -> Result<Reply, DispatchError> {
         let spec = route.spec();
         let ip = peer.ip();
+        // Closed setup must look like any unknown path even if the caller
+        // exhausted its bucket, sent a stale cookie, or never finishes a body.
+        route.require_open(self.services.db).await?;
         self.limiter.before_verify(spec.rate, ip, self.rt)?;
-        let verified = self
-            .verifier
-            .verify(
-                self.services.db,
-                VerifyRequest {
-                    id,
-                    peer,
-                    route: spec,
-                    uri: &head.uri,
-                    headers: &head.headers,
-                },
-            )
-            .await;
+        let pending;
+        let password = match spec.authentication {
+            Authentication::PasswordSignIn | Authentication::PasswordContinuation => {
+                let password = self
+                    .password
+                    .filter(|config| {
+                        config.origin.is_https() == self.https_ingress
+                            && config.cookies.is_secure() == self.https_ingress
+                    })
+                    .ok_or(ErrorCode::NotFound)?;
+                if !self.https_ingress {
+                    if spec.authentication == Authentication::PasswordContinuation {
+                        return Err(ErrorCode::NotFound.into());
+                    }
+                    if !(ip.is_loopback() && input::localhost_host(&head.headers)) {
+                        return Err(ErrorCode::Forbidden.into());
+                    }
+                }
+                if !password.origin.accepts(&head.headers) || head.uri.query().is_some() {
+                    return Err(ErrorCode::Forbidden.into());
+                }
+                pending = if spec.authentication == Authentication::PasswordContinuation {
+                    SessionHeaders::read_pending_password(&head.headers, ip).ok()
+                } else {
+                    None
+                };
+                Some(PasswordCall {
+                    starter: password.starter.as_ref(),
+                    rt: self.rt,
+                    totp: &password.totp,
+                    pending: pending.as_ref(),
+                    cookies: password.cookies,
+                    allow_second_factor: self.https_ingress,
+                })
+            }
+            _ => None,
+        };
+        if spec.authentication == Authentication::SetupToken {
+            // The setup token is the only credential here. Never use ambient
+            // cookies, but require a local origin when TLS is not at ingress.
+            if !self.https_ingress && !(ip.is_loopback() && input::localhost_host(&head.headers)) {
+                return Err(ErrorCode::Forbidden.into());
+            }
+        }
+        let verified = if password.is_some() || spec.authentication == Authentication::SetupToken {
+            // These routes use their own credential instead of an old session.
+            Ok(Verified::anonymous())
+        } else {
+            self.verifier
+                .verify(
+                    self.services.db,
+                    VerifyRequest {
+                        id,
+                        peer,
+                        route: spec,
+                        uri: &head.uri,
+                        headers: &head.headers,
+                    },
+                )
+                .await
+        };
         let rate_actor = match &verified {
             Ok(verified) => {
                 *actor = actor_kind(&verified.actor);
@@ -776,7 +890,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         // deadlines and authentication do not depend on the dispatch shape.
         let mut reply = route
             .dispatch_reply(
-                &self.services,
+                &self.services.for_request(password),
                 Request {
                     context: LoadContext {
                         actor: &verified.actor,
