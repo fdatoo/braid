@@ -10,13 +10,15 @@ export { defineResource, type Resource } from "./cache";
 export type { DraftKind, DraftSubmission, SavedDraft } from "./drafts";
 export type { ConnectionState, EventStream, EventTransport } from "./events";
 export { createPendingMutation } from "./pending";
-export { SessionEndedError } from "./session";
+export { CsrfUnavailableError, SessionEndedError } from "./session";
 
 type DataOptions<Event> = {
   /** Stable user ID from the server, not a handle or unverified sign-in input. */
   accountId: string;
   transport?: EventTransport<Event>;
   baseUrl?: string;
+  /** Live CSRF proof, read immediately before each unsafe same-origin send. */
+  csrfToken?: () => string | undefined;
   fetch?: (request: Request) => Promise<Response>;
   indexedDB?: IDBFactory;
   reportEditFailure?: (error: unknown) => void;
@@ -28,7 +30,10 @@ type DataOptions<Event> = {
  * account's UI and dispose this instance before creating another.
  */
 export function createDataLayer<Event = never>(options: DataOptions<Event>) {
-  const session = createSession(options.accountId, options.fetch ?? ((request) => globalThis.fetch(request)));
+  const session = createSession(options.accountId, options.fetch ?? ((request) => globalThis.fetch(request)), {
+    csrfToken: options.csrfToken,
+    baseUrl: options.baseUrl,
+  });
   const api = createApiClient({ baseUrl: options.baseUrl ?? location.origin, fetch: session.fetch });
   const reportEditFailure = options.reportEditFailure ?? (() => {
     toast({ kind: "error", title: "Could not save change" });

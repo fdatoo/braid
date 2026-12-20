@@ -7,10 +7,26 @@ export class SessionEndedError extends Error {
   }
 }
 
+export class CsrfUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CsrfUnavailableError";
+  }
+}
+
 type RequestFetch = (request: Request) => Promise<Response>;
 type Expiry = { ready: Promise<void>; resume: () => void };
+type SessionOptions = {
+  /** Live CSRF proof, read immediately before each unsafe send, never captured. */
+  csrfToken?: () => string | undefined;
+  /** Absolute base URL whose origin is trusted for CSRF sends. */
+  baseUrl?: string;
+};
 
-export function createSession(accountId: string, fetchRequest: RequestFetch) {
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+export function createSession(accountId: string, fetchRequest: RequestFetch, options?: SessionOptions) {
+  const { csrfToken, baseUrl } = options ?? {};
   const lifetime = new AbortController();
   // Revocation also runs from the authenticated owner's cleanup.
   const [state, setState] = createSignal<"active" | "expired" | "ended">("active", { ownedWrite: true });
@@ -57,10 +73,43 @@ export function createSession(accountId: string, fetchRequest: RequestFetch) {
     signal.throwIfAborted();
   }
 
+  function trustedOrigin(): string | undefined {
+    if (baseUrl !== undefined) {
+      try {
+        return new URL(baseUrl).origin;
+      } catch {
+        return undefined;
+      }
+    }
+    const origin = globalThis.location?.origin;
+    return origin && origin !== "null" ? origin : undefined;
+  }
+
+  function prepareForSend(request: Request): Request {
+    if (!csrfToken || SAFE_METHODS.has(request.method)) return request;
+    const expected = trustedOrigin();
+    if (!expected) throw new CsrfUnavailableError("CSRF token cannot be sent without a trusted origin.");
+    let actual: string;
+    try {
+      actual = new URL(request.url).origin;
+    } catch {
+      throw new CsrfUnavailableError("CSRF token cannot be sent for an unparsable request URL.");
+    }
+    if (actual !== expected) throw new CsrfUnavailableError("CSRF token cannot be sent to a different origin.");
+    const token = csrfToken();
+    if (!token) throw new CsrfUnavailableError("CSRF token is unavailable.");
+    // Clone first so the captured request keeps its body for a replay, then
+    // rebuild with a manual redirect so the transport cannot follow a
+    // redirect carrying the header to another origin.
+    const outgoing = new Request(request.clone(), { redirect: "manual" });
+    outgoing.headers.set("X-CSRF-Token", token);
+    return outgoing;
+  }
+
   async function send(request: Request, signal: AbortSignal) {
     signal.throwIfAborted();
     const sentUnder = generation;
-    const response = await fetchRequest(request);
+    const response = await fetchRequest(prepareForSend(request));
     if (signal.aborted) {
       void response.body?.cancel().catch(() => {});
       signal.throwIfAborted();
@@ -73,7 +122,7 @@ export function createSession(accountId: string, fetchRequest: RequestFetch) {
     const signal = AbortSignal.any([request.signal, lifetime.signal]);
     signal.throwIfAborted();
     const captured = new Request(request, { signal });
-    if (!["GET", "HEAD", "OPTIONS"].includes(captured.method) && !captured.headers.has("Idempotency-Key")) {
+    if (!SAFE_METHODS.has(captured.method) && !captured.headers.has("Idempotency-Key")) {
       captured.headers.set("Idempotency-Key", crypto.randomUUID());
     }
 
