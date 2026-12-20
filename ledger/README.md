@@ -1,8 +1,8 @@
 # Ledger data
 
 This directory maps rows from the [scar ledger](../docs/ledger.md) to
-tagged tests. It is the Python equivalent of `cargo xtask ledger`: the
-Rust xtask does not exist yet, so `check.py` is the gate CI runs.
+tagged tests. Run `just ledger` for the strict check or `just ledger-report`
+for the reporting mode used in CI until BRA-59.
 
 ## Files
 
