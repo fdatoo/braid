@@ -6,6 +6,7 @@ import { createEvents, type EventTransport } from "./events";
 import { createSession } from "./session";
 
 export { apiData, ApiFailure, type ApiClient } from "./api";
+export { createBrowserEventTransport, type BrowserEvent, type BrowserEventTransportOptions } from "./browser-events";
 export { defineResource, type Resource } from "./cache";
 export type { DraftKind, DraftSubmission, SavedDraft } from "./drafts";
 export type { ConnectionState, EventStream, EventTransport } from "./events";
