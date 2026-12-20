@@ -83,3 +83,131 @@ test("only a confirmed submission clears the submitted revision, not edits made 
     remaining: undefined,
   });
 });
+
+test("draft summary is zero for an account with no drafts", async ({ page }) => {
+  await page.goto("/");
+  const summary = await page.evaluate(async (path) => {
+    const { createDataLayer } = await import(path) as typeof import("../src/data");
+    const data = createDataLayer({ accountId: "alice" });
+    try {
+      return await data.drafts.summary();
+    } finally {
+      data.dispose();
+    }
+  }, modulePath);
+  expect(summary).toEqual({ comment: 0, review: 0, issue: 0, pull: 0 });
+});
+
+test("draft summary counts subjects by kind for one account only", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async (path) => {
+    const { createDataLayer } = await import(path) as typeof import("../src/data");
+    const alice = createDataLayer({ accountId: "alice" });
+    try {
+      await alice.drafts.subject<string>("comment", "repo-1", "issue-7").save("First");
+      await alice.drafts.subject<string>("comment", "repo-1", "issue-7").save("Replacement");
+      await alice.drafts.subject<string>("comment", "repo-1", "issue-8").save("Second comment");
+      await alice.drafts.subject<string>("review", "repo-1", "issue-7").save("Review");
+      await alice.drafts.subject<string>("issue", "repo-1", "issue-9").save("Issue");
+      await alice.drafts.subject<string>("pull", "repo-1", "main", "topic").save("Pull");
+      await alice.drafts.subject<string>("pull", "repo-1", "main", "other").save("Other pull");
+    } finally {
+      alice.dispose();
+    }
+    const alice2 = createDataLayer({ accountId: "alice2" });
+    try {
+      await alice2.drafts.subject<string>("comment", "repo-1", "issue-7").save("Alice2 comment");
+      await alice2.drafts.subject<string>("review", "repo-1", "issue-7").save("Alice2 review");
+    } finally {
+      alice2.dispose();
+    }
+    const bob = createDataLayer({ accountId: "bob" });
+    try {
+      await bob.drafts.subject<string>("comment", "repo-1", "issue-7").save("Bob comment");
+    } finally {
+      bob.dispose();
+    }
+  }, modulePath);
+
+  const summaries = await page.evaluate(async (path) => {
+    const { createDataLayer } = await import(path) as typeof import("../src/data");
+    async function read(accountId: string) {
+      const data = createDataLayer({ accountId });
+      try {
+        return await data.drafts.summary();
+      } finally {
+        data.dispose();
+      }
+    }
+    return {
+      alice: await read("alice"),
+      alice2: await read("alice2"),
+      bob: await read("bob"),
+    };
+  }, modulePath);
+  expect(summaries).toEqual({
+    alice: { comment: 2, review: 1, issue: 1, pull: 2 },
+    alice2: { comment: 1, review: 1, issue: 0, pull: 0 },
+    bob: { comment: 1, review: 0, issue: 0, pull: 0 },
+  });
+});
+
+test("draft summary counts multi-part and high Unicode subjects", async ({ page }) => {
+  await page.goto("/");
+  const summary = await page.evaluate(async (path) => {
+    const { createDataLayer } = await import(path) as typeof import("../src/data");
+    const data = createDataLayer({ accountId: "alice" });
+    try {
+      await data.drafts.subject<string>("comment", "repo-1", "issue-7", "line-1", "extra").save("Multi-part");
+      await data.drafts.subject<string>("comment", "\uFFFF", "\u{10FFFF}").save("High Unicode");
+      await data.drafts.subject<string>("review", "\uFFFF", "\u{10FFFF}").save("High Unicode review");
+      await data.drafts.subject<string>("pull", "repo-1", "main", "topic", "\uFFFF").save("Multi-part pull");
+      return await data.drafts.summary();
+    } finally {
+      data.dispose();
+    }
+  }, modulePath);
+  expect(summary).toEqual({ comment: 2, review: 1, issue: 0, pull: 1 });
+});
+
+test("draft summary drops a draft after its submission clears it", async ({ page }) => {
+  await page.goto("/");
+  const outcome = await page.evaluate(async (path) => {
+    const { createDataLayer } = await import(path) as typeof import("../src/data");
+    const data = createDataLayer({ accountId: "alice" });
+    try {
+      const comment = data.drafts.subject<string>("comment", "repo-1", "issue-7");
+      const saved = await comment.save("To submit");
+      await data.drafts.subject<string>("comment", "repo-1", "issue-8").save("Kept");
+      await data.drafts.subject<string>("review", "repo-1", "issue-7").save("Kept review");
+      const before = await data.drafts.summary();
+      const submitted = await comment.submit(saved, async (text) => `Accepted: ${text}`);
+      const after = await data.drafts.summary();
+      return { before, submitted, after };
+    } finally {
+      data.dispose();
+    }
+  }, modulePath);
+  expect(outcome).toEqual({
+    before: { comment: 2, review: 1, issue: 0, pull: 0 },
+    submitted: { result: "Accepted: To submit", cleanup: "cleared" },
+    after: { comment: 1, review: 1, issue: 0, pull: 0 },
+  });
+});
+
+test("draft summary rejects after the account is disposed", async ({ page }) => {
+  await page.goto("/");
+  const outcome = await page.evaluate(async (path) => {
+    const { createDataLayer } = await import(path) as typeof import("../src/data");
+    const data = createDataLayer({ accountId: "alice" });
+    await data.drafts.subject<string>("comment", "repo-1", "issue-7").save("Kept");
+    data.dispose();
+    try {
+      await data.drafts.summary();
+      return "resolved";
+    } catch (error) {
+      return String(error);
+    }
+  }, modulePath);
+  expect(outcome).toBe("SessionEndedError: This data layer no longer belongs to the signed-in account.");
+});

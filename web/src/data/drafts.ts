@@ -74,6 +74,21 @@ export function createDrafts(accountId: string, lifetime: AbortSignal, factory?:
   }
 
   return {
+    /** Count stored subjects by kind without reading values. The array upper bound sorts after every string subject part, so each range matches one account and kind. */
+    async summary(): Promise<Record<DraftKind, number>> {
+      return transaction<Record<DraftKind, number>>("readonly", (store, result) => {
+        const counts: Record<DraftKind, number> = { comment: 0, review: 0, issue: 0, pull: 0 };
+        const kinds: readonly DraftKind[] = ["comment", "review", "issue", "pull"];
+        let pending = kinds.length;
+        for (const kind of kinds) {
+          const count = store.count(IDBKeyRange.bound([accountId, kind], [accountId, kind, []], false, true));
+          count.onsuccess = () => {
+            counts[kind] = count.result;
+            if (--pending === 0) result(counts);
+          };
+        }
+      });
+    },
     /** Subject parts must identify the form under its parent (for example, repo and issue). */
     subject<T>(kind: DraftKind, ...subject: [string, ...string[]]) {
       const key = [accountId, kind, ...subject];
