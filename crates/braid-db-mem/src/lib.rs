@@ -1047,10 +1047,22 @@ impl Db for MemDb {
     async fn set_instance_settings(
         &self,
         mutation: Mutation,
+        current: WebSessionId,
         expected: Option<u64>,
         value: InstanceSettings,
     ) -> Result<Committed<u64>, DbError> {
-        self.change(mutation, |state, _| {
+        let Actor::User { user } = mutation.actor else {
+            return Err(DbError::AuthenticationRejected);
+        };
+        self.change(mutation, |state, now| {
+            state.require_live_session(user, current, now)?;
+            if !state
+                .accounts
+                .get(&user)
+                .is_some_and(|account| account.user.role == InstanceRole::Admin)
+            {
+                return Err(DbError::AuthenticationRejected);
+            }
             let version = checked_version(state.settings.as_ref(), expected)?;
             state.settings = Some(Versioned { version, value });
             Ok((version, AuditAction::InstanceSettingsSet))

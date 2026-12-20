@@ -50,6 +50,11 @@ use braid_sim::{Action, Fault, example::{Operation, Smoke}, run};
 
 let seed = 42;
 let actions = [
+    // Deliver the fixture's token rotation and admin claim.
+    Action::Operation(Operation::Dispatch),
+    Action::Poll,
+    Action::Operation(Operation::Dispatch),
+    Action::Poll,
     Action::Fault(Fault::WallJump(1_000_000)),
     Action::Operation(Operation::Settings { sample: 1, expect_failure: false }),
     Action::Poll,
@@ -57,7 +62,8 @@ let actions = [
     Action::Operation(Operation::Dispatch),
 ];
 let report = run(seed, &actions, Smoke::default).unwrap();
-assert_eq!(report.delivered()[0].get(), 1);
+assert_eq!(report.delivered().len(), 3);
+assert_eq!(report.delivered()[2].get(), 3);
 ```
 
 `Scenario::boot` is where a new workload mounts the real shell with the

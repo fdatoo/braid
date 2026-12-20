@@ -324,8 +324,8 @@ pub struct Versioned<T> {
     pub value: T,
 }
 
-/// M0 instance address settings. URL validation and reachability probes happen
-/// in the setup service before opening the write transaction.
+/// M0 instance address settings. Saving addresses does not imply reachability
+/// or provision a runner or hosted agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceSettings {
     /// Public base URL.

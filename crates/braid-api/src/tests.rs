@@ -26,7 +26,7 @@ use std::{future::poll_fn, task::Poll};
 
 const USER: &str = "0194504a-0000-7000-8000-000000000001";
 const REPO: &str = "0194504a-0000-7000-8000-000000000002";
-pub(super) const BROWSER_SESSION: &str = "0194504a-0000-7000-8000-000000000003";
+pub(crate) const BROWSER_SESSION: &str = "0194504a-0000-7000-8000-000000000003";
 
 pub(super) fn principal() -> Principal {
     Principal {

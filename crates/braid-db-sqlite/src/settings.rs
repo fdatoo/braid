@@ -1,6 +1,8 @@
-use crate::{effects, sql, storage};
-use braid_db::{AuditAction, Committed, DbError, InstanceSettings, Mutation, Versioned};
-use braid_types::Timestamp;
+use crate::{accounts, effects, sign_in, sql, storage};
+use braid_db::{
+    AuditAction, Committed, DbError, InstanceRole, InstanceSettings, Mutation, Versioned,
+};
+use braid_types::{Actor, Timestamp, WebSessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub(crate) fn instance_settings(
@@ -30,9 +32,17 @@ pub(crate) fn set_instance_settings(
     tx: &Transaction<'_>,
     now: Timestamp,
     mutation: Mutation,
+    current: WebSessionId,
     expected: Option<u64>,
     settings: InstanceSettings,
 ) -> Result<Committed<u64>, DbError> {
+    if !matches!(mutation.actor, Actor::User { .. }) {
+        return Err(DbError::AuthenticationRejected);
+    }
+    let user = sign_in::session_owner(tx, now, &mutation.actor, current)?;
+    if accounts::require_user(tx, user)?.role != InstanceRole::Admin {
+        return Err(DbError::AuthenticationRejected);
+    }
     let actual = tx
         .query_row(
             "SELECT version FROM settings_instance WHERE id = 1",

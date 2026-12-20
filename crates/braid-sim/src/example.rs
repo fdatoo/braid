@@ -6,12 +6,13 @@ use crate::{
 };
 use braid_blob::{BlobHash, BlobStore};
 use braid_db::{
-    AuditAction, Db, DbError, InstanceSettings, Mutation, PageLimit, PageRequest, Request,
-    SubscriberId,
+    AuditAction, Db, DbError, InstanceSettings, IssuedCredential, LoginKey, Mutation, NewUser,
+    NewWebSession, PageLimit, PageRequest, PasswordHash, Request, SetupTokenHash, SubscriberId,
+    WebSessionClient, WebSessionHash,
 };
 use braid_outbox::Wake;
 use braid_rt::{Clock, Runtime};
-use braid_types::{Actor, BraidComponent, RequestId, Timestamp};
+use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
 use futures_util::io::Cursor;
 use std::{
     num::NonZeroU16,
@@ -56,6 +57,12 @@ pub fn workload(seed: u64) -> Vec<Action<Operation>> {
     let mut choices = Seed::new(seed);
     let wall = 1_000_000 + (choices.next_u64() % 1_000_000) as i64;
     let mut stream = vec![
+        // Deliver the fixture's token rotation and first-admin claim before
+        // applying message faults to the settings edits.
+        Submit(Dispatch),
+        Poll,
+        Submit(Dispatch),
+        Poll,
         Inject(Fault::WallJump(wall)),
         Inject(Fault::Restart),
         Poll,
@@ -149,8 +156,38 @@ pub struct Smoke {
 impl Scenario for Smoke {
     type Operation = Operation;
 
-    fn boot(&mut self, _: &Process) -> Check {
+    fn boot(&mut self, process: &Process) -> Check {
         self.wake = Wake::default();
+        let db = &process.db;
+        if !memory_read(db.is_claimed())? {
+            let request = |tag| Request {
+                id: RequestId::from_timestamp(Timestamp::from_unix_micros(0), [tag; 10]).unwrap(),
+            };
+            let token = || SetupTokenHash::from_bytes([1; 32]);
+            memory_read(db.rotate_setup_token(
+                request(0),
+                IssuedCredential {
+                    hash: token(),
+                    display_hint: [1; 4],
+                },
+            ))?;
+            memory_read(db.create_first_admin(
+                request(u8::MAX),
+                token(),
+                NewUser {
+                    id: fixture_admin(),
+                    username: LoginKey::new("admin").unwrap(),
+                    email: None,
+                    password: PasswordHash::from_phc("fixture".into()),
+                },
+                NewWebSession {
+                    id: fixture_session(),
+                    hash: WebSessionHash::from_bytes([2; 32]),
+                    display_hint: [2; 4],
+                    client: WebSessionClient::new("Smoke fixture", "127.0.0.1".parse().unwrap()),
+                },
+            ))?;
+        }
         Ok(())
     }
 
@@ -203,8 +240,8 @@ async fn settings(process: &Process, wake: &Wake, sample: u8, expect_failure: bo
     let request = Request {
         id: RequestId::from_timestamp(Timestamp::from_unix_micros(0), [sample; 10]).unwrap(),
     };
-    let actor = Actor::Braid {
-        component: BraidComponent::Settings,
+    let actor = Actor::User {
+        user: fixture_admin(),
     };
     let value = InstanceSettings {
         public_url: format!("https://forge-{sample}.example"),
@@ -227,6 +264,7 @@ async fn settings(process: &Process, wake: &Wake, sample: u8, expect_failure: bo
                 actor: actor.clone(),
                 request,
             },
+            fixture_session(),
             expected,
             value.clone(),
         ))
@@ -311,4 +349,12 @@ async fn dispatch(process: &Process, wake: &Wake) -> Check {
 
 fn subscriber() -> SubscriberId {
     SubscriberId::new("sim-example").unwrap()
+}
+
+fn fixture_admin() -> UserId {
+    UserId::from_timestamp(Timestamp::from_unix_micros(0), [1; 10]).unwrap()
+}
+
+fn fixture_session() -> WebSessionId {
+    WebSessionId::from_timestamp(Timestamp::from_unix_micros(0), [2; 10]).unwrap()
 }

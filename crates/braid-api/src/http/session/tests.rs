@@ -22,6 +22,7 @@ use rt_tokio::Executor;
 use std::{num::NonZeroU32, pin::pin};
 
 mod account_routes;
+mod instance_settings;
 
 const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
 const WEB_ADDR: &str = "127.0.0.1:0";

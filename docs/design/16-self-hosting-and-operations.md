@@ -99,6 +99,33 @@ steps on the canvas map to:
 3. **Runners.** “On this machine” probes for `runsc`, free disk and the capability network isolation needs, and shows each result with a fix link. “On other machines” issues a registration token for `braid runner register`. “Skip” leaves pipelines, the queue and sessions waiting, while review and issues work.
 4. **Agents.** Pick hosted agents and enter their API keys as instance secrets, or skip.
 
+### Saving instance addresses
+
+An instance admin uses `GET` and `PUT /api/v1/admin/settings` with a live
+browser session. `PUT` also requires CSRF proof and the version from `GET`
+as a strong `If-Match` tag. Before the first save, the version is `"0"`.
+The save replaces all address fields. Omit `content_origin` or send `null`
+to select the sandboxed same-origin fallback (D20).
+
+The public URL and content origin accept HTTPS, or HTTP for loopback
+development. They take an origin without credentials, a path, a query, or
+a fragment. A separate content origin must use a different hostname. The
+SSH host is a DNS name or IP address, with the port in its own field.
+
+The saved addresses survive restart. The API reports `not_configured`
+before a save and `not_checked` after it. This slice skips steps 3 and 4:
+runners and agents stay `waiting`, including after restart. Saving network
+addresses does not mark provisioning complete or enable dependent workloads.
+
+Reachability needs a separate instance probe port. Its production adapter
+must use `braid-net::Outbound` policy for HTTP and HTTPS: resolve, check and
+pin the address, enforce a deadline, follow no redirects, and verify that
+the response is from this instance. SSH needs the same checked-address
+boundary and verification of this instance's host key. For self-hosted
+private destinations, use an explicit operator allow-list, not a bypass for
+addresses supplied to settings. Write any future probe result only if it
+still refers to the current settings version.
+
 ## Upgrades
 
 M0 is the first baseline. No earlier Braid binary has shipped. Schema version 1

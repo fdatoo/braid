@@ -651,13 +651,35 @@ impl<B: Db, R: Db> Pair<B, R> {
         let current = same!(self, |db| db.instance_settings().await).unwrap();
         let expected = current.as_ref().map(|v| v.version);
         let next = generator.pick(1_000) as u64;
-        let _ = same!(self, |db| db
-            .set_instance_settings(metadata.clone(), expected, settings(next))
-            .await);
-        let _ = same!(self, |db| db
-            .set_instance_settings(metadata.clone(), expected, settings(next + 1))
-            .await);
-        let _ = same!(self, |db| db.instance_settings().await);
+        let edited = same!(self, |db| db
+            .set_instance_settings(
+                admin_mutation(1_000 + step),
+                session_id(1),
+                expected,
+                settings(next)
+            )
+            .await)
+        .unwrap();
+        assert_eq!(edited.value, expected.unwrap_or_default() + 1);
+        assert_eq!(
+            same!(self, |db| db
+                .set_instance_settings(
+                    admin_mutation(1_000 + step),
+                    session_id(1),
+                    expected,
+                    settings(next + 1)
+                )
+                .await)
+            .unwrap_err(),
+            Rejection::Conflict
+        );
+        assert_eq!(
+            same!(self, |db| db.instance_settings().await).unwrap(),
+            Some(Versioned {
+                value: settings(next),
+                version: edited.value,
+            })
+        );
 
         let name = ["conformance-alpha", "conformance-beta"][generator.pick(2)];
         let expected = same!(self, |db| db.feature_flag(name).await)

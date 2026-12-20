@@ -68,6 +68,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ReadInstanceSettings"];
+        put: operations["SaveInstanceSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/csrf": {
         parameters: {
             query?: never;
@@ -393,6 +409,15 @@ export interface components {
         };
         /** @enum {string} */
         "Input.FactorMethod": "totp" | "recovery_code";
+        "Input.InstanceAddresses": {
+            /** @description A different hostname for user content, or null for the sandbox fallback. */
+            content_origin?: string | null;
+            /** @description HTTPS origin (or loopback HTTP), without a deployment path. */
+            public_url: string;
+            /** @description DNS name or IP address, without a scheme, port or user. */
+            ssh_host: string;
+            ssh_port: number;
+        };
         /**
          * @description Exact request body for the interactive password form. It never accepts a
          *     source address, MFA state, redirect or any other client-supplied fields.
@@ -424,6 +449,25 @@ export interface components {
         };
         /** @enum {string} */
         "Input.Topic": "account";
+        InstanceAddresses: {
+            /** @description A different hostname for user content, or null for the sandbox fallback. */
+            content_origin: string | null;
+            /** @description HTTPS origin (or loopback HTTP), without a deployment path. */
+            public_url: string;
+            /** @description DNS name or IP address, without a scheme, port or user. */
+            ssh_host: string;
+            ssh_port: number;
+        };
+        /** @enum {string} */
+        InstanceReachability: "not_configured" | "not_checked";
+        InstanceSettingsView: {
+            addresses: components["schemas"]["InstanceAddresses"] | null;
+            agents: components["schemas"]["SetupProvisioning"];
+            reachability: components["schemas"]["InstanceReachability"];
+            runners: components["schemas"]["SetupProvisioning"];
+            /** @description Exact decimal version. Use "0" in If-Match before the first save. */
+            version: string;
+        };
         /** @description A pipeline job. */
         JobId: components["schemas"]["V7"];
         /** @description A bounded list response. `next_cursor` is `null` at the end of the list. */
@@ -475,6 +519,8 @@ export interface components {
         };
         /** @description An agent session. */
         SessionId: components["schemas"]["V7"];
+        /** @enum {string} */
+        SetupProvisioning: "waiting";
         /** @description An access token record, not the credential itself. */
         TokenId: components["schemas"]["V7"];
         /** @enum {string} */
@@ -669,6 +715,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page2"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    ReadInstanceSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceSettingsView"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    SaveInstanceSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Accepted as a request option. Browser session mutations do not persist retry outcomes. */
+                "Idempotency-Key"?: string;
+                /** @description The proof issued for the current browser session. */
+                "X-CSRF-Token": string;
+                /** @description The version being edited, as a strong entity tag containing a decimal unsigned 64-bit integer without leading zeros. */
+                "If-Match": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Input.InstanceAddresses"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceSettingsView"];
                 };
             };
             429: components["responses"]["RateLimited"];

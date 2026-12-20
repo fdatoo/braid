@@ -436,6 +436,17 @@ pub async fn m0_privileged_operations_audit<D: Db>(
         member_actor.clone(),
         OtherWebSessionsRevoked(member, session_id(5), 3),
     );
+    assert!(matches!(
+        db.set_instance_settings(
+            history.mutation(&member_actor),
+            session_id(5),
+            None,
+            settings(1),
+        )
+        .await,
+        Err(DbError::AuthenticationRejected)
+    ));
+    assert!(db.instance_settings().await.unwrap().is_none());
     let edit = history.mutation(&member_actor);
     history.applied(
         db.remove_passkey(edit, member, &key).await,
@@ -458,7 +469,8 @@ pub async fn m0_privileged_operations_audit<D: Db>(
 
     let edit = history.mutation(&admin_actor);
     history.applied(
-        db.set_instance_settings(edit, None, settings(1)).await,
+        db.set_instance_settings(edit, session_id(1), None, settings(1))
+            .await,
         admin_actor.clone(),
         InstanceSettingsSet,
     );
@@ -470,9 +482,26 @@ pub async fn m0_privileged_operations_audit<D: Db>(
     );
     let before = db.instance_settings().await.unwrap().unwrap();
     let rejected = db
-        .set_instance_settings(admin_mutation(100), None, settings(2))
+        .set_instance_settings(admin_mutation(100), session_id(1), None, settings(2))
         .await;
     assert!(matches!(rejected, Err(DbError::Conflict)));
+    // A valid version does not bypass the writer's live admin-session check.
+    for (actor, current) in [
+        (admin_mutation(101), session_id(5)),
+        (
+            Mutation {
+                actor: Actor::User { user: member },
+                request: request(102),
+            },
+            session_id(5),
+        ),
+    ] {
+        assert!(matches!(
+            db.set_instance_settings(actor, current, Some(before.version), settings(2))
+                .await,
+            Err(DbError::AuthenticationRejected)
+        ));
+    }
     assert_eq!(db.instance_settings().await.unwrap(), Some(before));
 
     let actual = audit_since(&db, None).await;

@@ -277,6 +277,39 @@ test("the generated password client keeps its continuation and session in cookie
   expect(replay.response.status).toBe(401);
 });
 
+test("instance address saves use the generated client, CSRF proof and version", async () => {
+  const fetchFixture = await listen(generated, createOperations());
+  const client = createApiClient({
+    baseUrl: "http://fixture.invalid",
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      return fetchFixture(pathname, {
+        method: request.method, headers: request.headers, body: request.body ? await request.text() : undefined,
+      });
+    },
+  });
+  const path = "/api/v1/admin/settings";
+  const before = await client.GET(path);
+  expect(before.data).toEqual({
+    version: "0", addresses: null, reachability: "not_configured", runners: "waiting", agents: "waiting",
+  });
+  const proof = await client.GET("/api/v1/auth/csrf");
+  const csrf = proof.response.headers.get("x-csrf-token")!;
+  const body = { public_url: "https://forge.example", ssh_host: "ssh.example", ssh_port: 2222 };
+  const save = (token: string, version: string) => client.PUT(path, {
+    params: { header: { "If-Match": `"${version}"`, "X-CSRF-Token": token } },
+    body,
+  });
+  expect((await save("b".repeat(64), "0")).error?.code).toBe("forbidden");
+  const saved = await save(csrf, before.data!.version);
+  expect(saved.data).toEqual({
+    version: "1", addresses: { ...body, content_origin: null },
+    reachability: "not_checked", runners: "waiting", agents: "waiting",
+  });
+  expect((await save(csrf, "0")).error?.code).toBe("conflict");
+  expect((await client.GET(path)).data).toEqual(saved.data);
+});
+
 test("static paths beat templates and decoded query values must satisfy the schema", async () => {
   const fetchFixture = await listen(document, handlers());
   const recent = await fetchFixture(`${repos}/recent?limit=1`);

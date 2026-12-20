@@ -732,6 +732,43 @@
         ],
         "type": "string"
       },
+      "Input.InstanceAddresses": {
+        "additionalProperties": false,
+        "properties": {
+          "content_origin": {
+            "description": "A different hostname for user content, or null for the sandbox fallback.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_url": {
+            "description": "HTTPS origin (or loopback HTTP), without a deployment path.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ssh_host": {
+            "description": "DNS name or IP address, without a scheme, port or user.",
+            "maxLength": 254,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ssh_port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "public_url",
+          "ssh_host",
+          "ssh_port"
+        ],
+        "type": "object"
+      },
       "Input.PasswordSignInBody": {
         "additionalProperties": false,
         "description": "Exact request body for the interactive password form. It never accepts a\nsource address, MFA state, redirect or any other client-supplied fields.",
@@ -811,6 +848,86 @@
           "account"
         ],
         "type": "string"
+      },
+      "InstanceAddresses": {
+        "additionalProperties": false,
+        "properties": {
+          "content_origin": {
+            "description": "A different hostname for user content, or null for the sandbox fallback.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_url": {
+            "description": "HTTPS origin (or loopback HTTP), without a deployment path.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ssh_host": {
+            "description": "DNS name or IP address, without a scheme, port or user.",
+            "maxLength": 254,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ssh_port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "public_url",
+          "ssh_host",
+          "ssh_port",
+          "content_origin"
+        ],
+        "type": "object"
+      },
+      "InstanceReachability": {
+        "enum": [
+          "not_configured",
+          "not_checked"
+        ],
+        "type": "string"
+      },
+      "InstanceSettingsView": {
+        "properties": {
+          "addresses": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstanceAddresses"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agents": {
+            "$ref": "#/components/schemas/SetupProvisioning"
+          },
+          "reachability": {
+            "$ref": "#/components/schemas/InstanceReachability"
+          },
+          "runners": {
+            "$ref": "#/components/schemas/SetupProvisioning"
+          },
+          "version": {
+            "description": "Exact decimal version. Use \"0\" in If-Match before the first save.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "addresses",
+          "reachability",
+          "runners",
+          "agents"
+        ],
+        "type": "object"
       },
       "JobId": {
         "$ref": "#/components/schemas/V7",
@@ -981,6 +1098,12 @@
       "SessionId": {
         "$ref": "#/components/schemas/V7",
         "description": "An agent session."
+      },
+      "SetupProvisioning": {
+        "enum": [
+          "waiting"
+        ],
+        "type": "string"
       },
       "TokenId": {
         "$ref": "#/components/schemas/V7",
@@ -1423,6 +1546,137 @@
         "x-braid-action": "AuditRead",
         "x-braid-body-cap": 0,
         "x-braid-deadline-ms": 1000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/admin/settings": {
+      "get": {
+        "operationId": "ReadInstanceSettings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceSettingsView"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "InstanceSettingsRead",
+        "x-braid-body-cap": 0,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Read"
+      },
+      "put": {
+        "operationId": "SaveInstanceSettings",
+        "parameters": [
+          {
+            "description": "Accepted as a request option. Browser session mutations do not persist retry outcomes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The proof issued for the current browser session.",
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The version being edited, as a strong entity tag containing a decimal unsigned 64-bit integer without leading zeros.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^\"(0|[1-9][0-9]{0,19})\"$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input.InstanceAddresses"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceSettingsView"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "InstanceSettingsWrite",
+        "x-braid-body-cap": 32768,
+        "x-braid-csrf-required": true,
+        "x-braid-deadline-ms": 3000,
         "x-braid-rate-class": "Standard"
       }
     },

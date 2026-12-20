@@ -80,12 +80,27 @@ export function createOperations({ setupOpen = false } = {}) {
       rows.set(current, currentRow);
     }) : ok({ ok: true });
   };
+  let settings = {
+    version: "0", addresses: null, reachability: "not_configured", runners: "waiting", agents: "waiting",
+  };
   return {
     Health: () => ({ status: 200, body: { ok: true } }),
     Ready: () => ({ status: 200, body: { ok: true } }),
     ValidateSetupToken: (input) => setup(input),
     ClaimSetup: (input) => setup(input, true),
     AdminAudit: privateOperation(() => ok({ items: [], next_cursor: null })),
+    ReadInstanceSettings: privateOperation(() => ok(settings)),
+    SaveInstanceSettings: privateOperation(({ header, body }, id) => {
+      if (header["if-match"] !== `"${settings.version}"`) {
+        return error(409, "conflict", "The resource has changed. Refresh and try again.", id);
+      }
+      const next = {
+        ...settings, version: String(BigInt(settings.version) + 1n),
+        addresses: { ...body, content_origin: body.content_origin ?? null },
+        reachability: "not_checked",
+      };
+      return ok(next, {}, () => { settings = next; });
+    }, true),
     // The stream stays open after the greeting to avoid a reconnect loop.
     OpenEvents: privateOperation(({ header }, id) => {
       if ((header["last-event-id"] ?? "0") !== "0") {

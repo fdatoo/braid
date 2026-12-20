@@ -606,12 +606,15 @@ pub trait Db: Send + Sync {
         &self,
     ) -> impl Future<Output = Result<Option<Versioned<InstanceSettings>>, DbError>> + Send;
 
-    /// Saves instance addresses with an expected version (`None` for initial
-    /// creation), writes audit and outbox rows and returns the new version.
+    /// Saves instance addresses from the current browser session. The writer
+    /// rechecks that the session belongs to an enabled instance admin. It
+    /// compares the expected version (`None` for initial creation), writes
+    /// audit and outbox rows and returns the new version in one commit.
     /// A stale expectation returns `Conflict` without changing settings.
     fn set_instance_settings(
         &self,
         mutation: Mutation,
+        current: WebSessionId,
         expected: Option<u64>,
         settings: InstanceSettings,
     ) -> impl Future<Output = Result<Committed<u64>, DbError>> + Send;

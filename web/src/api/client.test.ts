@@ -17,7 +17,7 @@ test("the registered liveness call returns typed data and a request ID", async (
   expectTypeOf(result.data).toEqualTypeOf<{ ok: boolean } | undefined>();
   expectTypeOf<Parameters<typeof client.GET>[0]>().toEqualTypeOf<
     "/healthz" | "/readyz" | "/api/v1/events" | "/api/v1/account/sessions" | "/api/v1/auth/csrf"
-    | "/api/v1/admin/audit"
+    | "/api/v1/admin/audit" | "/api/v1/admin/settings"
   >();
   expectTypeOf<"/not-registered">().not.toExtend<Parameters<typeof client.GET>[0]>();
   expect(result.data).toEqual({ ok: true });

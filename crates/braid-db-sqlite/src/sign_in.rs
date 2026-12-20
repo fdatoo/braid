@@ -720,7 +720,7 @@ pub(crate) fn revoke_other_sessions(
     )
 }
 
-fn session_owner(
+pub(crate) fn session_owner(
     tx: &Transaction<'_>,
     now: Timestamp,
     actor: &Actor,

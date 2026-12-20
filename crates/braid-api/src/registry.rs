@@ -22,6 +22,9 @@ use browser_sessions::*;
 pub(crate) mod password_routes;
 use password_routes::*;
 
+#[path = "registry/instance_settings.rs"]
+mod instance_settings;
+
 /// HTTP methods supported by the route table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -643,6 +646,33 @@ route_macro::routes! {
         csrf_exempt: "First-run setup has no browser session and requires a token in the JSON body",
         handle: crate::setup::routes::claim,
         replay: tests::claim_setup_fixture,
+    }
+    ReadInstanceSettings {
+        Get "/api/v1/admin/settings";
+        action: Action::InstanceSettingsRead,
+        auth: Authentication::WebSession,
+        load: instance = load_instance,
+        body: empty,
+        response: instance_settings::InstanceSettingsView,
+        rate: RateLimit::Read,
+        deadline: Duration::from_secs(3),
+        body_cap: 0,
+        handle: instance_settings::read,
+        replay: instance_settings::read_fixture,
+    }
+    SaveInstanceSettings {
+        Put "/api/v1/admin/settings";
+        action: Action::InstanceSettingsWrite,
+        auth: Authentication::WebSession,
+        load: instance = instance_settings::load_for_save,
+        body: json(instance_settings::InstanceAddresses),
+        response: instance_settings::InstanceSettingsView,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(3),
+        body_cap: instance_settings::InstanceAddresses::BODY_CAP,
+        precondition: if_match,
+        handle: instance_settings::save,
+        replay: instance_settings::save_fixture,
     }
     #[cfg(test)]
     TestEdit {

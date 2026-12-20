@@ -471,11 +471,12 @@ impl Db for SqliteDb {
     async fn set_instance_settings(
         &self,
         mutation: Mutation,
+        current: WebSessionId,
         expected: Option<u64>,
         settings: InstanceSettings,
     ) -> Result<Committed<u64>, DbError> {
         self.write(move |tx, now| {
-            settings::set_instance_settings(tx, now, mutation, expected, settings)
+            settings::set_instance_settings(tx, now, mutation, current, expected, settings)
         })
         .await
     }

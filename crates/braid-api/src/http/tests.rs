@@ -467,6 +467,11 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
                 exercised += 1;
                 continue;
             }
+            if route.path == "/api/v1/admin/settings" {
+                check_instance_settings_form(&rt).await;
+                exercised += 1;
+                continue;
+            }
             assert_eq!(
                 route.path, EDIT_TEMPLATE,
                 "add a form fixture for {}",
@@ -660,6 +665,80 @@ async fn check_setup_form(rt: &SimRuntime, path: &str) {
     assert_eq!(response, r#"{"ok":true}"#);
     assert_eq!(headers.contains_key(header::SET_COOKIE), claim);
     assert_eq!(db.is_claimed().await.unwrap(), claim);
+}
+
+async fn check_instance_settings_form(rt: &SimRuntime) {
+    use crate::registry::tests::{BROWSER_SESSION, DatabaseFixture};
+
+    struct Admin;
+    impl Verifier for Admin {
+        async fn verify(&self, _: &impl Db, _: VerifyRequest<'_>) -> Result<Verified, ErrorCode> {
+            let user = OWNER.parse().unwrap();
+            Ok(Verified {
+                actor: Actor::User { user },
+                principal: Some(Principal {
+                    user,
+                    instance_admin: true,
+                }),
+                web_session: Some(BROWSER_SESSION.parse().unwrap()),
+                csrf: CsrfProof::Verified,
+                session_headers: None,
+            })
+        }
+    }
+    let db = DatabaseFixture::Claimed.open(rt.clone()).await;
+    let live = Live::new(Wake::default());
+    let put = |body: &'static str| {
+        respond_with_live(
+            rt,
+            &db,
+            &Admin,
+            Request::put("/api/v1/admin/settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::IF_MATCH, "\"0\"")
+                .body(Full::new(Bytes::from_static(body.as_bytes())))
+                .unwrap(),
+            &live,
+        )
+    };
+    let head = db.outbox_head().await.unwrap();
+    for invalid in [
+        r#"["https://forge.example","forge.example",22]"#,
+        r#"{"public_url":["https://forge.example"],"ssh_host":"forge.example","ssh_port":22}"#,
+        r#"{"public_url":"https://forge.example","ssh_host":{"host":"forge.example"},"ssh_port":22}"#,
+        r#"{"public_url":"https://forge.example","ssh_host":"forge.example","ssh_port":"22"}"#,
+        r#"{"public_url":"https://forge.example","ssh_host":"forge.example","ssh_port":0}"#,
+        r#"{"public_url":"https://forge.example","ssh_host":"forge.example","ssh_port":65536}"#,
+        r#"{"public_url":"https://forge.example","ssh_host":"forge.example","ssh_port":22,"ssh_por\u0074":2222}"#,
+        r#"{"public_url":"https://forge.example","ssh_host":"forge.example","ssh_port":22,"runners":"ready"}"#,
+        r#"{"public_url":"https://forge.example","ssh_host":"forge.example","ssh_port":22,"content_origin":["https://other.example"]}"#,
+    ] {
+        let (status, _, body) = put(invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+        assert_eq!(
+            serde_json::from_slice::<ApiError>(&body).unwrap().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+    assert!(db.instance_settings().await.unwrap().is_none());
+    assert_eq!(db.outbox_head().await.unwrap(), head);
+
+    let valid = put(r#"{"public_url":"https://FORGE.example:443/","ssh_host":"Forge.EXAMPLE.","ssh_port":2222,"content_origin":"https://Files.example:8443/"}"#).await;
+    assert_eq!(valid.0, StatusCode::OK);
+    let value: serde_json::Value = serde_json::from_slice(&valid.2).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "version":"1",
+            "addresses":{
+                "public_url":"https://forge.example",
+                "ssh_host":"forge.example",
+                "ssh_port":2222,
+                "content_origin":"https://files.example:8443"
+            },
+            "reachability":"not_checked","runners":"waiting","agents":"waiting"
+        })
+    );
 }
 
 async fn check_topic_form(rt: &SimRuntime) {

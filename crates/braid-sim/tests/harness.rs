@@ -15,9 +15,10 @@ fn example_replays_trace_fingerprint_and_deliveries() {
         let first = example::replay(seed).unwrap();
         assert_eq!(first, example::replay(seed).unwrap());
         let deliveries = first.delivered();
-        assert_eq!(first.dropped(), [seq(1)]);
-        assert_eq!(&deliveries[..5], [seq(3), seq(2), seq(4), seq(4), seq(5)]);
-        assert_eq!(&deliveries[5..7], [seq(7), seq(6)]);
+        assert_eq!(first.dropped(), [seq(3)]);
+        assert_eq!(&deliveries[..2], [seq(1), seq(2)]);
+        assert_eq!(&deliveries[2..7], [seq(5), seq(4), seq(6), seq(6), seq(7)]);
+        assert_eq!(&deliveries[7..9], [seq(9), seq(8)]);
         assert_ne!(first, example::replay(seed ^ 1).unwrap());
     }
 }

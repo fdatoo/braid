@@ -1518,6 +1518,49 @@ fn d47_lockout_rolls_back_audit_and_outbox_when_throttle_write_fails() {
 }
 
 #[test]
+fn d48_settings_roll_back_on_audit_failure_and_recheck_revocation() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        let settings = InstanceSettings {
+            public_url: "https://forge.example".into(),
+            ssh_host: "ssh.forge.example".into(),
+            ssh_port: 22.try_into().unwrap(),
+            content_origin: Some("https://files.example".into()),
+        };
+        let current = session(1).id;
+        let before = db.outbox_head().await.unwrap();
+        execute_test_sql(&db, "CREATE TRIGGER fail_settings_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
+        assert!(matches!(
+            db.set_instance_settings(mutation(3), current, None, settings.clone()).await,
+            Err(DbError::Storage(_))
+        ));
+        assert!(db.instance_settings().await.unwrap().is_none());
+        assert_eq!(db.outbox_head().await.unwrap(), before);
+        assert!(db.list_audit(page(before, 10)).await.unwrap().items.is_empty());
+        execute_test_sql(&db, "DROP TRIGGER fail_settings_audit").await;
+        let saved = db.set_instance_settings(mutation(4), current, None, settings.clone()).await.unwrap();
+        db.revoke_web_session(mutation(5), current, current).await.unwrap();
+        let head = db.outbox_head().await.unwrap();
+        assert!(matches!(
+            db.set_instance_settings(mutation(6), current, Some(saved.value), settings.clone()).await,
+            Err(DbError::AuthenticationRejected)
+        ));
+        assert_eq!(db.outbox_head().await.unwrap(), head);
+        db.close().await.unwrap();
+
+        let reopened = open(&rt, dir.path(), &clock).await;
+        assert_eq!(reopened.instance_settings().await.unwrap(), Some(Versioned { version: 1, value: settings }));
+        let audit = reopened.list_audit(page(before, 10)).await.unwrap();
+        assert_eq!(audit.items.len(), 2);
+        assert_eq!(audit.items[0].seq, saved.seq);
+        assert_eq!(audit.items[0].action, AuditAction::InstanceSettingsSet);
+        assert_eq!(audit.items[0].request, request(4));
+    });
+}
+
+#[test]
 fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
     let (executor, rt, dir, clock) = fixture();
     executor.block_on(async {
@@ -1529,11 +1572,13 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
             content_origin: None,
         };
         assert!(db.instance_settings().await.unwrap().is_none());
-        let initial = db.set_instance_settings(mutation(1), None, settings.clone()).await.unwrap();
+        claim(&db).await;
+        let claimed = db.outbox_head().await.unwrap();
+        let initial = db.set_instance_settings(mutation(1), session(1).id, None, settings.clone()).await.unwrap();
         let enabled = db.set_feature_flag(mutation(2), "queue", None, true).await.unwrap();
         assert!(matches!(db.set_feature_flag(mutation(3), "queue", None, false).await, Err(DbError::Conflict)));
         let off = db.set_feature_flag(mutation(4), "queue", Some(enabled.value), false).await.unwrap();
-        let page_one = db.read_outbox(page(None, 2)).await.unwrap();
+        let page_one = db.read_outbox(page(claimed, 2)).await.unwrap();
         assert_eq!(page_one.items.iter().map(|event| event.seq).collect::<Vec<_>>(), [initial.seq, enabled.seq]);
         assert_eq!(page_one.next, Some(enabled.seq));
         assert_eq!(db.read_outbox(page(page_one.next, 2)).await.unwrap().items[0].seq, off.seq);
@@ -1549,7 +1594,7 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
             db.prune_outbox(std::slice::from_ref(&subscriber), 1.try_into().unwrap(), PageLimit::new(10).unwrap()).await
         };
         assert!(matches!(prune(&db).await, Err(DbError::Storage(_))));
-        assert_eq!(db.read_outbox(page(None, 2)).await.unwrap(), page_one);
+        assert_eq!(db.read_outbox(page(claimed, 2)).await.unwrap(), page_one);
         execute_test_sql(&db, "DROP TRIGGER reject_floor_update;").await;
         assert_eq!(
             prune(&db).await.unwrap(),
@@ -1564,8 +1609,8 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
         assert_eq!(db.read_outbox(page(Some(enabled.seq), 10)).await.unwrap().items[0].seq, off.seq);
         assert!(db.read_outbox(page(Some(off.seq), 10)).await.unwrap().items.is_empty());
         let audit = db.list_audit(page(None, 10)).await.unwrap();
-        assert_eq!(audit.items.len(), 3);
-        assert_eq!(audit.items[2].action, AuditAction::FeatureFlagSet("queue".into()));
+        assert_eq!(audit.items.len(), 5);
+        assert_eq!(audit.items[4].action, AuditAction::FeatureFlagSet("queue".into()));
         let next = db.append_outbox(mutation(5)).await.unwrap();
         assert_eq!(next.seq.get(), off.seq.get() + 1);
     });
