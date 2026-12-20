@@ -1,6 +1,5 @@
 use super::{
-    input,
-    io::HyperIo,
+    WebApp, input,
     limits::{Limiter, RateLimits, RetryAfter},
     output, routes,
 };
@@ -10,6 +9,7 @@ use crate::{
 };
 use braid_authz::Principal;
 use braid_db::Db;
+use braid_net::HyperIo;
 use braid_outbox::{
     Wake,
     live::{Cursor, Frame, Live, Stream},
@@ -124,12 +124,11 @@ impl Verifier for AnonymousOnly {
     }
 }
 
-/// A bound HTTP/1 listener for the API route table.
+/// A bound HTTP/1 listener for the API route table and optional web app.
 ///
-/// M0 serves one request per connection. It does not terminate TLS, trust
-/// proxy headers, or serve static assets. Put it behind a TLS proxy for
-/// browser sessions. Dropping [`Server::serve`] closes the listener and its
-/// in-flight connections.
+/// M0 serves one request per connection. It does not terminate TLS or trust
+/// proxy headers. Put it behind a TLS proxy for browser sessions. Dropping
+/// [`Server::serve`] closes the listener and its in-flight connections.
 pub struct Server<R: Runtime, D, V> {
     rt: R,
     listener: R::TcpListener,
@@ -138,6 +137,8 @@ pub struct Server<R: Runtime, D, V> {
     rate_limits: RateLimits,
     live: Live,
     readiness: Option<Box<dyn ReadinessProbe<D>>>,
+    web: Option<WebApp>,
+    https_ingress: bool,
 }
 
 /// A bind failure and the database still owned by the caller.
@@ -199,6 +200,8 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             rate_limits,
             live: Live::new(Wake::default()),
             readiness: None,
+            web: None,
+            https_ingress: false,
         })
     }
 
@@ -212,6 +215,22 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
     /// Supplies the dependencies checked by `/readyz`.
     pub fn with_readiness(mut self, probe: impl ReadinessProbe<D> + 'static) -> Self {
         self.readiness = Some(Box::new(probe));
+        self
+    }
+
+    /// Mounts the first-party app without adding routes to the API inventory.
+    #[must_use]
+    pub fn with_web(mut self, web: WebApp) -> Self {
+        self.web = Some(web);
+        self
+    }
+
+    /// Emits HSTS when deployed behind an HTTPS-only public ingress. Call this
+    /// only when the ingress guarantees HTTPS for all requests to this listener.
+    /// Neither `Forwarded` nor `X-Forwarded-Proto` changes this policy.
+    #[must_use]
+    pub fn behind_https_ingress(mut self) -> Self {
+        self.https_ingress = true;
         self
     }
 
@@ -239,6 +258,22 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
         shutdown: impl Future<Output = ()> + Send,
         grace: Duration,
     ) -> (D, io::Result<DrainOutcome>) {
+        #[cfg(debug_assertions)]
+        if self.web.as_ref().is_some_and(WebApp::is_vite) {
+            let allowed = self.local_addr().and_then(|addr| {
+                if addr.ip().is_loopback() {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the Vite proxy requires a loopback listener",
+                    ))
+                }
+            });
+            if let Err(error) = allowed {
+                return (self.db, Err(error));
+            }
+        }
         let Self {
             rt,
             mut listener,
@@ -247,6 +282,8 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             rate_limits,
             live,
             readiness,
+            web,
+            https_ingress,
         } = self;
         let result = {
             let app = App {
@@ -255,6 +292,8 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
                 verifier: &verifier,
                 limiter: Limiter::new(rate_limits),
                 live: &live,
+                web: web.as_ref(),
+                https_ingress,
             };
             let (promote, mut promoted) = mpsc::channel(NonZeroUsize::MIN);
             let (end_streams, draining) = oneshot::channel();
@@ -345,6 +384,8 @@ pub(super) struct App<'a, R, D: Db, V> {
     pub(super) verifier: &'a V,
     pub(super) limiter: Limiter,
     pub(super) live: &'a Live,
+    pub(super) web: Option<&'a WebApp>,
+    pub(super) https_ingress: bool,
 }
 
 enum DispatchError {
@@ -391,9 +432,11 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             async move {
                 let id = request_id(self.rt)?;
                 let matched = match_request(&request);
-                let budget = matched
-                    .as_ref()
-                    .map_or(Duration::ZERO, |route| route.spec().deadline);
+                let budget = match (matched, self.web) {
+                    (Ok(route), _) => route.spec().deadline,
+                    (Err(ErrorCode::NotFound), Some(web)) => web.deadline(),
+                    _ => Duration::ZERO,
+                };
                 if let Some(ready) = ready {
                     let _ = ready.send((id, budget));
                 }
@@ -410,7 +453,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 .max_header_size(MAX_HTTP_BUFFER)
                 .max_buf_size(MAX_HTTP_BUFFER)
                 .header_read_timeout(None)
-                .serve_connection(HyperIo(stream, &written), service)
+                .serve_connection(HyperIo::counting(stream, &written), service)
         );
         let head = self
             .rt
@@ -522,46 +565,53 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
     ) -> output::WireResponse {
         let (head, body) = request.into_parts();
         let mut actor = "unverified";
-        let result = match matched {
-            Ok(route) => self
-                .rt
-                .timeout(
-                    route.spec().deadline,
-                    self.dispatch(route, &head, body, id, peer, &mut actor),
-                )
-                .await
-                .unwrap_or(Err(ErrorCode::DeadlineExceeded.into())),
-            Err(error) => Err(error.into()),
+        let result = match (matched, self.web) {
+            (Ok(route), _) => {
+                let spec = route.spec();
+                let reply = self
+                    .rt
+                    .timeout(
+                        spec.deadline,
+                        self.dispatch(route, &head, body, id, peer, &mut actor),
+                    )
+                    .await
+                    .unwrap_or(Err(ErrorCode::DeadlineExceeded.into()));
+                match reply {
+                    Ok(Reply::Json(json)) => Ok(output::success(json)),
+                    Ok(Reply::Events(stream)) if let Some(streaming) = streaming => {
+                        let (demand, pull) = mpsc::channel(NonZeroUsize::MIN);
+                        let _ = streaming.send(EventFeed {
+                            stream,
+                            head,
+                            route: spec,
+                            pull,
+                        });
+                        let frames = unfold(demand, |demand| async move {
+                            let (send, receive) = oneshot::channel();
+                            demand.try_send(send).ok()?;
+                            let frame = receive.await.ok()?;
+                            Some((frame, demand))
+                        });
+                        Ok(output::events(frames))
+                    }
+                    Ok(Reply::Events(_)) => Err(ErrorCode::Unavailable.into()),
+                    Err(error) => Err(error),
+                }
+            }
+            (Err(ErrorCode::NotFound), Some(web)) => {
+                web.respond(self.rt, &head).await.map_err(Into::into)
+            }
+            (Err(error), _) => Err(error.into()),
         };
-        let (response, error) = match result {
+        let (mut response, error) = match result {
+            Ok(response) => (response, None),
             Err(DispatchError::Api(code)) => (output::error(id, code), Some(code)),
             Err(DispatchError::Limited(delay)) => (
                 output::rate_limited(id, delay),
                 Some(ErrorCode::RateLimited),
             ),
-            Ok(Reply::Json(json)) => (output::success(id, json), None),
-            Ok(Reply::Events(stream)) if let Some(streaming) = streaming => {
-                let spec = matched.expect("stream from a registered route").spec();
-                let (demand, pull) = mpsc::channel(NonZeroUsize::MIN);
-                let _ = streaming.send(EventFeed {
-                    stream,
-                    head,
-                    route: spec,
-                    pull,
-                });
-                let frames = unfold(demand, |demand| async move {
-                    let (send, receive) = oneshot::channel();
-                    demand.try_send(send).ok()?;
-                    let frame = receive.await.ok()?;
-                    Some((frame, demand))
-                });
-                (output::events(id, frames), None)
-            }
-            Ok(Reply::Events(_)) => (
-                output::error(id, ErrorCode::Unavailable),
-                Some(ErrorCode::Unavailable),
-            ),
         };
+        output::finish(&mut response, id, self.https_ingress);
         let spec = matched.ok().map(Route::spec);
         let action = spec.map(|spec| tracing::field::debug(spec.action));
         tracing::info!(

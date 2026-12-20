@@ -7,6 +7,7 @@ mod password;
 mod serve;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod startup;
+mod web;
 
 pub use args::{Command, ServeOptions, UsageError};
 pub use config::{Config, ConfigError};
@@ -17,3 +18,4 @@ pub use serve::serve;
 pub use startup::{
     Bootstrap, BootstrapError, FileKeyring, InstanceKeys, Keyring, Layout, bootstrap,
 };
+pub use web::web_app;

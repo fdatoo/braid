@@ -109,6 +109,8 @@ async fn respond_with_live(
         verifier: auth,
         limiter: Limiter::new(RateLimits::default()),
         live,
+        web: None,
+        https_ingress: false,
     };
     let id: RequestId = FIXTURE_ID.parse().unwrap();
     let peer: SocketAddr = "127.0.0.1:26000".parse().unwrap();
@@ -171,6 +173,8 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
                 setup: low,
                 ..RateLimits::default()
             }),
+            web: None,
+            https_ingress: false,
         };
         let counts = || {
             (

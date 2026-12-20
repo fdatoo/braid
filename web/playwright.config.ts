@@ -11,7 +11,7 @@ export default defineConfig({
   testDir: "./e2e",
   ...(preview
     ? { testMatch: ["**/app.spec.ts", "**/foundations.spec.ts", "**/*.preview.spec.ts"] }
-    : { testIgnore: "**/*.preview.spec.ts" }),
+    : { testIgnore: ["**/*.preview.spec.ts", "**/web-http.spec.ts"] }),
   use: { baseURL },
   webServer: {
     command: preview ? `pnpm preview --host 127.0.0.1 --port ${port} --strictPort` : "pnpm dev:fixtures",

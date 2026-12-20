@@ -12,8 +12,14 @@ use std::convert::Infallible;
 
 pub(super) type WireResponse = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
-pub(super) fn success(id: RequestId, reply: RouteResponse) -> WireResponse {
-    let mut response = response(id, StatusCode::OK, reply.body);
+// Solid uses inline styles for component layout. Script has no inline, eval,
+// nonce or third-party allowances in either release or development.
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; \
+    frame-ancestors 'none'; form-action 'self'";
+
+pub(super) fn success(reply: RouteResponse) -> WireResponse {
+    let mut response = json(StatusCode::OK, reply.body);
     if let Some(cookie) = reply.session {
         cookie.apply(response.headers_mut());
     }
@@ -72,7 +78,7 @@ pub(super) fn error(id: RequestId, code: ErrorCode) -> WireResponse {
         request_id: id,
     })
     .expect("ApiError always serializes to JSON");
-    let mut response = response(id, status, body);
+    let mut response = json(status, body);
     if code == ErrorCode::Unauthenticated {
         response
             .headers_mut()
@@ -81,17 +87,14 @@ pub(super) fn error(id: RequestId, code: ErrorCode) -> WireResponse {
     response
 }
 
-pub(super) fn events(
-    id: RequestId,
-    frames: impl Stream<Item = Frame> + Send + 'static,
-) -> WireResponse {
+pub(super) fn events(frames: impl Stream<Item = Frame> + Send + 'static) -> WireResponse {
     let mut response = Response::new(
         StreamBody::new(frames.map(|frame| Ok(BodyFrame::data(encode(frame))))).boxed_unsync(),
     );
-    headers(&mut response, id, "text/event-stream");
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
     response
         .headers_mut()
         .insert("x-accel-buffering", HeaderValue::from_static("no"));
@@ -129,21 +132,43 @@ fn encode(frame: Frame) -> Bytes {
     Bytes::from(format!("id: {id}\nevent: {name}\ndata: {data}\n\n"))
 }
 
-fn response(id: RequestId, status: StatusCode, body: Vec<u8>) -> WireResponse {
+fn json(status: StatusCode, body: Vec<u8>) -> WireResponse {
     let mut response = Response::new(Full::new(Bytes::from(body)).boxed_unsync());
     *response.status_mut() = status;
-    headers(&mut response, id, "application/json");
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
     response
 }
 
-fn headers<B>(response: &mut Response<B>, id: RequestId, content_type: &'static str) {
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    response.headers_mut().insert(
+pub(super) fn finish(response: &mut WireResponse, id: RequestId, https_ingress: bool) {
+    let headers = response.headers_mut();
+    headers.insert(
         "x-request-id",
         id.to_string()
             .parse()
             .expect("UUID text is a valid header value"),
     );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if https_ingress {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
 }

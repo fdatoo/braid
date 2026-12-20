@@ -144,7 +144,7 @@ async fn grant_again(
 fn issue(prepared: PreparedWebSession, grant: &WebSession, now: Timestamp) -> HeaderMap {
     let headers = prepared.issue(grant, now).unwrap();
     let reply = SessionResponse::with_session(serde_json::json!({}), headers);
-    output::success(request().id, reply.encode().unwrap())
+    output::success(reply.encode().unwrap())
         .into_parts()
         .0
         .headers

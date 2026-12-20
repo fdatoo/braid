@@ -37,7 +37,12 @@ pub fn serve(options: &ServeOptions) -> Result<(), BootstrapError> {
         let db = SqliteDb::open(&rt, options.data())
             .await
             .map_err(|error| BootstrapError::new("open and migrate databases", error))?;
-        let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, prepared.config.http_port));
+        let ip = if cfg!(debug_assertions) {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
+        let address = SocketAddr::from((ip, prepared.config.http_port));
         // Do not cancel binding after transferring the database to it. A
         // queued SIGTERM is checked before serving any accepted connection.
         let started = Server::bind_with_rate_limits(
@@ -53,6 +58,7 @@ pub fn serve(options: &ServeOptions) -> Result<(), BootstrapError> {
                 tracing::info!(%address, "HTTP listener started");
                 server
                     .with_readiness(Probe { rt, blobs })
+                    .with_web(crate::web_app())
                     .serve_until(stop.wait(), DRAIN_GRACE)
                     .await
             }

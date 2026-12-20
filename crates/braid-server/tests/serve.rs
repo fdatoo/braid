@@ -289,6 +289,17 @@ async fn open_events<R: Runtime>(
         ] {
             assert!(headers.lines().any(|line| line == header), "{headers}");
         }
+        assert!(
+            headers.lines().any(|line| {
+                line.strip_prefix("content-security-policy: ")
+                    .is_some_and(|policy| {
+                        policy
+                            .split(';')
+                            .any(|directive| directive.trim() == "script-src 'self'")
+                    })
+            }),
+            "{headers}"
+        );
         let hello = event_chunk(&mut stream).await;
         let mut lines = hello.lines();
         assert_eq!(lines.next(), Some("id: 0"));

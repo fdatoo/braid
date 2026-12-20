@@ -1,6 +1,6 @@
-//! HTTP/1 transport for the Braid API.
+//! HTTP/1 transport for the Braid API and first-party web app.
 //!
-//! Wire requests use origin-form paths under `/api/v1`, plus `GET /healthz`
+//! API requests use origin-form paths under `/api/v1`, plus `GET /healthz`
 //! and `GET /readyz`.
 //! The verifier sees the socket peer, never a synthesized address from a
 //! proxy header. A request with JSON input uses `Content-Type:
@@ -18,6 +18,10 @@
 //! Missing and hidden resources share the same 404 response; a rejected
 //! credential produces a distinct 401.
 //!
+//! All application responses carry the first-party browser security headers.
+//! HSTS is enabled by listener wiring for an HTTPS-only ingress, not by
+//! interpreting request headers.
+//!
 //! Malformed heads, EOF or timeout before a full head, and Hyper's hard
 //! ceilings (100 header slots and a 16 KiB raw head buffer) are pre-request
 //! transport failures. Hyper may send a bare protocol response or close the
@@ -28,12 +32,12 @@
 //! not raw request data or parser diagnostics.
 
 mod input;
-mod io;
 mod limits;
 mod output;
 mod routes;
 mod server;
 mod session;
+mod web;
 
 #[cfg(test)]
 mod tests;
@@ -47,3 +51,4 @@ pub use server::{
     AnonymousOnly, BindError, DEFAULT_PORT, DrainOutcome, Server, Verified, Verifier, VerifyRequest,
 };
 pub use session::{PreparedWebSession, SessionCookies, SessionHeaders};
+pub use web::{HashedAsset, WebApp};

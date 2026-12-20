@@ -4,8 +4,8 @@ use crate::request_meta::{
 use braid_db::{OutboxSeq, PageLimit, WebSessionClient};
 use braid_outbox::live::Cursor;
 use braid_types::ErrorCode;
-use http::{HeaderMap, HeaderValue, header};
-use std::borrow::Cow;
+use http::{HeaderMap, HeaderValue, header, uri::Authority};
+use std::{borrow::Cow, net::IpAddr};
 
 const INVALID: ErrorCode = ErrorCode::InvalidRequest;
 
@@ -31,6 +31,24 @@ pub(super) fn event_cursor(headers: &HeaderMap) -> Result<Cursor, ErrorCode> {
     }
     let seq = text.parse().ok().and_then(OutboxSeq::new).ok_or(INVALID)?;
     Ok(Cursor::After(Some(seq)))
+}
+
+pub(super) fn localhost_host(headers: &HeaderMap) -> bool {
+    let Ok(Some(host)) = unique_header(headers, &header::HOST) else {
+        return false;
+    };
+    let Ok(authority) = Authority::try_from(host.as_bytes()) else {
+        return false;
+    };
+    if authority.as_str().contains('@') {
+        return false;
+    }
+    let host = authority.host();
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub(super) fn idempotency_key(

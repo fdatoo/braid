@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.11.2",
   "scripts": {
     "dev": "vite",
+    "dev:proxy": "vite --mode braid-proxy",
     "dev:fixtures": "node tools/fixtures/dev.mjs",
     "build": "vite build",
     "preview": "vite preview",

@@ -1,6 +1,8 @@
 //! Exercise the same HTTP listener on live and simulated TCP streams.
 
-use braid_api::http::{BucketPolicy, RateLimits, Server, Verified, Verifier, VerifyRequest};
+use braid_api::http::{
+    BucketPolicy, HashedAsset, RateLimits, Server, Verified, Verifier, VerifyRequest, WebApp,
+};
 use braid_db::Db;
 use braid_db_mem::MemDb;
 use braid_rt::{Duration, Runtime};
@@ -159,6 +161,120 @@ fn assert_protocol_error(response: &str, status: u16) {
     assert!(body.is_empty(), "{response:?}");
 }
 
+#[test]
+fn wa_11_embedded_http_reserves_api_and_secures_all_admitted_responses() {
+    const INDEX: &str = "<!doctype html><title>Braid</title>";
+    const HTML: &str = "text/html; charset=utf-8";
+    const JS: &str = "text/javascript; charset=utf-8";
+    const JSON: &str = "application/json";
+    const FRESH: &str = "no-store";
+    const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+    const ASSETS: &[HashedAsset] = &[HashedAsset::new("/assets/app-ABC123xy.js", b"export {};")];
+    let executor = Executor::new().unwrap();
+    let rt = executor.handle();
+    executor.block_on(async {
+        let listener = Server::bind(
+            rt.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            MemDb::new(rt.clone()),
+            braid_api::http::AnonymousOnly,
+        )
+        .await
+        .unwrap()
+        .with_web(WebApp::embedded(INDEX.as_bytes(), ASSETS))
+        .behind_https_ingress();
+        let addr = listener.local_addr().unwrap();
+        let client = async {
+            for (method, path, status, mime, cache, body) in [
+                ("GET", "/", 200, HTML, FRESH, INDEX),
+                ("GET", "/index.html?v=1", 200, HTML, FRESH, INDEX),
+                ("GET", "/inbox?tab=new", 200, HTML, FRESH, INDEX),
+                (
+                    "GET",
+                    "/assets/app-ABC123xy.js?v=1",
+                    200,
+                    JS,
+                    IMMUTABLE,
+                    "export {};",
+                ),
+                ("HEAD", "/assets/app-ABC123xy.js", 200, JS, IMMUTABLE, ""),
+                ("GET", "/healthz", 200, JSON, FRESH, "{\"ok\":true}"),
+                ("GET", "/readyz", 503, JSON, FRESH, ""),
+                ("HEAD", "/readyz", 404, JSON, FRESH, ""),
+                ("GET", "/%72eadyz", 404, JSON, FRESH, ""),
+                ("POST", "/inbox", 404, JSON, FRESH, ""),
+                ("GET", "/api", 404, JSON, FRESH, ""),
+                ("GET", "/api/v1/missing", 404, JSON, FRESH, ""),
+                ("GET", "/%61pi/v2/missing", 404, JSON, FRESH, ""),
+                ("GET", "/assets/missing.js", 404, JSON, FRESH, ""),
+                ("GET", "/-/content/missing", 404, JSON, FRESH, ""),
+                ("GET", "/assets/%2e%2e/api", 400, JSON, FRESH, ""),
+            ] {
+                let wire = exchange(
+                    &rt,
+                    addr,
+                    &format!("{method} {path} HTTP/1.1\r\nHost: braid\r\n\r\n"),
+                )
+                .await;
+                let (head, payload) = wire.split_once("\r\n\r\n").unwrap();
+                assert!(
+                    head.starts_with(&format!("HTTP/1.1 {status} ")),
+                    "{path}: {wire}"
+                );
+                assert!(
+                    head.contains(&format!("\r\ncontent-type: {mime}")),
+                    "{head}"
+                );
+                assert!(
+                    head.contains(&format!("\r\ncache-control: {cache}")),
+                    "{head}"
+                );
+                assert_browser_headers(head);
+                assert!(
+                    head.contains("\r\nstrict-transport-security: max-age=31536000"),
+                    "{head}"
+                );
+                if status == 200 {
+                    assert_eq!(payload, body, "{path}");
+                } else if method != "HEAD" {
+                    assert_error(
+                        &wire,
+                        status,
+                        match status {
+                            404 => ErrorCode::NotFound,
+                            503 => ErrorCode::Unavailable,
+                            _ => ErrorCode::InvalidRequest,
+                        },
+                    );
+                }
+                if method == "HEAD" && status == 200 {
+                    assert!(head.contains("\r\ncontent-length: 10"), "{head}");
+                }
+            }
+        };
+        assert!(matches!(
+            select(pin!(client), pin!(listener.serve())).await,
+            Either::Left(_)
+        ));
+    });
+}
+
+fn assert_browser_headers(head: &str) {
+    let csp = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-security-policy: "))
+        .expect("response must have CSP");
+    let directives: Vec<_> = csp.split(';').map(str::trim).collect();
+    assert!(directives.contains(&"script-src 'self'"), "{csp}");
+    assert!(directives.contains(&"frame-ancestors 'none'"), "{csp}");
+    assert!(!csp.contains("unsafe-eval"), "{csp}");
+    assert!(
+        head.contains("\r\nx-content-type-options: nosniff"),
+        "{head}"
+    );
+    assert!(head.contains("\r\nreferrer-policy: no-referrer"), "{head}");
+}
+
 async fn exercise(rt: impl Runtime, test_timeouts: bool, log: RequestLog) {
     let observed = Arc::new(Mutex::new(Vec::new()));
     let server = Server::bind(
@@ -174,11 +290,13 @@ async fn exercise(rt: impl Runtime, test_timeouts: bool, log: RequestLog) {
         let first = exchange(
             &rt,
             addr,
-            &format!("{HEALTH}X-Request-ID: ignored\r\nX-Forwarded-For: 198.51.100.2\r\n\r\n"),
+            &format!("{HEALTH}X-Request-ID: ignored\r\nX-Forwarded-For: 198.51.100.2\r\nX-Forwarded-Proto: https\r\nForwarded: proto=https\r\n\r\n"),
         )
         .await;
         assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first:?}");
         assert!(first.ends_with("\r\n\r\n{\"ok\":true}"));
+        assert_browser_headers(first.split_once("\r\n\r\n").unwrap().0);
+        assert!(!first.contains("\r\nstrict-transport-security:"));
         let second = exchange(&rt, addr, &format!("{HEALTH}\r\n")).await;
         assert_ne!(response_id(&first), response_id(&second));
         assert_eq!(
@@ -490,4 +608,94 @@ fn op_1_simulated_http_rate_limit() {
             sim.trace()
         );
     });
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn wa_11_vite_proxy_is_bounded_and_does_not_share_headers() {
+    use braid_rt::{Clock, TcpListener};
+    use futures_util::io::{AsyncBufReadExt, BufReader};
+
+    let mut sim = Simulation::new(37);
+    let rt = sim.runtime();
+    rt.clone().spawn_detached(async move {
+        let wildcard = Server::bind(
+            rt.clone(),
+            "0.0.0.0:0".parse().unwrap(),
+            MemDb::new(rt.clone()),
+            braid_api::http::AnonymousOnly,
+        )
+        .await
+        .unwrap()
+        .with_web(WebApp::vite());
+        assert_eq!(
+            wildcard.serve().await.unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        let mut vite = rt.listen_tcp("127.0.0.1:5173".parse().unwrap()).await.unwrap();
+        let server = Server::bind(
+            rt.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            MemDb::new(rt.clone()),
+            braid_api::http::AnonymousOnly,
+        )
+        .await
+        .unwrap()
+        .with_web(WebApp::vite());
+        let addr = server.local_addr().unwrap();
+        let upstream = async {
+            let (mut stream, _) = vite.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "GET /src/app.tsx?v=1 HTTP/1.1\r\n");
+            let mut headers = String::new();
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" { break; }
+                headers.push_str(&line);
+            }
+            assert!(headers.contains("host: 127.0.0.1:5173\r\n"), "{headers}");
+            assert!(headers.contains("accept: text/javascript\r\n"), "{headers}");
+            assert!(!headers.contains("private"), "{headers}");
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 10\r\nSet-Cookie: secret=ignored\r\nCache-Control: public\r\nContent-Security-Policy: ignored\r\nConnection: close\r\n\r\nexport {};").await.unwrap();
+            stream.close().await.unwrap();
+            let (mut stalled, _) = vite.accept().await.unwrap();
+            // The upstream publishes no response. It must see EOF when the
+            // deadline fires, rather than leaving a detached client running.
+            let mut request = String::new();
+            stalled.read_to_string(&mut request).await.unwrap();
+            assert!(request.starts_with("GET /stalled HTTP/1.1\r\n"));
+        };
+        let client = async {
+            let api = exchange(&rt, addr, "GET /api/v1/missing HTTP/1.1\r\nHost: braid\r\n\r\n").await;
+            assert_error(&api, 404, ErrorCode::NotFound);
+            let external = exchange(&rt, addr, "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").await;
+            assert_error(&external, 403, ErrorCode::Forbidden);
+            let module = exchange(&rt, addr, "GET /src/app.tsx?v=1 HTTP/1.1\r\nHost: localhost\r\nAccept: text/javascript\r\nCookie: private\r\nAuthorization: Bearer private\r\n\r\n").await;
+            assert!(module.starts_with("HTTP/1.1 200 OK\r\n"), "{module}");
+            assert!(module.ends_with("\r\n\r\nexport {};"), "{module}");
+            assert!(module.contains("\r\ncache-control: no-store"), "{module}");
+            assert!(!module.contains("ignored"), "{module}");
+            assert_browser_headers(module.split_once("\r\n\r\n").unwrap().0);
+            let before = rt.monotonic_micros();
+            let stalled = exchange(&rt, addr, "GET /stalled HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
+            assert_error(&stalled, 503, ErrorCode::Unavailable);
+            assert_browser_headers(stalled.split_once("\r\n\r\n").unwrap().0);
+            assert_eq!(rt.monotonic_micros() - before, 3_000_000);
+        };
+        assert!(matches!(
+            select(pin!(join(client, upstream)), pin!(server.serve())).await,
+            Either::Left(_)
+        ));
+    });
+    for _ in 0..500 {
+        match sim.step() {
+            Step::Complete => return,
+            Step::Stalled => break,
+            _ => {}
+        }
+    }
+    panic!("Vite proxy workload did not complete:\n{}", sim.trace());
 }

@@ -10,12 +10,11 @@ use braid_db::{Db, InstanceRole, NewWebSession, WebSession, WebSessionClient, We
 use braid_rt::{Clock, Rng};
 use braid_types::{Actor, ErrorCode, Timestamp, UserId, WebSessionId};
 use hmac::{Hmac, KeyInit, Mac};
-use http::{HeaderMap, HeaderValue, header, uri::Authority};
+use http::{HeaderMap, HeaderValue, header};
 use sha2::Sha256;
-use std::{
-    io,
-    net::{IpAddr, SocketAddr},
-};
+use std::{io, net::SocketAddr};
+
+use super::input::localhost_host;
 
 #[cfg(test)]
 mod tests;
@@ -235,25 +234,6 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str
         }
     }
     Ok(result)
-}
-
-fn localhost_host(headers: &HeaderMap) -> bool {
-    let mut hosts = headers.get_all(header::HOST).into_iter();
-    let Some(host) = hosts
-        .next()
-        .and_then(|value| Authority::try_from(value.as_bytes()).ok())
-    else {
-        return false;
-    };
-    if hosts.next().is_some() || host.as_str().contains('@') {
-        return false;
-    }
-    let host = host.host();
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn csrf_mac(id: WebSessionId, bearer: &str) -> Hmac<Sha256> {
