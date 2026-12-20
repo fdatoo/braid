@@ -117,7 +117,7 @@ def _is_loosened(base, current):
     return current["limit"] < base["limit"]
 
 
-def compare(base, current):
+def compare(base, current, fork=None):
     """Return weakening errors between two loaded budget files.
 
     Every base entry must survive in the current file. New entries are
@@ -134,7 +134,8 @@ def compare(base, current):
                 f"(was {old['unit']}/{old['direction']}, now {new['unit']}/{new['direction']})"
             )
             continue
-        if _is_loosened(old, new) and new["reason"] == old["reason"]:
+        inherited = fork and key in fork and new["reason"] == fork[key]["reason"]
+        if _is_loosened(old, new) and (new["reason"] == old["reason"] or inherited):
             errors.append(
                 f"{_label(key)}: limit loosened from {old['limit']} to {new['limit']} "
                 "without a changed reason"
@@ -150,9 +151,10 @@ def _run_git(repo, arguments):
 
 def _extract_base(repo, base_sha):
     """Load the budget file at a base revision, or None if it has none."""
-    if _run_git(repo, ["cat-file", "-e", f"{base_sha}^{{commit}}"]).returncode != 0:
+    tree = _run_git(repo, ["ls-tree", "-r", "--name-only", base_sha, "--", BUDGET_PATH])
+    if tree.returncode:
         raise BudgetError(f"base revision {base_sha} is not available")
-    if _run_git(repo, ["cat-file", "-e", f"{base_sha}:{BUDGET_PATH}"]).returncode != 0:
+    if not tree.stdout:
         return None
     shown = _run_git(repo, ["show", f"{base_sha}:{BUDGET_PATH}"])
     if shown.returncode != 0:
@@ -192,7 +194,15 @@ def check_git(repo, event_ref, event_before, head, current_path):
     if base is None:
         print("load budgets: first introduction, current file validated")
         return 0
-    errors = compare(base, current)
+    # A stale branch may carry an older reason than main without editing it.
+    fork = None
+    if event_ref != MAIN_REF:
+        common = _run_git(repo, ["merge-base", base_sha, head])
+        if common.returncode:
+            raise BudgetError("cannot determine where the branch diverged from main")
+        if common.stdout.strip() != base_sha:
+            fork = _extract_base(repo, common.stdout.strip())
+    errors = compare(base, current, fork)
     if errors:
         for error in errors:
             print(f"load budget check failed: {error}", file=sys.stderr)

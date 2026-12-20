@@ -479,6 +479,16 @@ class GitHistoryTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("p99_commit_wait", result.stderr)
 
+            updated = find_entry(main_entries, "reference", "p99_commit_wait")
+            updated["reason"] = "A faster reference disk supports a tighter bound."
+            _git(repo, "checkout", "main")
+            revised = _commit_budgets(repo, main_entries, "Explain the new bound")
+            _git(repo, "checkout", "feature")
+            _git(repo, "update-ref", "refs/remotes/origin/main", revised)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("without a changed reason", result.stderr)
+
     def test_branch_stale_before_introduction_fails(self):
         # The branch is cut before main introduces the budgets, then
         # introduces them looser than main. Against the origin/main tip
@@ -578,6 +588,15 @@ class GitHistoryTests(unittest.TestCase):
             head_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
             result = _run_checker_git(repo, "refs/heads/main", "1" * 40, head_sha)
             self.assertNotEqual(result.returncode, 0)
+
+    def test_missing_base_blob_is_not_a_first_introduction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base = self._repo_with_base(directory)
+            blob = _git(repo, "rev-parse", f"{base}:tests/load/budgets.toml").stdout.strip()
+            (Path(repo) / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            result = _run_checker_git(repo, "refs/heads/main", base, base)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("could not read", result.stderr)
 
     def test_deleted_current_file_fails(self):
         with tempfile.TemporaryDirectory() as directory:
