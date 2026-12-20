@@ -192,9 +192,11 @@ async fn browser_routes(rt: &impl Runtime) {
             .await
         };
 
-        send(rt, addr, "GET", LIST, None, None)
-            .await
-            .error(401, REJECTED);
+        for path in [LIST, CSRF] {
+            send(rt, addr, "GET", path, None, None)
+                .await
+                .error(401, REJECTED);
+        }
         send(
             rt,
             addr,
@@ -213,9 +215,9 @@ async fn browser_routes(rt: &impl Runtime) {
         assert_eq!(recovered.headers[CSRF_HEADER], csrf(&current.issued));
         assert!(!recovered.headers.contains_key(header::SET_COOKIE));
         assert_ne!(recovered.headers[CSRF_HEADER], csrf(&second.issued));
-        let outsider_csrf = get(CSRF, &outsider).await;
+        assert_ne!(admin, other);
         assert_eq!(
-            outsider_csrf.success(),
+            get(CSRF, &outsider).await.success(),
             &serde_json::json!({ "session_id": outsider.id, "user_id": other })
         );
 
@@ -342,75 +344,6 @@ async fn browser_routes(rt: &impl Runtime) {
     ));
 }
 
-async fn csrf_owner_routes(rt: &impl Runtime) {
-    let wall = TestWall(Arc::new(AtomicI64::new(rt.now().as_unix_micros())));
-    let db = MemDb::new(wall.clone());
-    let cookies = SessionCookies::default();
-    let (admin, current, prepared) = claim(&db, rt, cookies).await;
-    let current = Browser {
-        id: current.id,
-        issued: issue(prepared, &current, wall.now()),
-    };
-    let other = UserId::from_timestamp(rt.now(), [12; 10]).unwrap();
-    db.create_user(
-        mutation(admin),
-        NewUser {
-            id: other,
-            username: LoginKey::new("other").unwrap(),
-            email: None,
-            password: PasswordHash::from_phc("fixture".into()),
-        },
-    )
-    .await
-    .unwrap();
-    let outsider = browser(
-        &db,
-        rt,
-        &wall,
-        other,
-        LoginKey::new("other").unwrap(),
-        12,
-        "Other owner",
-    )
-    .await;
-    let server = Server::bind(rt.clone(), WEB_ADDR.parse().unwrap(), db.clone(), cookies)
-        .await
-        .unwrap();
-    let addr = server.local_addr().unwrap();
-    let verify = async {
-        // Anonymous and forged-cookie requests are typed 401s; send()
-        // asserts every reply, success or error, is no-store.
-        send(rt, addr, "GET", CSRF, None, None)
-            .await
-            .error(401, REJECTED);
-        send(
-            rt,
-            addr,
-            "GET",
-            CSRF,
-            Some("__Host-braid_session=bad"),
-            None,
-        )
-        .await
-        .error(401, REJECTED);
-        let first = send(rt, addr, "GET", CSRF, Some(pair(&current.issued)), None).await;
-        assert_eq!(
-            first.success(),
-            &serde_json::json!({ "session_id": current.id, "user_id": admin })
-        );
-        let second = send(rt, addr, "GET", CSRF, Some(pair(&outsider.issued)), None).await;
-        assert_eq!(
-            second.success(),
-            &serde_json::json!({ "session_id": outsider.id, "user_id": other })
-        );
-        assert_ne!(admin, other);
-    };
-    assert!(matches!(
-        select(pin!(server.serve()), pin!(verify)).await,
-        Either::Right(_)
-    ));
-}
-
 #[test]
 fn ad_6_expiry_between_cookie_verification_and_revoke_returns_401() {
     struct ExpireAfterVerification(TestWall, Timestamp);
@@ -479,21 +412,5 @@ fn ad_6_live_browser_routes_reject_forged_csrf_and_lost_authority() {
     let rt = executor.handle();
     executor
         .block_on(rt.timeout(Duration::from_secs(10), browser_routes(&rt)))
-        .unwrap();
-}
-
-#[test]
-fn dst_session_csrf_names_the_authorized_owner() {
-    for seed in crate::simulation_seeds() {
-        simulate(seed, |rt| async move { csrf_owner_routes(&rt).await });
-    }
-}
-
-#[test]
-fn live_session_csrf_names_the_authorized_owner() {
-    let executor = Executor::new().unwrap();
-    let rt = executor.handle();
-    executor
-        .block_on(rt.timeout(Duration::from_secs(10), csrf_owner_routes(&rt)))
         .unwrap();
 }
