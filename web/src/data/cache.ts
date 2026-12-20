@@ -153,10 +153,11 @@ class Entry<T> {
         if (current !== undefined && current !== generation) this.retryAuth();
         return;
       }
-      if (this.snapshot.kind === "value") {
-        // A failed background refresh keeps the loaded value and any
-        // outstanding optimistic overlays. Only a load with no value to
-        // show falls through to the error state below.
+      if (this.snapshot.kind === "value" && !(error instanceof ApiFailure && (error.status === 403 || error.status === 404))) {
+        // A transient background refresh failure keeps the loaded value and
+        // any outstanding optimistic overlays. Definitive 403 and 404
+        // responses, and a load with no value to show, fall through to the
+        // error state below.
         this.stale = true;
         return;
       }

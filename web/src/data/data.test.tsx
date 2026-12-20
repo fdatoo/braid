@@ -253,6 +253,45 @@ test("a failed refresh preserves a loaded snapshot and outstanding overlays unti
   expect(read).toHaveBeenCalledTimes(3);
 });
 
+test.each([403, 404])("a %i refresh after loading renders the error instead of the stale value or overlays", async (status) => {
+  const data = createDataLayer({ accountId: "alice" });
+  onTestFinished(data.dispose);
+  type Row = { label: string; title: string; resolved: boolean };
+  const refresh = Promise.withResolvers<Row>();
+  const read = vi.fn<() => Promise<Row>>()
+    .mockResolvedValueOnce({ label: "open", title: "Original", resolved: false })
+    .mockImplementationOnce(() => refresh.promise);
+  const resource = defineResource(read);
+  function View() {
+    const value = data.useResource(resource, () => []);
+    return <output>{value().label} {value().title} {String(value().resolved)}</output>;
+  }
+  const container = renderInDom(() => (
+    <Errored fallback={(error) => {
+      const failure = error();
+      return failure instanceof ApiFailure ? `${failure.status} ${failure.requestId}` : "Wrong error";
+    }}>
+      <Loading fallback="Loading"><View /></Loading>
+    </Errored>
+  ));
+  await vi.waitFor(() => expect(container.textContent).toBe("open Original false"));
+  const send = Promise.withResolvers<void>();
+  const edit = data.optimistic(resource, [], (row) => ({ ...row, label: "queued" }), () => send.promise);
+  flush();
+  expect(container.textContent).toBe("queued Original false");
+  data.invalidate(resource, []);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  const handled = refresh.promise.catch(() => {});
+  refresh.reject(new ApiFailure({
+    response: new Response(null, { status, headers: { "X-Request-Id": "fixture-id" } }),
+  }));
+  await handled;
+  flush();
+  expect(container.textContent).toBe(`${status} fixture-id`);
+  send.resolve();
+  await edit;
+});
+
 test("pending mutations report concurrent work without taking a cache update", async () => {
   const work = Promise.withResolvers<string>();
   const pending = createPendingMutation((send: () => Promise<string>) => send());
