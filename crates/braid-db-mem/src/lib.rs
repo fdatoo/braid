@@ -1069,23 +1069,30 @@ impl Db for MemDb {
         })
     }
 
-    async fn feature_flag(&self, name: &str) -> Result<Option<Versioned<bool>>, DbError> {
-        self.read(|state| Ok(state.flags.get(name).cloned()))
+    async fn flag_snapshot(&self) -> Result<FlagSnapshot, DbError> {
+        self.read(|state| {
+            FlagSnapshot::try_from_fn(|flag| Ok(state.flags.get(flag.spec().name).copied()))
+        })
+    }
+
+    async fn feature_flag(&self, key: FlagKey) -> Result<Option<Versioned<bool>>, DbError> {
+        self.read(|state| Ok(state.flags.get(key.name()).copied()))
     }
 
     async fn set_feature_flag(
         &self,
         mutation: Mutation,
-        name: &str,
+        key: FlagKey,
         expected: Option<u64>,
         value: bool,
     ) -> Result<Committed<u64>, DbError> {
         self.change(mutation, |state, _| {
-            let version = checked_version(state.flags.get(name), expected)?;
+            let version = checked_version(state.flags.get(key.name()), expected)?;
+            let name = key.into_name();
             state
                 .flags
-                .insert(name.to_owned(), Versioned { version, value });
-            Ok((version, AuditAction::FeatureFlagSet(name.to_owned())))
+                .insert(name.clone(), Versioned { version, value });
+            Ok((version, AuditAction::FeatureFlagSet(name)))
         })
     }
 

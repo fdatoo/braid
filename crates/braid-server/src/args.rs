@@ -1,3 +1,4 @@
+use braid_types::flags::Flag;
 use std::{
     ffi::OsString,
     fmt,
@@ -17,6 +18,26 @@ pub enum Command {
     },
     /// Print committed audit entries from this local data root.
     AdminAudit(PathBuf),
+    /// Manage declared feature flags on a stopped instance.
+    AdminFlags {
+        /// The operator-supplied data root.
+        data: PathBuf,
+        /// The requested operation.
+        command: FlagsCommand,
+    },
+}
+
+/// Local feature flag operation, validated before opening the data root.
+pub enum FlagsCommand {
+    /// List the registry and current settings.
+    List,
+    /// Store an override for one declared flag.
+    Set {
+        /// Flag to override.
+        flag: Flag,
+        /// Desired state.
+        enabled: bool,
+    },
 }
 
 impl Command {
@@ -28,9 +49,7 @@ impl Command {
             Some("serve") => Self::parse_serve(args),
             Some("upgrade") => Self::parse_upgrade(args),
             Some("admin") => Self::parse_admin(args),
-            _ => Err(UsageError(
-                "expected --version, serve, upgrade, or admin audit",
-            )),
+            _ => Err(UsageError("expected --version, serve, upgrade, or admin")),
         }
     }
 
@@ -80,18 +99,46 @@ impl Command {
     }
 
     fn parse_admin(mut args: impl Iterator<Item = OsString>) -> Result<Self, UsageError> {
-        if args.next().as_deref().and_then(|arg| arg.to_str()) != Some("audit") {
-            return Err(UsageError("expected admin audit"));
+        match args.next().as_deref().and_then(|arg| arg.to_str()) {
+            Some("audit") => Ok(Self::AdminAudit(admin_data(args)?)),
+            Some("flags") => {
+                let command = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+                    Some("list") => FlagsCommand::List,
+                    Some("set") => {
+                        let flag = args
+                            .next()
+                            .as_deref()
+                            .and_then(|arg| arg.to_str())
+                            .and_then(Flag::from_name)
+                            .ok_or(UsageError("unknown feature flag"))?;
+                        let enabled = match args.next().as_deref().and_then(|arg| arg.to_str()) {
+                            Some("on") => true,
+                            Some("off") => false,
+                            _ => return Err(UsageError("flag state must be on or off")),
+                        };
+                        FlagsCommand::Set { flag, enabled }
+                    }
+                    _ => return Err(UsageError("expected admin flags list or set")),
+                };
+                Ok(Self::AdminFlags {
+                    command,
+                    data: admin_data(args)?,
+                })
+            }
+            _ => Err(UsageError("expected admin audit or admin flags")),
         }
-        if args.next().as_deref().and_then(|arg| arg.to_str()) != Some("--data") {
-            return Err(UsageError("admin audit requires --data"));
-        }
-        let data = path_arg(&mut args, "--data requires a path")?;
-        if args.next().is_some() {
-            return Err(UsageError("unexpected argument for admin audit"));
-        }
-        Ok(Self::AdminAudit(data))
     }
+}
+
+fn admin_data(mut args: impl Iterator<Item = OsString>) -> Result<PathBuf, UsageError> {
+    if args.next().as_deref().and_then(|arg| arg.to_str()) != Some("--data") {
+        return Err(UsageError("admin requires --data"));
+    }
+    let data = path_arg(&mut args, "--data requires a path")?;
+    if args.next().is_some() {
+        return Err(UsageError("unexpected argument for admin"));
+    }
+    Ok(data)
 }
 
 fn path_arg(

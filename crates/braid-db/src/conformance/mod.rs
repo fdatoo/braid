@@ -9,6 +9,7 @@ mod audit;
 mod completion;
 mod concurrency;
 pub mod durability;
+mod flags;
 mod lifecycle;
 mod outbox;
 mod pending_password;
@@ -19,6 +20,7 @@ mod web_sessions;
 pub use audit::{d47_password_lockout_audit, m0_privileged_operations_audit};
 pub use completion::{ad_5_pending_completion_races, wa_5_pending_completion_checks};
 pub use concurrency::{concurrent_m0_operations, concurrent_m0_operations_with_checkpoint};
+pub use flags::op_6_flag_snapshots;
 pub use lifecycle::{
     ad_5_revoke_races_with_redemption, credential_lifecycle_with_checkpoint,
     wa_5_credential_lifecycle, wa_5_enrollment_session_recheck,
@@ -51,6 +53,17 @@ use std::{
 };
 
 const NOW: i64 = 1_700_000_000;
+
+/// Independent storage keys for generated and crash-test workloads. These
+/// names are never interpreted as inputs in a declared flag snapshot.
+pub fn fixture_flag(name: impl Into<String>) -> FlagKey {
+    let name = name.into();
+    assert!(
+        Flag::from_name(&name).is_none(),
+        "fixture key is a declared flag"
+    );
+    FlagKey(name)
+}
 
 /// Writer clock passed to the factory. The suite controls its wall time;
 /// monotonic time comes from the test runtime.
@@ -136,7 +149,7 @@ pub async fn crash_checkpoint_view(db: &impl Db) -> String {
     capture!(db.list_invites(page(None, 50)).await.unwrap());
     capture!(db.instance_settings().await.unwrap());
     for flag in ["conformance-alpha", "conformance-beta"] {
-        capture!(db.feature_flag(flag).await.unwrap());
+        capture!(db.feature_flag(fixture_flag(flag)).await.unwrap());
     }
     for consumer in 0..3 {
         let id = SubscriberId::new(format!("worker-{consumer}")).unwrap();

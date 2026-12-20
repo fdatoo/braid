@@ -7,6 +7,7 @@ use super::{
 use crate::{
     CsrfProof, ROUTES, Services,
     http::{Verified, Verifier, VerifyRequest},
+    registry::tests::instance_edit_key,
 };
 use braid_authz::Principal;
 use braid_db::{Db, PageLimit, PageRequest as DbPageRequest};
@@ -1041,7 +1042,7 @@ fn conditional_dispatch_preserves_state_audit_and_outbox_on_failure() {
             .append("idempotency-key", HeaderValue::from_static("two"));
         let rejected = respond(&rt, &db, &owner, duplicate_key).await;
         assert_eq!(rejected.0, StatusCode::BAD_REQUEST);
-        assert_eq!(db.feature_flag("fixture").await.unwrap(), None);
+        assert_eq!(db.feature_flag(instance_edit_key()).await.unwrap(), None);
         assert_eq!(db.read_outbox(page()).await.unwrap().items, before);
         assert_eq!(db.list_audit(page()).await.unwrap().items, before_audit);
         for version in [None, Some("*"), Some("W/\"0\""), Some("\"1\"")] {
@@ -1058,13 +1059,13 @@ fn conditional_dispatch_preserves_state_audit_and_outbox_on_failure() {
                     (StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
                 );
             }
-            assert_eq!(db.feature_flag("fixture").await.unwrap(), None);
+            assert_eq!(db.feature_flag(instance_edit_key()).await.unwrap(), None);
             assert_eq!(db.read_outbox(page()).await.unwrap().items, before);
             assert_eq!(db.list_audit(page()).await.unwrap().items, before_audit);
         }
         let ok = respond(&rt, &db, &owner, request(Some("\"0\""))).await;
         assert_eq!(ok.0, StatusCode::OK);
-        let committed = db.feature_flag("fixture").await.unwrap().unwrap();
+        let committed = db.feature_flag(instance_edit_key()).await.unwrap().unwrap();
         assert_eq!(committed.version, 1);
         assert!(committed.value);
         let events = db.read_outbox(page()).await.unwrap().items;
@@ -1074,7 +1075,10 @@ fn conditional_dispatch_preserves_state_audit_and_outbox_on_failure() {
         assert_eq!(audit.last().unwrap().request.id.to_string(), FIXTURE_ID);
         let stale = respond(&rt, &db, &owner, request(Some("\"0\""))).await;
         assert_eq!(stale.0, StatusCode::CONFLICT);
-        assert_eq!(db.feature_flag("fixture").await.unwrap(), Some(committed));
+        assert_eq!(
+            db.feature_flag(instance_edit_key()).await.unwrap(),
+            Some(committed)
+        );
         assert_eq!(db.read_outbox(page()).await.unwrap().items, events);
         assert_eq!(db.list_audit(page()).await.unwrap().items, audit);
 
@@ -1087,7 +1091,11 @@ fn conditional_dispatch_preserves_state_audit_and_outbox_on_failure() {
         statuses.sort_unstable();
         assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
         assert_eq!(
-            db.feature_flag("fixture").await.unwrap().unwrap().version,
+            db.feature_flag(instance_edit_key())
+                .await
+                .unwrap()
+                .unwrap()
+                .version,
             2
         );
         assert_eq!(

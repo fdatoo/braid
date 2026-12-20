@@ -2,7 +2,7 @@
 
 mod upgrade;
 
-use braid_server::Command;
+use braid_server::{Command, FlagsCommand};
 use rt_tokio::Executor;
 use std::{error::Error, path::Path, process::ExitCode};
 
@@ -17,15 +17,33 @@ fn main() -> ExitCode {
         Ok(Command::AdminAudit(data)) => {
             report(braid_cli::admin_audit(&data, std::io::stdout().lock()))
         }
+        Ok(Command::AdminFlags { data, command }) => run_flags(&data, command),
         Err(error) => {
             eprintln!("braid: {error}");
             eprintln!(
                 "usage: braid --version | braid serve --data PATH [--config PATH] | \
-                 braid upgrade --plan --data PATH | braid admin audit --data PATH"
+                 braid upgrade --plan --data PATH | braid admin audit --data PATH | \
+                 braid admin flags list --data PATH | \
+                 braid admin flags set NAME on|off --data PATH"
             );
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_flags(data: &Path, command: FlagsCommand) -> ExitCode {
+    report(braid_server::admin_flags(
+        data,
+        command,
+        std::io::stdout().lock(),
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn run_flags(_: &Path, _: FlagsCommand) -> ExitCode {
+    eprintln!("braid: admin flags is unavailable on this platform");
+    ExitCode::FAILURE
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

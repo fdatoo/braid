@@ -1,5 +1,6 @@
 use super::*;
 use crate::{SqliteDb, migrations};
+use braid_db::conformance::fixture_flag;
 use braid_db::{Committed, Db, Mutation, OutboxSeq, PageLimit, PageRequest, Request};
 use braid_db_mem::MemDb;
 use braid_rt::Runtime;
@@ -45,7 +46,7 @@ impl Operation {
             tx,
             Timestamp::from_unix_micros(0),
             self.mutation(),
-            self.name(),
+            fixture_flag(self.name()),
             None,
             self.value,
         )?;
@@ -258,7 +259,7 @@ fn verify(
         let crash_group = fault.map(|point| point.group);
         let mut unknown_present = None;
         for (op, reply) in ops.iter().zip(replies) {
-            let state = crate::settings::feature_flag(&tx, &op.name()).unwrap();
+            let state = crate::settings::feature_flag(&tx, &fixture_flag(op.name())).unwrap();
             let present = match (crash_group, reply) {
                 (None, Err(DbError::Conflict)) if op.reject => false,
                 (None, Ok(_)) | (Some(_), Ok(_)) if !op.reject => {
@@ -295,7 +296,7 @@ fn verify(
             };
             if present {
                 let expected = memory
-                    .set_feature_flag(op.mutation(), &op.name(), None, op.value)
+                    .set_feature_flag(op.mutation(), fixture_flag(op.name()), None, op.value)
                     .await
                     .unwrap();
                 if let Ok(ack) = reply {
@@ -304,7 +305,7 @@ fn verify(
             }
             assert_eq!(
                 state,
-                memory.feature_flag(&op.name()).await.unwrap(),
+                memory.feature_flag(fixture_flag(op.name())).await.unwrap(),
                 "{op:?}"
             );
         }
@@ -351,11 +352,11 @@ async fn first_write(db: &impl Db) -> Committed<u64> {
         request,
     };
     let acknowledged = db
-        .set_feature_flag(mutation, name, None, true)
+        .set_feature_flag(mutation, fixture_flag(name), None, true)
         .await
         .unwrap();
     assert_eq!(
-        db.feature_flag(name).await.unwrap(),
+        db.feature_flag(fixture_flag(name)).await.unwrap(),
         Some(braid_db::Versioned {
             version: 1,
             value: true

@@ -48,6 +48,7 @@ Some ledger rows are closed by making the mistake impossible to compile or merge
 
 - Routes without a declared action and loader do not compile.
 - By-ID loaders for repository-owned objects do not exist in the trait.
+- Feature flag decisions take a declared `Flag` and an immutable `FlagSnapshot`. Load one snapshot at the start of each flag-dependent request or core step. The registry records each flag's name, default, owner and removal milestone. String-keyed storage fixtures are available only to conformance builds.
 - The runtime lints ban ambient time, randomness, sockets, files and HTTP clients outside their crates.
 - A lint bans options that disable TLS verification and non-constant-time comparison of secrets.
 - The front-end lint bans raw-HTML sinks.

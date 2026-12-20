@@ -682,14 +682,14 @@ impl<B: Db, R: Db> Pair<B, R> {
         );
 
         let name = ["conformance-alpha", "conformance-beta"][generator.pick(2)];
-        let expected = same!(self, |db| db.feature_flag(name).await)
+        let expected = same!(self, |db| db.feature_flag(fixture_flag(name)).await)
             .unwrap()
             .map(|v| v.version);
         let value = generator.pick(2) == 0;
         let _ = same!(self, |db| db
-            .set_feature_flag(metadata.clone(), name, expected, value)
+            .set_feature_flag(metadata.clone(), fixture_flag(name), expected, value)
             .await);
-        let _ = same!(self, |db| db.feature_flag(name).await);
+        let _ = same!(self, |db| db.feature_flag(fixture_flag(name)).await);
         let appended = same!(self, |db| db.append_outbox(metadata.clone()).await).unwrap();
 
         let consumer = SubscriberId::new(format!("worker-{}", generator.pick(3))).unwrap();

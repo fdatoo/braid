@@ -476,7 +476,8 @@ pub async fn m0_privileged_operations_audit<D: Db>(
     );
     let edit = history.mutation(&admin_actor);
     history.applied(
-        db.set_feature_flag(edit, "queue", None, true).await,
+        db.set_feature_flag(edit, Flag::Queue.into(), None, true)
+            .await,
         admin_actor,
         FeatureFlagSet("queue".into()),
     );

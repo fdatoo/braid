@@ -78,6 +78,16 @@ fn concurrent_m0_operations() {
 }
 
 #[test]
+fn op_6_flag_snapshots() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::op_6_flag_snapshots(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
 fn outbox_delivery_storage() {
     let executor = Executor::new().unwrap();
     let fixture = Fixture::new(&executor);

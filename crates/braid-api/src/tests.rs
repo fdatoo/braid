@@ -4,8 +4,9 @@ use crate::{
     request_meta::{AuthorizedRequest, Page, PageRequest, Version},
 };
 use braid_authz::{Repository, RepositoryRole, RepositoryTarget, Target};
+use braid_db::conformance::fixture_flag;
 use braid_db::{
-    DbError, IssuedCredential, LoginKey, Mutation, NewUser, NewWebSession, PageLimit,
+    DbError, FlagKey, IssuedCredential, LoginKey, Mutation, NewUser, NewWebSession, PageLimit,
     PageRequest as DbPageRequest, PasswordHash, Request as DbRequest, SetupTokenHash,
     WebSessionClient, WebSessionHash,
 };
@@ -1175,6 +1176,10 @@ pub(super) async fn load_claimed_instance(
     }))
 }
 
+pub(crate) fn instance_edit_key() -> FlagKey {
+    fixture_flag("fixture")
+}
+
 pub(super) async fn invalidate_instance(
     services: &Services<'_, impl Db>,
     request: &AuthorizedRequest<'_>,
@@ -1197,7 +1202,7 @@ pub(super) async fn invalidate_instance(
                     id: request.metadata.id,
                 },
             },
-            "fixture",
+            instance_edit_key(),
             (expected != 0).then_some(expected),
             true,
         )

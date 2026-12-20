@@ -11,7 +11,49 @@ pub use identity::*;
 pub use records::*;
 
 use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
+pub use braid_types::{
+    Versioned,
+    flags::{Flag, FlagSnapshot},
+};
 use std::num::NonZeroU64;
+
+/// Persistence key for a declared flag. Operators must resolve text to a
+/// [`Flag`] at the boundary before constructing a key.
+///
+/// ```compile_fail,E0423
+/// use braid_db::FlagKey;
+/// let key = FlagKey("undeclared".to_owned());
+/// ```
+#[cfg_attr(
+    not(feature = "conformance"),
+    doc = "
+The fixture constructor is not available without the conformance feature.
+
+```compile_fail,E0432
+use braid_db::conformance::fixture_flag;
+let key = fixture_flag(\"undeclared\");
+```"
+)]
+#[derive(Debug)]
+pub struct FlagKey(String);
+
+impl FlagKey {
+    /// The name used in storage, audit and outbox records.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// Consumes the key to preserve its name in a durable record.
+    pub fn into_name(self) -> String {
+        self.0
+    }
+}
+
+impl From<Flag> for FlagKey {
+    fn from(flag: Flag) -> Self {
+        Self(flag.spec().name.to_owned())
+    }
+}
 
 /// Transactional storage for the M0 domain.
 ///
@@ -619,20 +661,39 @@ pub trait Db: Send + Sync {
         settings: InstanceSettings,
     ) -> impl Future<Output = Result<Committed<u64>, DbError>> + Send;
 
-    /// Reads the value and version for a known flag name. `None` means no
-    /// stored override; a read failure must not become the default.
+    /// Reads all declared flags from one committed view. Hold the result
+    /// for the whole flag-dependent request or step. Unknown historical
+    /// keys are not inputs to decisions; storage errors are not defaults.
+    fn flag_snapshot(&self) -> impl Future<Output = Result<FlagSnapshot, DbError>> + Send;
+
+    /// Reads a single stored override. Use [`Self::flag_snapshot`] for
+    /// effective values in requests and core steps.
+    ///
+    /// ```compile_fail,E0308
+    /// use braid_db::Db;
+    /// async fn raw_flag(db: &impl Db) {
+    ///     let _ = db.feature_flag("undeclared").await;
+    /// }
+    /// ```
     fn feature_flag(
         &self,
-        name: &str,
+        key: FlagKey,
     ) -> impl Future<Output = Result<Option<Versioned<bool>>, DbError>> + Send;
 
     /// Saves a feature flag with an expected version (`None` for initial
     /// creation) and records the change in audit and outbox rows. Returns the
     /// new version or `Conflict` if the expectation is stale.
+    ///
+    /// ```compile_fail,E0308
+    /// use braid_db::{Db, Mutation};
+    /// async fn raw_flag(db: &impl Db, mutation: Mutation) {
+    ///     let _ = db.set_feature_flag(mutation, "undeclared", None, true).await;
+    /// }
+    /// ```
     fn set_feature_flag(
         &self,
         mutation: Mutation,
-        name: &str,
+        key: FlagKey,
         expected: Option<u64>,
         value: bool,
     ) -> impl Future<Output = Result<Committed<u64>, DbError>> + Send;

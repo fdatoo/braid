@@ -63,9 +63,25 @@ impl SqliteDb {
         data_dir: &Path,
         clock: impl Clock + 'static,
     ) -> Result<Self, DbError> {
-        let directory = data_dir.join("db");
         let clock: Arc<dyn Clock> = Arc::new(clock);
         migrations::prepare(rt, data_dir, clock.now(), migrations::REGISTRY, |_| Ok(())).await?;
+        Self::open_files(rt, data_dir, clock).await
+    }
+
+    /// Opens an existing, current instance for local maintenance. Does not
+    /// initialize, upgrade or restore storage. The caller must hold exclusive
+    /// instance ownership until [`Self::close`] returns.
+    pub async fn open_existing(rt: &impl Runtime, data_dir: &Path) -> Result<Self, DbError> {
+        migrations::require_current(rt, &data_dir.join("db")).await?;
+        Self::open_files(rt, data_dir, Arc::new(rt.clone())).await
+    }
+
+    async fn open_files(
+        rt: &impl Runtime,
+        data_dir: &Path,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, DbError> {
+        let directory = data_dir.join("db");
         let meta = FileDb::open(rt.clone(), &directory, "meta", 2, |_| Ok(())).await?;
         let stream = match FileDb::open(rt.clone(), &directory, "stream", 1, |_| Ok(())).await {
             Ok(stream) => stream,

@@ -107,6 +107,19 @@ pub async fn plan(rt: &impl Runtime, data_dir: &Path) -> Result<Vec<PlannedMigra
     Ok(plan_from(version))
 }
 
+pub(crate) async fn require_current(rt: &impl Runtime, directory: &Path) -> Result<(), DbError> {
+    let (interrupted, version) = inspect(rt, directory, REGISTRY).await?;
+    if interrupted || version != head(REGISTRY) {
+        return Err(problem("database is not ready; start braid serve first"));
+    }
+    for schema in ["stream", "search"] {
+        if !exists(rt, &db_path(directory, schema)).await? {
+            return Err(problem(format!("existing database is missing {schema}.db")));
+        }
+    }
+    Ok(())
+}
+
 /// Plans the migrations for an instance whose data directory does not exist.
 /// Does not inspect or create any paths.
 pub fn plan_new_instance() -> Vec<PlannedMigration> {

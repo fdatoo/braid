@@ -16,14 +16,15 @@ pub async fn outbox_delivery_storage<D: Db>(rt: &impl Runtime, open: impl AsyncF
     assert!(outbox_since(&db, None).await.is_empty());
     assert_eq!(db.append_outbox(mutation(1)).await.unwrap().seq, seq(1));
     assert_eq!(
-        db.set_feature_flag(mutation(2), "queue", None, true)
+        db.set_feature_flag(mutation(2), Flag::Queue.into(), None, true)
             .await
             .unwrap()
             .seq,
         seq(2)
     );
     assert!(matches!(
-        db.set_feature_flag(mutation(3), "queue", None, false).await,
+        db.set_feature_flag(mutation(3), Flag::Queue.into(), None, false)
+            .await,
         Err(DbError::Conflict)
     ));
     for position in 3..=6 {

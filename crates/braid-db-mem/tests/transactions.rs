@@ -1,5 +1,6 @@
 //! Observable behavior of the reference adapter and its simulator hooks.
 
+use braid_db::conformance::fixture_flag;
 use braid_db::*;
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration, Runtime};
@@ -488,16 +489,28 @@ fn simulated_restart_uses_the_new_clock_and_isolates_old_database_handles() {
 
             // A stale handle kept by the harness can only change its abandoned state.
             let _ = stale
-                .set_feature_flag(mutation(), "stale", None, true)
+                .set_feature_flag(mutation(), fixture_flag("stale"), None, true)
                 .await;
-            assert!(recovered.feature_flag("stale").await.unwrap().is_none());
+            assert!(
+                recovered
+                    .feature_flag(fixture_flag("stale"))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
             let committed = recovered
-                .set_feature_flag(mutation(), "live", None, true)
+                .set_feature_flag(mutation(), fixture_flag("live"), None, true)
                 .await
                 .unwrap();
             assert_eq!(committed.seq, seq(3));
             assert_eq!(audit(&recovered)[2].recorded_at, expires_at);
-            assert!(stale.feature_flag("live").await.unwrap().is_none());
+            assert!(
+                stale
+                    .feature_flag(fixture_flag("live"))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
     });
     assert_eq!(sim.step(), Step::Polled);
@@ -1203,12 +1216,16 @@ fn d47_paused_password_attempts_audit_without_extending_the_pause() {
 fn op_6_visibility_and_checkpoints_survive_restart_without_sequence_gaps() {
     let (db, clock) = database();
     let consumer = SubscriberId::new("notifications").unwrap();
-    let set = |expected, value| run(db.set_feature_flag(mutation(), "example", expected, value));
+    let set =
+        |expected, value| run(db.set_feature_flag(mutation(), Flag::Queue.into(), expected, value));
     assert_eq!(set(None, false).unwrap().seq, seq(1));
-    let version = run(db.feature_flag("example")).unwrap().unwrap().version;
+    let version = run(db.feature_flag(Flag::Queue.into()))
+        .unwrap()
+        .unwrap()
+        .version;
     db.fail_next_transaction().unwrap();
     assert!(matches!(set(Some(version), true), Err(DbError::Storage(_))));
-    assert!(!run(db.feature_flag("example")).unwrap().unwrap().value);
+    assert!(!run(db.flag_snapshot()).unwrap().enabled(Flag::Queue));
     assert_eq!(log(&db).len(), 1);
     assert_eq!(audit(&db).len(), 1);
     assert_eq!(set(Some(version), true).unwrap().seq, seq(2));
@@ -1220,12 +1237,12 @@ fn op_6_visibility_and_checkpoints_survive_restart_without_sequence_gaps() {
         Err(DbError::Storage(_))
     ));
     let db = db.crash_and_restart(clock).unwrap();
-    assert!(run(db.feature_flag("example")).unwrap().unwrap().value);
+    assert!(run(db.flag_snapshot()).unwrap().enabled(Flag::Queue));
     assert_eq!(run(db.subscriber_cursor(&consumer)).unwrap(), Some(seq(1)));
     let first = run(db.read_outbox(page(Some(seq(1)), 1))).unwrap();
     assert_eq!(
         first.items[0].kind,
-        OutboxKind::Change(AuditAction::FeatureFlagSet("example".into()))
+        OutboxKind::Change(AuditAction::FeatureFlagSet("queue".into()))
     );
     assert_eq!(first.next, Some(seq(2)));
     let last = run(db.read_outbox(page(first.next, 1))).unwrap();

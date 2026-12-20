@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     ROUTES, SessionResponse,
     http::{BucketPolicy, RateLimits, Server, output},
-    registry::tests::DB_PATH,
+    registry::tests::{DB_PATH, instance_edit_key},
 };
 use braid_db::{
     AccountStatus, IssuedCredential, LoginKey, Mutation, NewPendingPassword, NewUser, PageLimit,
@@ -357,7 +357,7 @@ fn dst_session_wire_binds_csrf_and_passes_only_the_verified_selector() {
                     }
                 };
                 let cookie = format!("Cookie: {}\r\n", pair(&first));
-                let before = db.feature_flag("fixture").await.unwrap();
+                let before = db.feature_flag(instance_edit_key()).await.unwrap();
                 for proof in [
                     String::new(),
                     format!("X-CSRF-Token: {}\r\n", csrf(&second)),
@@ -396,7 +396,7 @@ fn dst_session_wire_binds_csrf_and_passes_only_the_verified_selector() {
                 ] {
                     check_error(&send(invalid).await, 401, REJECTED);
                 }
-                assert_eq!(db.feature_flag("fixture").await.unwrap(), before);
+                assert_eq!(db.feature_flag(instance_edit_key()).await.unwrap(), before);
                 let accepted = send(format!(
                     "{cookie}X-CSRF-Token: {}\r\nUser-Agent: Test browser/1\r\nX-Forwarded-For: 192.0.2.1\r\n",
                     csrf(&first),
@@ -408,7 +408,13 @@ fn dst_session_wire_binds_csrf_and_passes_only_the_verified_selector() {
                 assert_eq!(body["device"], "Test browser/1");
                 assert_eq!(body["address"], "127.0.0.1");
                 assert!(!head.contains(csrf(&first)));
-                assert!(db.feature_flag("fixture").await.unwrap().unwrap().value);
+                assert!(
+                    db.feature_flag(instance_edit_key())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .value
+                );
 
                 let get = format!("{HEALTH}{cookie}\r\n");
                 rt.sleep(Duration::from_secs(SESSION_SECONDS) - Duration::from_micros(1))
@@ -485,7 +491,12 @@ fn dst_session_wire_charges_rejected_cookies_to_the_peer() {
                         .lines()
                         .any(|header| header == "retry-after: 1")
                 );
-                assert!(db.feature_flag("fixture").await.unwrap().is_none());
+                assert!(
+                    db.feature_flag(instance_edit_key())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
 
                 let valid = exchange(
                     &rt,
@@ -498,7 +509,13 @@ fn dst_session_wire_charges_rejected_cookies_to_the_peer() {
                 )
                 .await;
                 assert!(valid.starts_with("HTTP/1.1 200 "));
-                assert!(db.feature_flag("fixture").await.unwrap().unwrap().value);
+                assert!(
+                    db.feature_flag(instance_edit_key())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .value
+                );
             };
             assert!(matches!(
                 select(pin!(server.serve()), pin!(client)).await,

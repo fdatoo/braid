@@ -160,6 +160,13 @@ A backup counts only once it has been restored (RP-9). `braid backup verify` res
 - **Health.** `/healthz` for liveness and `/readyz` for readiness, which checks the writer, the blob store and migration state.
 - **Admin view.** Runners and their slots, background jobs, quotas, the audit log and feature flags are available through `braid admin` and the API. The canvas has no admin artboards, so 1.0 exposes these through the CLI, and the runner and secret links in repository settings open simple list pages built from existing components.
 
+Run `braid admin flags list --data PATH` to see each declared flag's effective
+state, default, owner, removal milestone and override version. To change one,
+run `braid admin flags set NAME on|off --data PATH`. Both commands require a
+stopped instance with a current database. They do not initialize or upgrade
+storage. A set records a settings-component audit entry and an outbox event
+with the committed override. `queue` defaults to off and has no consumer in M0.
+
 ## Runners
 
 `braid runner register --server <url> --token <t>` exchanges a registration token for a runner credential. Runners report engine and version, slots, labels and free disk. A runner that stops renewing is marked offline, its leases expire and its work is redispatched. Removing a runner revokes its credential at once.

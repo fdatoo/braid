@@ -191,7 +191,11 @@ fn restart_identity_child() {
             .unwrap();
         assert_eq!(integrity, "ok");
         let marker = durability::flag_name(fault_group as u8);
-        let survived = db.feature_flag(&marker).await.unwrap().is_some();
+        let survived = db
+            .feature_flag(fixture_flag(&marker))
+            .await
+            .unwrap()
+            .is_some();
         match std::env::var("BRAID_CRASH_SURVIVES").unwrap().as_str() {
             "absent" => assert!(!survived, "unsynced identity group survived"),
             "present" => assert!(survived, "durable identity group lost"),

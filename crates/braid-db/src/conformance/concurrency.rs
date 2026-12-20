@@ -45,8 +45,11 @@ pub async fn concurrent_m0_operations_with_checkpoint<D: Db + 'static>(
         state = run_wave(rt, &db, scripts, &state, seed, round).await;
         // All operations have returned. No completed write may remain
         // invisible here, and no failed write may appear in either log.
-        for (key, name) in FLAGS.iter().enumerate() {
-            assert_eq!(db.feature_flag(name).await.unwrap(), state.flags[key]);
+        for (key, name) in FLAGS.into_iter().enumerate() {
+            assert_eq!(
+                db.feature_flag(fixture_flag(name)).await.unwrap(),
+                state.flags[key]
+            );
         }
         state.assert_logs(db.as_ref()).await;
     }
@@ -60,8 +63,11 @@ pub async fn concurrent_m0_operations_with_checkpoint<D: Db + 'static>(
     state.record(setup.actor, setup.request, AuditAction::SetupTokenRotated);
     state.assert_logs(db.as_ref()).await;
     assert!(!db.is_claimed().await.unwrap());
-    for (key, name) in FLAGS.iter().enumerate() {
-        assert_eq!(db.feature_flag(name).await.unwrap(), state.flags[key]);
+    for (key, name) in FLAGS.into_iter().enumerate() {
+        assert_eq!(
+            db.feature_flag(fixture_flag(name)).await.unwrap(),
+            state.flags[key]
+        );
     }
     for user in [1, 2] {
         assert_eq!(account(db.as_ref(), user).await, state.admin(user));
@@ -196,7 +202,7 @@ impl Op {
         match *self {
             Op::Set(key, expected, value) => {
                 match db
-                    .set_feature_flag(metadata.clone(), FLAGS[key], expected, value)
+                    .set_feature_flag(metadata.clone(), fixture_flag(FLAGS[key]), expected, value)
                     .await
                 {
                     Ok(commit) => Answer::Set(commit),
@@ -204,7 +210,7 @@ impl Op {
                     Err(other) => panic!("unexpected CAS result: {other:?}"),
                 }
             }
-            Op::Get(key) => Answer::Get(db.feature_flag(FLAGS[key]).await.unwrap()),
+            Op::Get(key) => Answer::Get(db.feature_flag(fixture_flag(FLAGS[key])).await.unwrap()),
             Op::Claim(user) => match db
                 .create_first_admin(
                     metadata.request,

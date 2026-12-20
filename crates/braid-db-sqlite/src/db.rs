@@ -1,14 +1,15 @@
 use crate::{SqliteDb, accounts, effects, factors, settings, sign_in};
 use braid_db::{
-    AuditAction, AuditEntry, AuditFilter, AuditResult, Committed, Db, DbError, InstanceSettings,
-    InviteMetadata, InviteSelector, InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation,
-    NewPendingPassword, NewUser, NewWebSession, OutboxEvent, OutboxSeq, Page, PageLimit,
-    PageRequest, Passkey, PasskeyId, PasskeyMetadata, PasskeyName, PasskeyProof,
-    PasskeyRegistration, PasswordAttempt, PasswordCompletion, PasswordHash, PasswordProof,
-    PasswordStart, PasswordStatus, PendingPasswordContext, PendingPasswordHash,
-    PendingPasswordMetadata, PendingPasswordPresentation, RecoveryCodeMetadata, Request,
-    SetupTokenHash, SetupTokenMetadata, SignInAttempt, SignInMethod, SignInOutcome, SubscriberId,
-    TotpEnrollment, TotpRemovalProof, User, Versioned, WebSession, WebSessionHash,
+    AuditAction, AuditEntry, AuditFilter, AuditResult, Committed, Db, DbError, FlagKey,
+    FlagSnapshot, InstanceSettings, InviteMetadata, InviteSelector, InviteTokenHash,
+    IssuedCredential, Login, LoginKey, Mutation, NewPendingPassword, NewUser, NewWebSession,
+    OutboxEvent, OutboxSeq, Page, PageLimit, PageRequest, Passkey, PasskeyId, PasskeyMetadata,
+    PasskeyName, PasskeyProof, PasskeyRegistration, PasswordAttempt, PasswordCompletion,
+    PasswordHash, PasswordProof, PasswordStart, PasswordStatus, PendingPasswordContext,
+    PendingPasswordHash, PendingPasswordMetadata, PendingPasswordPresentation,
+    RecoveryCodeMetadata, Request, SetupTokenHash, SetupTokenMetadata, SignInAttempt, SignInMethod,
+    SignInOutcome, SubscriberId, TotpEnrollment, TotpRemovalProof, User, Versioned, WebSession,
+    WebSessionHash,
 };
 use braid_types::{Actor, PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 
@@ -481,21 +482,23 @@ impl Db for SqliteDb {
         .await
     }
 
-    async fn feature_flag(&self, name: &str) -> Result<Option<Versioned<bool>>, DbError> {
-        let name = name.to_owned();
-        self.read(move |tx| settings::feature_flag(tx, &name)).await
+    async fn flag_snapshot(&self) -> Result<FlagSnapshot, DbError> {
+        self.read(settings::flag_snapshot).await
+    }
+
+    async fn feature_flag(&self, key: FlagKey) -> Result<Option<Versioned<bool>>, DbError> {
+        self.read(move |tx| settings::feature_flag(tx, &key)).await
     }
 
     async fn set_feature_flag(
         &self,
         mutation: Mutation,
-        name: &str,
+        key: FlagKey,
         expected: Option<u64>,
         value: bool,
     ) -> Result<Committed<u64>, DbError> {
-        let name = name.to_owned();
         self.write(move |tx, now| {
-            settings::set_feature_flag(tx, now, mutation, name, expected, value)
+            settings::set_feature_flag(tx, now, mutation, key, expected, value)
         })
         .await
     }

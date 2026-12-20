@@ -165,9 +165,14 @@ impl Write {
                     .seq
             }
             Self::Flag(group, value) => {
-                db.set_feature_flag(mutation(slot(group, 4)), &flag_name(group), None, value)
-                    .await?
-                    .seq
+                db.set_feature_flag(
+                    mutation(slot(group, 4)),
+                    fixture_flag(flag_name(group)),
+                    None,
+                    value,
+                )
+                .await?
+                .seq
             }
         })
     }
@@ -191,8 +196,8 @@ pub async fn assert_state(actual: &impl Db, model: &impl Db) {
     for group in 0..5 {
         let name = flag_name(group);
         assert_eq!(
-            actual.feature_flag(&name).await.unwrap(),
-            model.feature_flag(&name).await.unwrap()
+            actual.feature_flag(fixture_flag(&name)).await.unwrap(),
+            model.feature_flag(fixture_flag(&name)).await.unwrap()
         );
     }
     for id in 1..=5 {

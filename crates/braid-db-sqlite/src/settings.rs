@@ -1,6 +1,7 @@
 use crate::{accounts, effects, sign_in, sql, storage};
 use braid_db::{
-    AuditAction, Committed, DbError, InstanceRole, InstanceSettings, Mutation, Versioned,
+    AuditAction, Committed, DbError, FlagKey, FlagSnapshot, InstanceRole, InstanceSettings,
+    Mutation, Versioned,
 };
 use braid_types::{Actor, Timestamp, WebSessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -72,10 +73,18 @@ pub(crate) fn set_instance_settings(
     )
 }
 
+pub(crate) fn flag_snapshot(tx: &Transaction<'_>) -> Result<FlagSnapshot, DbError> {
+    FlagSnapshot::try_from_fn(|flag| read_flag_override(tx, flag.spec().name))
+}
+
 pub(crate) fn feature_flag(
     conn: &Connection,
-    name: &str,
+    key: &FlagKey,
 ) -> Result<Option<Versioned<bool>>, DbError> {
+    read_flag_override(conn, key.name())
+}
+
+fn read_flag_override(conn: &Connection, name: &str) -> Result<Option<Versioned<bool>>, DbError> {
     conn.query_row(
         "SELECT version, enabled FROM feature_flags WHERE name = ?1",
         [name],
@@ -94,23 +103,23 @@ pub(crate) fn set_feature_flag(
     tx: &Transaction<'_>,
     now: Timestamp,
     mutation: Mutation,
-    name: String,
+    key: FlagKey,
     expected: Option<u64>,
     enabled: bool,
 ) -> Result<Committed<u64>, DbError> {
-    let actual = feature_flag(tx, &name)?.map(|flag| flag.version);
+    let actual = feature_flag(tx, &key)?.map(|flag| flag.version);
     let version = sql::next_version(actual, expected)?;
     tx.execute(
         "INSERT INTO feature_flags (name, version, enabled) VALUES (?1, ?2, ?3)
          ON CONFLICT (name) DO UPDATE SET version = excluded.version, enabled = excluded.enabled",
-        (&name, version, enabled),
+        (key.name(), version, enabled),
     )
     .map_err(storage)?;
     effects::applied(
         tx,
         mutation,
         now,
-        AuditAction::FeatureFlagSet(name),
+        AuditAction::FeatureFlagSet(key.into_name()),
         version as u64,
     )
 }

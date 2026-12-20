@@ -315,15 +315,6 @@ impl SubscriberId {
     }
 }
 
-/// Value with a version that changes on every committed edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Versioned<T> {
-    /// Non-reused version of this key.
-    pub version: u64,
-    /// Current value.
-    pub value: T,
-}
-
 /// M0 instance address settings. Saving addresses does not imply reachability
 /// or provision a runner or hosted agent.
 #[derive(Debug, Clone, PartialEq, Eq)]

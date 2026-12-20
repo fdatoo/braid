@@ -1,5 +1,7 @@
 //! Startup configuration and wiring for the Braid executable.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod admin_flags;
 mod args;
 mod config;
 mod password;
@@ -9,7 +11,9 @@ mod serve;
 mod startup;
 mod web;
 
-pub use args::{Command, ServeOptions, UsageError};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use admin_flags::admin_flags;
+pub use args::{Command, FlagsCommand, ServeOptions, UsageError};
 pub use config::{Config, ConfigError};
 pub use password::PasswordService;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

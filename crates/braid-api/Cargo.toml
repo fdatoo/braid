@@ -38,6 +38,7 @@ url = "2"
 zeroize.workspace = true
 
 [dev-dependencies]
+braid-db = { path = "../braid-db", features = ["conformance"] }
 braid-db-mem = { path = "../braid-db-mem" }
 p256 = "0.14"
 proptest.workspace = true

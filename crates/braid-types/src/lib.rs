@@ -3,6 +3,7 @@
 
 mod actor;
 mod error;
+pub mod flags;
 mod id;
 mod oid;
 mod secret;
@@ -16,6 +17,15 @@ pub use oid::{HashAlgorithm, InvalidOid, Oid};
 pub use secret::Secret;
 
 use serde::{Deserialize, Serialize};
+
+/// Value with a version that changes on every committed edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Versioned<T> {
+    /// Non-reused version of this key.
+    pub version: u64,
+    /// Current value.
+    pub value: T,
+}
 
 /// Signed integer microseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -1,4 +1,5 @@
 use crate::{SqliteDb, storage};
+use braid_db::conformance::fixture_flag;
 use braid_db::*;
 use braid_rt::{Clock, Duration, Runtime, oneshot};
 use braid_types::{
@@ -472,7 +473,8 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         })
         .await;
         {
-            let mut canceled = pin!(db.set_feature_flag(mutation(4), "queued", None, true));
+            let mut canceled =
+                pin!(db.set_feature_flag(mutation(4), fixture_flag("queued"), None, true));
             poll_fn(|cx| {
                 assert!(canceled.as_mut().poll(cx).is_pending());
                 Poll::Ready(())
@@ -495,7 +497,7 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         );
         db.append_outbox(mutation(5)).await.unwrap();
         assert_eq!(
-            db.feature_flag("queued").await.unwrap(),
+            db.feature_flag(fixture_flag("queued")).await.unwrap(),
             Some(Versioned {
                 version: 1,
                 value: true
@@ -1575,9 +1577,10 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
         claim(&db).await;
         let claimed = db.outbox_head().await.unwrap();
         let initial = db.set_instance_settings(mutation(1), session(1).id, None, settings.clone()).await.unwrap();
-        let enabled = db.set_feature_flag(mutation(2), "queue", None, true).await.unwrap();
-        assert!(matches!(db.set_feature_flag(mutation(3), "queue", None, false).await, Err(DbError::Conflict)));
-        let off = db.set_feature_flag(mutation(4), "queue", Some(enabled.value), false).await.unwrap();
+        let queue = Flag::Queue;
+        let enabled = db.set_feature_flag(mutation(2), queue.into(), None, true).await.unwrap();
+        assert!(matches!(db.set_feature_flag(mutation(3), queue.into(), None, false).await, Err(DbError::Conflict)));
+        let off = db.set_feature_flag(mutation(4), queue.into(), Some(enabled.value), false).await.unwrap();
         let page_one = db.read_outbox(page(claimed, 2)).await.unwrap();
         assert_eq!(page_one.items.iter().map(|event| event.seq).collect::<Vec<_>>(), [initial.seq, enabled.seq]);
         assert_eq!(page_one.next, Some(enabled.seq));
@@ -1603,7 +1606,7 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
         drop(db);
         let db = open(&rt, dir.path(), &clock).await;
         assert_eq!(db.subscriber_cursor(&subscriber).await.unwrap(), Some(off.seq));
-        assert_eq!(db.feature_flag("queue").await.unwrap(), Some(Versioned { version: off.value, value: false }));
+        assert_eq!(db.flag_snapshot().await.unwrap().override_for(queue), Some(Versioned { version: off.value, value: false }));
         assert_eq!(db.instance_settings().await.unwrap(), Some(Versioned { version: initial.value, value: settings }));
         assert!(matches!(db.read_outbox(page(None, 10)).await, Err(DbError::CursorExpired { resume_after }) if resume_after == off.seq));
         assert_eq!(db.read_outbox(page(Some(enabled.seq), 10)).await.unwrap().items[0].seq, off.seq);
@@ -1613,6 +1616,17 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
         assert_eq!(audit.items[4].action, AuditAction::FeatureFlagSet("queue".into()));
         let next = db.append_outbox(mutation(5)).await.unwrap();
         assert_eq!(next.seq.get(), off.seq.get() + 1);
+    });
+}
+
+#[test]
+fn op_6_flag_snapshot_does_not_treat_failed_reads_as_defaults() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        assert!(!db.flag_snapshot().await.unwrap().enabled(Flag::Queue));
+        execute_test_sql(&db, "DROP TABLE feature_flags").await;
+        assert!(matches!(db.flag_snapshot().await, Err(DbError::Storage(_))));
     });
 }
 
@@ -1645,7 +1659,10 @@ fn abrupt_process_exit_recovers_commits_but_not_partial_transactions() {
                 .unwrap()
                 .is_some()
         );
-        assert_eq!(db.feature_flag("interrupted").await.unwrap(), None);
+        assert_eq!(
+            db.feature_flag(fixture_flag("interrupted")).await.unwrap(),
+            None
+        );
         assert_eq!(db.list_audit(page(None, 10)).await.unwrap().items.len(), 2);
         assert_eq!(db.read_outbox(page(None, 10)).await.unwrap().items.len(), 2);
     });
@@ -1669,7 +1686,7 @@ fn sqlite_crash_child() {
                     tx,
                     time(101),
                     mutation(3),
-                    "interrupted".into(),
+                    fixture_flag("interrupted"),
                     None,
                     true,
                 )?;
