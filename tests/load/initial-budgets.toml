@@ -1,0 +1,65 @@
+# Initial load budgets, as first introduced.
+#
+# This fixture pins the starting values. tests/load/budgets.toml may
+# tighten a limit, loosen one with a changed reason, or add metrics
+# without editing this fixture.
+
+[[budget]]
+row = "SC-1"
+scenario = "disjoint_ref_transactions_1000_writers"
+profile = "reference"
+metric = "ref_transactions_per_second"
+unit = "transactions_per_second"
+direction = "at_least"
+limit = 1000
+reason = "Section 15 SC-1 requires 1,000 sustained transactions per second for disjoint refs with 1,000 writers on the reference profile."
+
+[[budget]]
+row = "SC-1"
+scenario = "disjoint_ref_transactions_1000_writers"
+profile = "reference"
+metric = "p99_commit_wait"
+unit = "milliseconds"
+direction = "at_most"
+limit = 50
+reason = "Section 15 SC-1 caps the p99 commit wait at 50 ms for disjoint refs with 1,000 writers on the reference profile."
+
+[[budget]]
+row = "D49"
+scenario = "password_plus_totp_single_flow"
+profile = "constrained"
+metric = "p95_sign_in_latency"
+unit = "milliseconds"
+direction = "at_most"
+limit = 1000
+reason = "D49 sets the password plus TOTP p95 for a single active flow with production hashing at 1 s on the constrained profile, excluding enrollment and think time."
+
+[[budget]]
+row = "D49"
+scenario = "password_plus_totp_single_flow"
+profile = "reference"
+metric = "p95_sign_in_latency"
+unit = "milliseconds"
+direction = "at_most"
+limit = 500
+reason = "D49 sets the password plus TOTP p95 for a single active flow with production hashing at 500 ms on the reference profile, excluding enrollment and think time."
+
+[[budget]]
+row = "D49"
+scenario = "event_delivery_1000_streams"
+profile = "constrained"
+metric = "p99_event_delivery_latency"
+unit = "milliseconds"
+direction = "at_most"
+limit = 250
+reason = "D49 sets event delivery p99 at 250 ms to 1,000 streams on the constrained profile."
+
+[[budget]]
+row = "D49"
+scenario = "event_delivery_1000_streams"
+profile = "reference"
+metric = "p99_event_delivery_latency"
+unit = "milliseconds"
+direction = "at_most"
+limit = 250
+reason = "D49 sets event delivery p99 at 250 ms to 1,000 streams on the reference profile."

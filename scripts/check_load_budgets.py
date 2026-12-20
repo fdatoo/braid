@@ -16,9 +16,12 @@ malformed entries, and nonfinite or nonpositive limits, fail the check.
 
 In git mode the base file is read from history: pushes to main compare
 against the previous commit (event.before), and other branches compare
-against the merge base with origin/main. When the base revision has no
-budget file, the push introduces the budgets and the current file is
-validated on its own. An unavailable base revision fails the check.
+against the tip of origin/main. A merge base is not used, so a branch
+branched before main tightened a budget, or before the budgets were
+introduced, is still compared with the current main budgets. When the
+base revision has no budget file, the push introduces the budgets and
+the current file is validated on its own. An unavailable base revision
+fails the check.
 """
 
 import argparse
@@ -176,13 +179,10 @@ def check_git(repo, event_ref, event_before, head, current_path):
                 repo,
                 ["fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"],
             )
-        merged = _run_git(repo, ["merge-base", head, "origin/main"])
-        if merged.returncode != 0 or not merged.stdout.strip():
-            raise BudgetError(
-                "could not compute the merge base with origin/main: "
-                f"{merged.stderr.strip()}"
-            )
-        base_sha = merged.stdout.strip()
+        resolved = _run_git(repo, ["rev-parse", "--verify", "--quiet", "origin/main"])
+        if resolved.returncode != 0 or not resolved.stdout.strip():
+            raise BudgetError("could not resolve origin/main for the base revision")
+        base_sha = resolved.stdout.strip()
     base = _extract_base(repo, base_sha)
     if base is None:
         print("load budgets: first introduction, current file validated")

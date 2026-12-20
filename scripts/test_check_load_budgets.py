@@ -330,9 +330,12 @@ class BudgetComparisonTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
 
+INITIAL = SHIPPED.with_name("initial-budgets.toml")
+
+
 class ShippedBudgetTests(unittest.TestCase):
-    def test_shipped_budgets_have_expected_entries(self):
-        with SHIPPED.open("rb") as handle:
+    def test_initial_budgets_fixture_has_expected_entries(self):
+        with INITIAL.open("rb") as handle:
             data = tomllib.load(handle)
         entries = data["budget"]
         self.assertEqual(len(entries), 6)
@@ -354,13 +357,37 @@ class ShippedBudgetTests(unittest.TestCase):
             ("D49", "event_delivery_1000_streams", "reference",
              "p99_event_delivery_latency", "milliseconds", "at_most", 250),
         })
-        # No constrained SC-1 threshold is recorded: Section 15 states the
-        # 1,000 writer budget on the reference profile only.
-        self.assertFalse(any(
-            e["row"] == "SC-1" and e["profile"] == "constrained" for e in entries
-        ))
         for entry in entries:
             self.assertTrue(entry["reason"].strip())
+
+    def test_live_budgets_file_has_valid_shape(self):
+        # The live file may tighten a limit, loosen one with a changed
+        # reason, or add metrics, so this test checks only the shape:
+        # fields, types, profiles, directions, finite positive limits,
+        # nonblank strings, and unique entry identities.
+        with SHIPPED.open("rb") as handle:
+            data = tomllib.load(handle)
+        self.assertEqual(set(data), {"budget"})
+        entries = data["budget"]
+        self.assertIsInstance(entries, list)
+        self.assertTrue(entries)
+        seen = set()
+        for entry in entries:
+            self.assertIsInstance(entry, dict)
+            self.assertEqual(set(entry), set(FIELD_ORDER))
+            for field in ("row", "scenario", "profile", "metric", "unit", "direction", "reason"):
+                self.assertIsInstance(entry[field], str)
+                self.assertTrue(entry[field].strip())
+            self.assertIn(entry["profile"], ("constrained", "reference"))
+            self.assertIn(entry["direction"], ("at_most", "at_least"))
+            limit = entry["limit"]
+            self.assertNotIsInstance(limit, bool)
+            self.assertIsInstance(limit, (int, float))
+            self.assertTrue(math.isfinite(limit))
+            self.assertGreater(limit, 0)
+            key = (entry["row"], entry["scenario"], entry["profile"], entry["metric"])
+            self.assertNotIn(key, seen)
+            seen.add(key)
 
 
 def _git(repo, *arguments, check=True):
@@ -462,18 +489,76 @@ class GitHistoryTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing budget", result.stderr)
 
-    def test_branch_compares_against_merge_base_not_main_tip(self):
+    def test_branch_stale_before_main_tightening_fails(self):
+        # The branch keeps the base limit while main tightens it. Against
+        # the origin/main tip this is a loosening without a changed reason.
         with tempfile.TemporaryDirectory() as directory:
             repo, base_sha = self._repo_with_base(directory)
             _git(repo, "checkout", "-b", "feature")
             feature_entries = copy.deepcopy(canonical_entries())
-            find_entry(feature_entries, "reference", "p99_commit_wait")["limit"] = 45
-            feature_sha = _commit_budgets(repo, feature_entries, "Loosen from base")
+            find_entry(feature_entries, "reference", "ref_transactions_per_second")["limit"] = 1100
+            feature_sha = _commit_budgets(repo, feature_entries, "Tighten throughput only")
             _git(repo, "checkout", "main")
             main_entries = copy.deepcopy(canonical_entries())
             find_entry(main_entries, "reference", "p99_commit_wait")["limit"] = 40
             main_sha = _commit_budgets(repo, main_entries, "Tighten on main")
             _git(repo, "checkout", "feature")
+            _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("p99_commit_wait", result.stderr)
+
+    def test_branch_stale_before_introduction_fails(self):
+        # The branch is cut before main introduces the budgets, then
+        # introduces them looser than main. Against the origin/main tip
+        # this is a loosening without a changed reason.
+        with tempfile.TemporaryDirectory() as directory:
+            repo = _init_repo(directory)
+            (repo / "README.md").write_text("Braid\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "Initial commit")
+            pre_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            _git(repo, "checkout", "-b", "feature", pre_sha)
+            loosened = copy.deepcopy(canonical_entries())
+            find_entry(loosened, "reference", "p99_commit_wait")["limit"] = 60
+            feature_sha = _commit_budgets(repo, loosened, "Introduce budgets loosened")
+            _git(repo, "checkout", "main")
+            main_sha = _commit_budgets(repo, canonical_entries(), "Introduce load budgets")
+            _git(repo, "checkout", "feature")
+            _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("p99_commit_wait", result.stderr)
+
+    def test_branch_introduction_against_main_tip_with_changed_reason_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = _init_repo(directory)
+            (repo / "README.md").write_text("Braid\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "Initial commit")
+            pre_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            _git(repo, "checkout", "-b", "feature", pre_sha)
+            loosened = copy.deepcopy(canonical_entries())
+            entry = find_entry(loosened, "reference", "p99_commit_wait")
+            entry["limit"] = 60
+            entry["reason"] = "Measured headroom on the reference profile allows 60 ms."
+            feature_sha = _commit_budgets(repo, loosened, "Introduce budgets loosened")
+            _git(repo, "checkout", "main")
+            main_sha = _commit_budgets(repo, canonical_entries(), "Introduce load budgets")
+            _git(repo, "checkout", "feature")
+            _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_branch_first_introduction_when_main_has_no_budgets_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = _init_repo(directory)
+            (repo / "README.md").write_text("Braid\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "Initial commit")
+            main_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            _git(repo, "checkout", "-b", "feature")
+            feature_sha = _commit_budgets(repo, canonical_entries(), "Introduce load budgets")
             _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
             result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
             self.assertEqual(result.returncode, 0, result.stderr)
