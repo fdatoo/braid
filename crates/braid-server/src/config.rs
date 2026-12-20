@@ -22,6 +22,8 @@ pub struct Config {
     pub trust_proxy_headers: bool,
     /// The public ingress serves this instance exclusively over HTTPS.
     pub https_ingress: bool,
+    /// Restrict the HTTP upstream to a reverse proxy on this host.
+    pub http_loopback_only: bool,
     /// HTTP token bucket policies and per-pool key limit.
     pub http_rate_limits: RateLimits,
     pub(crate) tls: Option<TlsFiles>,
@@ -49,6 +51,7 @@ impl Default for Config {
             anonymous_access: false,
             trust_proxy_headers: false,
             https_ingress: false,
+            http_loopback_only: false,
             http_rate_limits: RateLimits::default(),
             tls: None,
             setup_origin: None,
@@ -73,6 +76,9 @@ impl Config {
             match key.as_str() {
                 "http_port" => config.http_port = port("http_port", &value)?,
                 "https_ingress" => config.https_ingress = boolean("https_ingress", &value)?,
+                "http_loopback_only" => {
+                    config.http_loopback_only = boolean("http_loopback_only", &value)?;
+                }
                 "setup_origin" => config.setup_origin = Some(https_origin(&value)?),
                 "ssh_port" => config.ssh_port = port("ssh_port", &value)?,
                 "signup_open" => config.signup_open = boolean("signup_open", &value)?,
@@ -269,7 +275,9 @@ mod tests {
         assert_eq!(config.ssh_port, 65535);
         assert!(config.signup_open);
         assert!(!config.anonymous_access);
+        assert!(!config.http_loopback_only);
         for (input, key) in [
+            (&b"http_loopback_only = 1"[..], "http_loopback_only"),
             (&b"http_port = 0"[..], "http_port"),
             (&b"http_port = -1"[..], "http_port"),
             (&b"ssh_port = 65536"[..], "ssh_port"),

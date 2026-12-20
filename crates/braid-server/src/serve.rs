@@ -40,7 +40,7 @@ pub fn serve(options: &ServeOptions, operator: &mut impl io::Write) -> Result<()
         })?;
     let result = executor.block_on(async {
         let config = prepared.config;
-        let ip = if !config.https_ingress || cfg!(debug_assertions) {
+        let ip = if !config.https_ingress || config.http_loopback_only || cfg!(debug_assertions) {
             Ipv4Addr::LOCALHOST
         } else {
             Ipv4Addr::UNSPECIFIED

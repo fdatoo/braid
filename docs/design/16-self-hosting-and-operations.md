@@ -66,8 +66,9 @@ setup_origin = "https://forge.example"
 `setup_origin` is required in this mode and takes an HTTPS origin, with an
 optional port but no path, query, fragment, or credentials. It supplies the
 startup setup link and the password sign-in origin, not the instance URL
-saved in step 2. Release builds then
-bind to all IPv4 interfaces. Restrict listener access to the proxy. Braid
+saved in step 2. Release builds then bind to all IPv4 interfaces by default.
+For a proxy on the same host, set `http_loopback_only = true` to bind only
+to `127.0.0.1`. Otherwise restrict listener access to the proxy. Braid
 sends secure browser session cookies and a one-year HSTS policy on responses.
 This does not enable TLS on the listener. Braid ignores forwarded host,
 protocol and peer headers, and it does not use the request's `Host` to build

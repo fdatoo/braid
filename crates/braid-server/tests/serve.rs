@@ -152,6 +152,22 @@ fn hsts_depends_on_the_configured_ingress_not_request_headers() {
 }
 
 #[test]
+fn same_host_https_proxy_keeps_the_upstream_on_loopback() {
+    let _serial = isolate_listener_fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let executor = Executor::new().unwrap();
+    let rt = executor.handle();
+    executor.block_on(async {
+        let config = format!("{HTTPS_CONFIG}http_loopback_only = true\n");
+        let addr = configure_with(temp.path(), &rt, &config).await;
+        let mut server = ServerProcess::spawn(temp.path());
+        wait_listening(&rt, addr, &mut server.0).await;
+        let logs = server.stop(&rt).await;
+        assert!(logs.contains(&format!("\"address\":\"127.0.0.1:{}\"", addr.port())));
+    });
+}
+
+#[test]
 fn bind_failure_closes_storage_and_leaves_the_instance_restartable() {
     let _serial = isolate_listener_fixture();
     let temp = tempfile::tempdir().unwrap();
