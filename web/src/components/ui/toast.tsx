@@ -26,7 +26,7 @@ export type ToastOptions = {
   title: string;
   body?: string;
   action?: ToastActionOptions;
-  /** How long the toast shows, in ms. Defaults to 5000, and to Infinity for errors and loading toasts. */
+  /** How long the toast shows, in ms. Defaults to 5000, and to Infinity for errors. */
   duration?: number;
   /** Reuses a toast with this id, updating it instead of adding another. */
   id?: string;
@@ -39,7 +39,7 @@ function toSdkOptions(options: ToastOptions) {
     title,
     description: body,
     type: kind,
-    duration: duration ?? (kind === "error" ? Infinity : undefined),
+    duration: duration ?? (kind === "error" ? Infinity : 5000),
     action: action
       ? {
           label: action.label,
@@ -58,8 +58,9 @@ function showToast(options: ToastOptions): string {
 /**
  * Show a toast from anywhere. Mount `<ToastRegion />` once in the app shell;
  * it renders the shared queue this calls into, bottom right, newest first.
- * Errors stay until dismissed, loading toasts stay until updated or dismissed,
- * and everything else leaves after 5 seconds, paused on hover or focus.
+ * Errors stay until dismissed, and everything else leaves after 5 seconds,
+ * paused on hover or focus. Update a loading toast before then to turn it
+ * into a success or error.
  */
 export const toast = Object.assign(showToast, {
   /** Close one toast by id, or every toast without one. */

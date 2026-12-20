@@ -90,30 +90,87 @@ test("global toast renders every kind, newest first, with body only when given",
   expect(slots("toast")[2].querySelector(".b-faint")).not.toBeNull();
 });
 
-test("errors stay until dismissed and other toasts leave after their duration", async () => {
+test("only errors stay indefinitely by default; other toasts dismiss after five seconds", async () => {
+  vi.useFakeTimers();
   renderInDom(() => <ToastRegion />);
   toast({ kind: "error", title: "Couldn't save settings" });
-  toast({ kind: "success", title: "Saved", duration: 400 });
+  toast({ kind: "success", title: "Saved" });
 
-  await vi.waitFor(() => expect(slots("toast")).toHaveLength(2), { interval: 10 });
-  await vi.waitFor(() => expect(slots("toast")).toHaveLength(1), { timeout: 2000 });
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  expect(slots("toast")).toHaveLength(2);
+
+  await vi.advanceTimersByTimeAsync(4999);
+  flush();
+  expect(slots("toast")).toHaveLength(2);
+
+  await vi.advanceTimersByTimeAsync(1);
+  flush();
+  expect(slots("toast")).toHaveLength(1);
   expect(slots("toast")[0].getAttribute("data-type")).toBe("error");
   expect(slots("toast-title")[0].textContent).toBe("Couldn't save settings");
 
+  await vi.advanceTimersByTimeAsync(60000);
+  flush();
+  expect(slots("toast")).toHaveLength(1);
+
   toast.dismiss();
-  await vi.waitFor(() => expect(slots("toast")).toHaveLength(0));
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  expect(slots("toast")).toHaveLength(0);
 });
 
-test("loading toasts stay until updated into another kind", async () => {
+test("an explicit duration overrides the five second default", async () => {
+  vi.useFakeTimers();
+  renderInDom(() => <ToastRegion />);
+  toast({ kind: "warning", title: "Merged without the queue", duration: 1000 });
+
+  await vi.advanceTimersByTimeAsync(999);
+  flush();
+  expect(slot("toast")?.getAttribute("data-type")).toBe("warning");
+
+  await vi.advanceTimersByTimeAsync(1);
+  flush();
+  expect(slot("toast")).toBeNull();
+});
+
+test("loading toasts dismiss after five seconds unless hovered", async () => {
+  vi.useFakeTimers();
+  renderInDom(() => <ToastRegion />);
+  toast({ kind: "loading", title: "Starting Claude Code…", body: "Checking out BRD-425" });
+
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  expect(slot("toast")?.getAttribute("data-type")).toBe("loading");
+
+  slot("toast-region")!.dispatchEvent(new MouseEvent("pointerenter"));
+  await vi.advanceTimersByTimeAsync(10000);
+  flush();
+  expect(slot("toast")?.getAttribute("data-type")).toBe("loading");
+
+  slot("toast-region")!.dispatchEvent(new MouseEvent("pointerleave"));
+  await vi.advanceTimersByTimeAsync(4999);
+  flush();
+  expect(slot("toast")?.getAttribute("data-type")).toBe("loading");
+
+  await vi.advanceTimersByTimeAsync(1);
+  flush();
+  expect(slot("toast")).toBeNull();
+});
+
+test("loading toasts can still be updated into another kind before they dismiss", async () => {
+  vi.useFakeTimers();
   renderInDom(() => <ToastRegion />);
   const id = toast({ kind: "loading", title: "Starting Claude Code…", body: "Checking out BRD-425" });
-  await vi.waitFor(() => expect(slot("toast")?.getAttribute("data-type")).toBe("loading"));
 
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await vi.advanceTimersByTimeAsync(1000);
+  flush();
   expect(slot("toast")?.getAttribute("data-type")).toBe("loading");
 
   expect(toast.update(id, { kind: "success", title: "#1273 merged", body: "Batch 1 landed on main" })).toBe(true);
-  await vi.waitFor(() => expect(slot("toast")?.getAttribute("data-type")).toBe("success"));
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  expect(slot("toast")?.getAttribute("data-type")).toBe("success");
   expect(slot("toast-title")?.textContent).toBe("#1273 merged");
 });
 
