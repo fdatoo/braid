@@ -15,7 +15,14 @@ export interface BrowserEventTransportOptions {
   csrfToken: () => string | undefined;
   /** Same-origin base for the event routes. Defaults to location.origin. */
   baseUrl?: string;
+  /** Abort a topic POST that does not settle within this many milliseconds. */
+  postTimeoutMs?: number;
 }
+
+const MAX_FRAME_CHARS = 16_384;
+const MAX_QUEUED_FRAMES = 32;
+const MAX_FRAMES_PER_CHUNK = 1024;
+const DEFAULT_POST_TIMEOUT_MS = 10_000;
 
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -76,18 +83,22 @@ export function createBrowserEventTransport(
       let posting = false;
       let finished = false;
       let connectedSignaled = false;
-      // While the initial topics POST is in flight the reader pauses after
-      // the greeting chunk, so queued frames only ever come from that one
-      // chunk instead of accumulating without bound.
-      let initialPending = false;
-      let initialDone: Promise<void> | undefined;
-      let resolveInitial: (() => void) | undefined;
       let queued: Array<{ id: string; numeric: bigint; event: "change" | "refetch"; payload: Record<string, unknown> }> = [];
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      // The in-flight topics POST, so a disconnect can cancel it instead of
+      // letting its late settlement reach the stream callbacks.
+      let activePost: { controller: AbortController; reject: (error: Error) => void } | undefined;
+
+      function abortActivePost() {
+        if (!activePost) return;
+        activePost.controller.abort();
+        activePost.reject(new Error("topic POST cancelled"));
+      }
 
       function fail() {
         if (finished || stream.signal.aborted) return;
         finished = true;
+        abortActivePost();
         void reader?.cancel().catch(() => {});
         stream.disconnected();
       }
@@ -95,6 +106,7 @@ export function createBrowserEventTransport(
       function unauthorized() {
         if (finished || stream.signal.aborted) return;
         finished = true;
+        abortActivePost();
         void reader?.cancel().catch(() => {});
         stream.unauthorized();
       }
@@ -109,16 +121,33 @@ export function createBrowserEventTransport(
         const topics = pending;
         pending = undefined;
         posting = true;
-        const isInitial = sent === undefined;
+        const controller = new AbortController();
+        let rejectTimeout!: (error: Error) => void;
+        const timeout = new Promise<never>((_resolve, reject) => {
+          rejectTimeout = reject;
+        });
+        activePost = { controller, reject: rejectTimeout };
+        const timer = setTimeout(() => {
+          controller.abort();
+          rejectTimeout(new Error("topic POST timed out"));
+        }, options.postTimeoutMs ?? DEFAULT_POST_TIMEOUT_MS);
+        const onAbort = () => {
+          controller.abort();
+          rejectTimeout(new Error("topic POST aborted"));
+        };
+        stream.signal.addEventListener("abort", onAbort, { once: true });
         let delivered = false;
         try {
           const token = options.csrfToken();
-          const result = await client.POST("/api/v1/events/{stream_id}/topics", {
-            params: { path: { stream_id: streamId } },
-            body: { topics },
-            ...(token ? { headers: { "X-CSRF-Token": token } } : {}),
-            signal: stream.signal,
-          });
+          const result = await Promise.race([
+            client.POST("/api/v1/events/{stream_id}/topics", {
+              params: { path: { stream_id: streamId } },
+              body: { topics },
+              ...(token ? { headers: { "X-CSRF-Token": token } } : {}),
+              signal: controller.signal,
+            }),
+            timeout,
+          ]);
           if (stream.signal.aborted || finished) return;
           if (result.error || !result.data) {
             if (result.response.status === 401) unauthorized();
@@ -148,15 +177,14 @@ export function createBrowserEventTransport(
             }
           }
         } catch {
-          if (!stream.signal.aborted) fail();
+          if (!finished && !stream.signal.aborted) fail();
         } finally {
+          clearTimeout(timer);
+          stream.signal.removeEventListener("abort", onAbort);
+          if (activePost?.controller === controller) activePost = undefined;
           posting = false;
-          if (isInitial && initialPending) {
-            initialPending = false;
-            resolveInitial?.();
-          }
         }
-        if (delivered && pending !== undefined && sent !== undefined && !sameTopics(pending, sent)) void flush();
+        if (delivered && !finished && !stream.signal.aborted && pending !== undefined && sent !== undefined && !sameTopics(pending, sent)) void flush();
       }
 
       function handleStream(id: string, numeric: bigint, payload: Record<string, unknown>) {
@@ -173,10 +201,6 @@ export function createBrowserEventTransport(
         // A resume that starts anywhere other than the requested cursor has
         // lost continuity: drop the cached state and continue from the head.
         if (stream.lastEventId !== undefined && stream.lastEventId !== id) stream.gap(id);
-        initialPending = true;
-        initialDone = new Promise<void>((resolve) => {
-          resolveInitial = resolve;
-        });
         void flush();
       }
 
@@ -211,6 +235,7 @@ export function createBrowserEventTransport(
 
       function processFrame(text: string) {
         if (finished || stream.signal.aborted) return;
+        if (text.length > MAX_FRAME_CHARS) return fail();
         if (text.startsWith(":")) return;
         let id: string | undefined;
         let event: string | undefined;
@@ -239,6 +264,7 @@ export function createBrowserEventTransport(
         if (event === "stream") handleStream(id, numeric, payload);
         else if (event === "change" || event === "refetch") {
           if (!connectedSignaled && streamId !== undefined) {
+            if (queued.length >= MAX_QUEUED_FRAMES) return fail();
             queued.push({ id, numeric, event, payload });
           } else if (event === "change") handleChange(id, numeric, payload);
           else handleRefetch(id, numeric, payload);
@@ -277,17 +303,21 @@ export function createBrowserEventTransport(
             const next = await reader.read();
             if (next.done) break;
             buffer += decoder.decode(next.value, { stream: true });
+            let frameCount = 0;
             let taken: ReturnType<typeof takeFrame>;
             while ((taken = takeFrame(buffer)) !== undefined) {
+              frameCount++;
+              if (frameCount > MAX_FRAMES_PER_CHUNK) {
+                fail();
+                break;
+              }
               buffer = taken.rest;
               processFrame(taken.frame);
               if (finished || stream.signal.aborted) break;
             }
-            // Do not read further chunks until the initial topics POST
-            // settles, so frames cannot pile up behind a pending POST.
-            if (!finished && !stream.signal.aborted && initialPending && initialDone) {
-              await initialDone;
-            }
+            // An unterminated frame that already exceeds the limit can never
+            // become valid, so fail instead of buffering it without bound.
+            if (!finished && !stream.signal.aborted && buffer.length > MAX_FRAME_CHARS) fail();
           }
         } catch {
           if (!stream.signal.aborted) fail();

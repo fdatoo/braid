@@ -379,6 +379,145 @@ test("a 401 on the topic POST reports unauthorized", async () => {
   expect(stream.disconnected).not.toHaveBeenCalled();
 });
 
+test("EOF before the initial topics POST resolves disconnects from the handshake baseline, and a late POST does not signal", async () => {
+  let control!: ReturnType<typeof controlledSse>;
+  let resolvePost!: (value: Response) => void;
+  const pendingPost = new Promise<Response>((resolve) => {
+    resolvePost = resolve;
+  });
+  const { requests, fetch } = capture(async (request) => {
+    if (request.method === "GET") return control.response;
+    await readBody(request);
+    return pendingPost;
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  control = controlledSse();
+  transport.open(stream);
+  control.push(streamFrame(41));
+  await vi.waitFor(() => expect(stream.baseline).toHaveBeenCalledWith("41"));
+  await vi.waitFor(() => expect(requests.filter((request) => request.method === "POST")).toHaveLength(1));
+  expect(stream.connected).not.toHaveBeenCalled();
+  control.close();
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(requests.find((request) => request.method === "POST")!.signal.aborted).toBe(true);
+  resolvePost(Response.json({ topics: ["account"] }));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(stream.connected).not.toHaveBeenCalled();
+  expect(stream.event).not.toHaveBeenCalled();
+});
+
+test("an initial topics POST that never settles times out and disconnects", async () => {
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return sseResponse([streamFrame(1)], false);
+    await readBody(request);
+    return new Promise<Response>(() => {});
+  });
+  const transport = createBrowserEventTransport({
+    baseUrl: BASE,
+    fetch,
+    csrfToken: () => "token",
+    postTimeoutMs: 20,
+  });
+  const { stream } = makeStream(["account"]);
+  transport.open(stream);
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.baseline).toHaveBeenCalledWith("1");
+  expect(stream.connected).not.toHaveBeenCalled();
+});
+
+test("a subsequent topics POST that never settles times out and disconnects", async () => {
+  let posts = 0;
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return sseResponse([streamFrame(1)], false);
+    const body = await readBody(request);
+    posts++;
+    if (posts === 1) return Response.json(body);
+    return new Promise<Response>(() => {});
+  });
+  const transport = createBrowserEventTransport({
+    baseUrl: BASE,
+    fetch,
+    csrfToken: () => "token",
+    postTimeoutMs: 20,
+  });
+  const { stream } = makeStream(["account"]);
+  const handle = transport.open(stream);
+  await vi.waitFor(() => expect(stream.connected).toHaveBeenCalledOnce());
+  handle.setTopics([]);
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.unauthorized).not.toHaveBeenCalled();
+});
+
+test("an oversized partial frame disconnects instead of buffering without bound", async () => {
+  let control!: ReturnType<typeof controlledSse>;
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return control.response;
+    return Response.json(await readBody(request));
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  control = controlledSse();
+  transport.open(stream);
+  control.push(`id: 1\nevent: stream\ndata: ${"x".repeat(20_000)}`);
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.baseline).not.toHaveBeenCalled();
+});
+
+test("an oversized complete frame disconnects instead of being processed", async () => {
+  const padded = `id: 1\nevent: stream\n: ${"x".repeat(20_000)}\ndata: {"stream_id":"${STREAM_ID}"}\n\n`;
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return sseResponse([padded], false);
+    return Response.json(await readBody(request));
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  transport.open(stream);
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.baseline).not.toHaveBeenCalled();
+  expect(stream.connected).not.toHaveBeenCalled();
+});
+
+test("more queued frames than the pending limit while the initial POST is in flight disconnects", async () => {
+  let resolvePost!: (value: Response) => void;
+  const pendingPost = new Promise<Response>((resolve) => {
+    resolvePost = resolve;
+  });
+  const batch = streamFrame(1) + Array.from({ length: 33 }, (_, i) => changeFrame(2 + i)).join("");
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return sseResponse([batch], false);
+    await readBody(request);
+    return pendingPost;
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  transport.open(stream);
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.connected).not.toHaveBeenCalled();
+  expect(stream.event).not.toHaveBeenCalled();
+  resolvePost(Response.json({ topics: ["account"] }));
+  await Promise.resolve();
+  expect(stream.connected).not.toHaveBeenCalled();
+});
+
+test("a single chunk carrying more frames than the batch limit disconnects", async () => {
+  let control!: ReturnType<typeof controlledSse>;
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return control.response;
+    return Response.json(await readBody(request));
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  control = controlledSse();
+  transport.open(stream);
+  control.push(streamFrame(1));
+  await vi.waitFor(() => expect(stream.connected).toHaveBeenCalledOnce());
+  control.push(Array.from({ length: 1025 }, (_, i) => changeFrame(2 + i)).join(""));
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.event).not.toHaveBeenCalledWith("1026", ["account"], expect.anything());
+});
+
 test("a rejected topic POST disconnects so the stream can reopen", async () => {
   const { fetch } = capture(async (request) => {
     if (request.method === "GET") return sseResponse([streamFrame(1)], false);
