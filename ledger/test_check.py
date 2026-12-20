@@ -188,6 +188,33 @@ fn wa_8_proven_enabled() {}
                 handle.write('#[cfg(target_os = "none")]\n#[path = "arbitrary.rs"]\nmod renamed;\n')
             self.assertEqual(set(check.scan_root(root)), {"WA-8", "WA-9"})
 
+    def test_rust_shared_file_via_enabled_and_disabled_path_modules(self):
+        # The same file declared through a cfg(test) and a cfg(not(test))
+        # #[path] module is enabled in a test build. A disabled-only module
+        # and its descendants stay excluded.
+        for order in (
+            ("#[cfg(test)]", "#[cfg(not(test))]"),
+            ("#[cfg(not(test))]", "#[cfg(test)]"),
+        ):
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as tmp:
+                lib = Path(tmp) / "crates/demo/src"
+                write(lib / "lib.rs", f'''
+{order[0]}
+#[path = "shared.rs"]
+mod shared_test;
+
+{order[1]}
+#[path = "shared.rs"]
+mod shared_prod;
+
+#[cfg(not(test))]
+mod only_disabled;
+''')
+                write(lib / "shared.rs", "#[test]\nfn wa_5_shared() {}\n")
+                write(lib / "only_disabled.rs", "mod child;\n#[test]\nfn wa_6_disabled_only() {}\n")
+                write(lib / "only_disabled" / "child.rs", "#[test]\nfn wa_7_disabled_descendant() {}\n")
+                self.assertEqual(set(check.scan_root(Path(tmp))), {"WA-5"})
+
     def test_typescript_enabled_test_items(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -369,6 +396,34 @@ def check_fixture(*args):
                 with self.subTest(body=body):
                     write(checker, prefix + 'def main():\n' + body + '\nif __name__ == "__main__":\n    main()\n')
                     self.assertNotIn("AD-9", check.scan_root(root))
+
+    def test_ad9_inert_check_fixture_does_not_count(self):
+        # A marked call to a check_fixture that does not validate the fixture
+        # is not evidence, whether it is a pass stub or only runs Clippy
+        # without checking its diagnostics.
+        bodies = [
+            "    pass\n",
+            '    clippy(TLS_CONFIG, "--lib")\n    print("checked")\n',
+            "    result, messages = clippy(TLS_CONFIG, \"--lib\")\n    print(result)\n",
+        ]
+        for body in bodies:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write(root / "scripts/tls-lints/clippy.toml", "")
+                write(root / "tests/lint-fixtures/src/ad_9_tls.rs", "pub fn ad_9_tls() {}\n")
+                write(
+                    root / "scripts/check-lints.py",
+                    'from pathlib import Path\n'
+                    'FIXTURES = Path("tests/lint-fixtures")\n'
+                    'TLS_CONFIG = Path("scripts/tls-lints")\n'
+                    "def check_fixture(*args, **kwargs):\n" + body +
+                    "def main():\n"
+                    "    # [AD-9]\n"
+                    '    check_fixture(TLS_CONFIG, FIXTURES / "src/ad_9_tls.rs",\n'
+                    '                  "--features", "tls", lints=("x",), level="warning")\n'
+                    '\nif __name__ == "__main__":\n    main()\n',
+                )
+                self.assertNotIn("AD-9", check.scan_root(root))
 
     def test_ad9_requires_the_real_tagged_check_and_entry_point(self):
         with tempfile.TemporaryDirectory() as tmp:

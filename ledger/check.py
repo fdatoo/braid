@@ -86,6 +86,35 @@ def _scan_comment_tags(lines, suffix, rel, evidence):
             evidence.setdefault(match[1], []).append(("tla+", rel, line_no, line))
 
 
+def _fixture_check_validates(func):
+    """Require a real fixture validation path, not an inert definition.
+
+    The body must run Clippy on the fixture, read the fixture, and fail on a
+    diagnostic mismatch. A definition that merely exists, or one that calls
+    Clippy without checking its diagnostics, is not evidence.
+    """
+    nodes = list(ast.walk(func))
+    if not any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "clippy"
+        for node in nodes
+    ):
+        return False
+    if not any(isinstance(node, ast.Raise) for node in nodes):
+        return False
+    if not any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "read_text"
+        for node in nodes
+    ):
+        return False
+    return any(
+        (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub))
+        or isinstance(node, ast.Compare)
+        for node in nodes
+    )
+
+
 def _scan_ad9_build_check(root, evidence):
     """Match the dedicated TLS fixture call, without executing checkout code."""
     rel = "scripts/check-lints.py"
@@ -100,20 +129,23 @@ def _scan_ad9_build_check(root, evidence):
         return
     marked = {line + 1 for line, body in _python_comment_lines(text) if AD9_TAG.match(body)}
     main = None
-    fixture_check_defined = False
+    fixture_check = None
+    calls_main = False
     for stmt in tree.body:
         match stmt:
             case ast.FunctionDef(name="check_fixture"):
-                fixture_check_defined = True
+                fixture_check = stmt
             case ast.FunctionDef(name="main", body=body, decorator_list=[]):
                 main = body
             case ast.If(
                 test=ast.Compare(left=ast.Name(id="__name__"), ops=[ast.Eq()],
                                  comparators=[ast.Constant(value="__main__")]),
                 body=[ast.Expr(value=ast.Call(func=ast.Name(id="main"), args=[], keywords=[]))],
-            ) if main is not None and fixture_check_defined:
-                break
-    else:
+            ):
+                calls_main = True
+    if main is None or fixture_check is None or not calls_main:
+        return
+    if not _fixture_check_validates(fixture_check):
         return
     for stmt in main:
         if not isinstance(stmt, (ast.Expr, ast.Assign)):
@@ -138,15 +170,23 @@ def _scan_ad9_build_check(root, evidence):
 
 
 def _disabled_rust_files(modules):
-    """Propagate disabled module declarations through conventional file modules."""
-    pending = [child for edges, _ in modules.values() for child, active in edges if not active]
-    disabled = set()
+    """Return file modules not reachable from an entry root via enabled edges.
+
+    Entry roots are files no module declaration targets. Reachability follows
+    only enabled edges, so a file declared by both an enabled and a disabled
+    module still counts, while descendants of a disabled-only module stay
+    unreachable.
+    """
+    targeted = {child for edges, _ in modules.values() for child, _ in edges}
+    reachable = set()
+    pending = [path for path in modules if path not in targeted]
     while pending:
         path = pending.pop()
-        if path in modules and path not in disabled:
-            disabled.add(path)
-            pending.extend(child for child, _ in modules[path][0])
-    return {modules[path][1] for path in disabled}
+        if path in reachable or path not in modules:
+            continue
+        reachable.add(path)
+        pending.extend(child for child, active in modules[path][0] if active)
+    return {rel for path, (_, rel) in modules.items() if path not in reachable}
 
 
 def scan_root(root):
