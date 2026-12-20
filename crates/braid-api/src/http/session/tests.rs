@@ -5,12 +5,13 @@ use crate::{
     registry::tests::DB_PATH,
 };
 use braid_db::{
-    AccountStatus, IssuedCredential, LoginKey, Mutation, NewUser, PageLimit, PageRequest,
-    PasswordAttempt, PasswordHash, PasswordProof, Request, SetupTokenHash, SignInOutcome,
+    AccountStatus, IssuedCredential, LoginKey, Mutation, NewPendingPassword, NewUser, PageLimit,
+    PageRequest, PasswordAttempt, PasswordCompletion, PasswordFactor, PasswordHash, PasswordProof,
+    PasswordStart, PendingPasswordHash, Request, SetupTokenHash, SignInAttempt, SignInOutcome,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Duration, Runtime};
-use braid_types::ApiError;
+use braid_types::{ApiError, PendingPasswordId};
 use futures_util::{
     future::{Either, select},
     io::{AsyncReadExt, AsyncWriteExt},
@@ -75,22 +76,55 @@ async fn claim(
     (user, grant.value, prepared)
 }
 
+async fn pending_login(db: &MemDb, rt: &impl Runtime, user: UserId) -> PasswordCompletion {
+    let account = db.lookup_login(&login()).await.unwrap().unwrap();
+    let source = "127.0.0.1".parse().unwrap();
+    let expires_at = Timestamp::from_unix_micros(rt.now().as_unix_micros() + 5_000_000);
+    let id = PendingPasswordId::from_timestamp(rt.now(), [5; 10]).unwrap();
+    let token = mint(
+        CredentialKind::PendingPassword,
+        CredentialSubject::Account(user),
+        Some(expires_at),
+        rt,
+    )
+    .unwrap();
+    let started = db
+        .begin_password_sign_in(
+            request(),
+            PasswordProof {
+                user,
+                auth_version: account.user.auth_version,
+                attempt: PasswordAttempt::new(login(), source),
+                expires_at,
+            },
+            NewPendingPassword {
+                id,
+                issued: IssuedCredential {
+                    hash: PendingPasswordHash::from_bytes(*token.stored().digest().as_bytes()),
+                    display_hint: token.stored().metadata().display_hint,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.value, PasswordStart::Pending);
+    PasswordCompletion {
+        pending: crate::credentials::present_pending_password(id, token.bearer(), source).unwrap(),
+        factor: PasswordFactor::PasswordOnly,
+    }
+}
+
 async fn grant_again(
     db: &MemDb,
-    rt: &impl Runtime,
-    user: UserId,
+    proof: PasswordCompletion,
     prepared: &PreparedWebSession,
 ) -> SignInOutcome {
-    let account = db.lookup_login(&login()).await.unwrap().unwrap();
-    db.create_web_session(
+    db.complete_password_sign_in(
         request(),
-        PasswordProof {
-            user,
-            auth_version: account.user.auth_version,
-            attempt: PasswordAttempt::new(login(), "127.0.0.1".parse().unwrap()),
-            expires_at: Timestamp::from_unix_micros(rt.now().as_unix_micros() + 5_000_000),
+        SignInAttempt::Prepared {
+            proof,
+            session: prepared.grant(),
         },
-        prepared.grant(),
     )
     .await
     .unwrap()
@@ -206,8 +240,8 @@ fn live_session_issuance_and_loss_of_access_on_next_request() {
             assert!(!cleared.contains_key(CSRF_HEADER));
 
             let prepared = cookies.prepare(user, &rt).unwrap();
-            let SignInOutcome::Granted(second) = grant_again(&db, &rt, user, &prepared).await
-            else {
+            let proof = pending_login(&db, &rt, user).await;
+            let SignInOutcome::Granted(second) = grant_again(&db, proof, &prepared).await else {
                 panic!("enabled account did not get a second session")
             };
             let second = issue(prepared, second, rt.now());
@@ -269,7 +303,7 @@ fn dst_session_wire_binds_csrf_and_passes_only_the_verified_selector() {
             let first = issue(prepared, session, rt.now());
             let prepared = cookies.prepare(user, &rt).unwrap();
             let SignInOutcome::Granted(other_session) =
-                grant_again(&db, &rt, user, &prepared).await
+                grant_again(&db, pending_login(&db, &rt, user).await, &prepared).await
             else {
                 panic!("expected second session")
             };
@@ -485,6 +519,7 @@ proptest! {
             let cookies = SessionCookies::default();
             let (user, session, prepared) = claim(&db, &rt, cookies).await;
             let issued = issue(prepared, session, rt.now());
+            let proof = pending_login(&db, &rt, user).await;
             if disabled {
                 db.disable_user(mutation(user), user).await.unwrap();
             }
@@ -498,7 +533,7 @@ proptest! {
                 headers: &headers,
             }).await;
             let prepared = cookies.prepare(user, &rt).unwrap();
-            let grant = grant_again(&db, &rt, user, &prepared).await;
+            let grant = grant_again(&db, proof, &prepared).await;
             let account = db.lookup_login(&login()).await.unwrap().unwrap().user;
             if disabled {
                 assert_eq!(result.err(), Some(REJECTED));
