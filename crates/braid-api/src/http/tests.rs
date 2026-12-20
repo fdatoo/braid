@@ -720,6 +720,7 @@ async fn check_instance_settings_form(rt: &SimRuntime) {
                     instance_admin: true,
                 }),
                 web_session: Some(BROWSER_SESSION.parse().unwrap()),
+                web_session_account: None,
                 csrf: CsrfProof::Verified,
                 session_headers: None,
             })
