@@ -143,6 +143,38 @@ pub async fn credential_lifecycle_with_checkpoint<D: Db>(
         .await
         .unwrap();
     assert_eq!(grant.value.display_hint, [1; 4]);
+    let expiry = NOW + 1 + 30 * 24 * 60 * 60;
+    assert_eq!(
+        grant.value,
+        WebSession {
+            id: session_id(1),
+            display_hint: [1; 4],
+            created_at: time(NOW + 1),
+            expires_at: time(expiry),
+        }
+    );
+    clock.set(expiry - 1);
+    assert_eq!(
+        db.lookup_web_session(session_id(1), &session_hash(1))
+            .await
+            .unwrap(),
+        Some(User {
+            id: user_id(1),
+            username: login(1),
+            email: Some(alias(1)),
+            role: InstanceRole::Admin,
+            status: AccountStatus::Enabled,
+            auth_version: 1,
+        })
+    );
+    clock.set(expiry);
+    assert_eq!(
+        db.lookup_web_session(session_id(1), &session_hash(1))
+            .await
+            .unwrap(),
+        None
+    );
+    clock.set(NOW);
     assert_eq!(db.setup_token_metadata().await.unwrap(), None);
     assert!(matches!(
         db.check_setup_token(&setup_token(2)).await,
