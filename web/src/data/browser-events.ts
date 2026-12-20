@@ -21,7 +21,6 @@ export interface BrowserEventTransportOptions {
 
 const MAX_FRAME_CHARS = 16_384;
 const MAX_QUEUED_FRAMES = 32;
-const MAX_FRAMES_PER_CHUNK = 1024;
 const DEFAULT_POST_TIMEOUT_MS = 10_000;
 
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
@@ -85,9 +84,12 @@ export function createBrowserEventTransport(
 ): EventTransport<BrowserEvent> {
   const baseUrl = options.baseUrl ?? (typeof location === "undefined" ? undefined : location.origin);
   if (!baseUrl) throw new Error("createBrowserEventTransport requires a baseUrl outside a browser");
+  if (typeof location !== "undefined" && new URL(baseUrl).origin !== location.origin) {
+    throw new Error("Event subscriptions require the browser origin");
+  }
   const fetchRequest =
     options.fetch ?? ((request: Request) => globalThis.fetch(request));
-  const client = createApiClient({ baseUrl, fetch: fetchRequest });
+  const client = createApiClient({ baseUrl, fetch: fetchRequest, redirect: "manual" });
 
   return {
     open(stream: EventStream<BrowserEvent>) {
@@ -137,6 +139,8 @@ export function createBrowserEventTransport(
           pending = undefined;
           return;
         }
+        const token = options.csrfToken();
+        if (!token) return unauthorized();
         const topics = pending;
         pending = undefined;
         posting = true;
@@ -157,12 +161,10 @@ export function createBrowserEventTransport(
         stream.signal.addEventListener("abort", onAbort, { once: true });
         let delivered = false;
         try {
-          const token = options.csrfToken();
           const result = await Promise.race([
             client.POST("/api/v1/events/{stream_id}/topics", {
-              params: { path: { stream_id: streamId } },
+              params: { path: { stream_id: streamId }, header: { "X-CSRF-Token": token } },
               body: { topics },
-              ...(token ? { headers: { "X-CSRF-Token": token } } : {}),
               signal: controller.signal,
             }),
             timeout,
@@ -314,6 +316,7 @@ export function createBrowserEventTransport(
         try {
           response = await fetchRequest(
             new Request(`${baseUrl}/api/v1/events`, {
+              redirect: "manual",
               headers:
                 stream.lastEventId === undefined
                   ? { Accept: "text/event-stream" }
@@ -339,22 +342,20 @@ export function createBrowserEventTransport(
           while (!stream.signal.aborted && !finished) {
             const next = await reader.read();
             if (next.done) break;
-            buffer += decoder.decode(next.value, { stream: true });
-            let frameCount = 0;
-            let taken: ReturnType<typeof takeFrame>;
-            while ((taken = takeFrame(buffer)) !== undefined) {
-              frameCount++;
-              if (frameCount > MAX_FRAMES_PER_CHUNK) {
-                fail();
-                break;
+            // Read boundaries are arbitrary. Decode bounded slices even when
+            // the browser delivers an entire replay in one chunk.
+            for (let offset = 0; offset < next.value.length; offset += MAX_FRAME_CHARS) {
+              const slice = next.value.subarray(offset, offset + MAX_FRAME_CHARS);
+              buffer += decoder.decode(slice, { stream: true });
+              let taken: ReturnType<typeof takeFrame>;
+              while ((taken = takeFrame(buffer)) !== undefined) {
+                buffer = taken.rest;
+                processFrame(taken.frame);
+                if (finished || stream.signal.aborted) return;
               }
-              buffer = taken.rest;
-              processFrame(taken.frame);
-              if (finished || stream.signal.aborted) break;
+              // A partial delimiter may already follow a maximum-size frame.
+              if (buffer.length > MAX_FRAME_CHARS + 3) return fail();
             }
-            // An unterminated frame that already exceeds the limit can never
-            // become valid, so fail instead of buffering it without bound.
-            if (!finished && !stream.signal.aborted && buffer.length > MAX_FRAME_CHARS) fail();
           }
         } catch {
           if (!stream.signal.aborted) fail();

@@ -2,7 +2,13 @@ import { onTestFinished, test, vi, expect } from "vitest";
 import type { EventStream } from "./events";
 import { createBrowserEventTransport, type BrowserEvent } from "./browser-events";
 
-const BASE = "https://braid.example";
+const BASE = location.origin;
+
+test("event subscriptions reject a foreign origin before reading proof", () => {
+  const csrfToken = vi.fn();
+  expect(() => createBrowserEventTransport({ baseUrl: "https://other.example", csrfToken })).toThrow(/origin/);
+  expect(csrfToken).not.toHaveBeenCalled();
+});
 const STREAM_ID = "0194504a-0000-7000-8000-000000000001";
 const USER = "0194504a-0000-7000-8000-000000000002";
 const ACCOUNT = `account:${USER}`;
@@ -119,6 +125,7 @@ test("sends Last-Event-ID verbatim, posts initial topics after the stream frame,
   expect(get.url).toBe(`${BASE}/api/v1/events`);
   expect(get.headers.get("Last-Event-ID")).toBe("41");
   const post = requests.find((request) => request.method === "POST")!;
+  expect(post.redirect).toBe("manual");
   expect(post.url).toBe(`${BASE}/api/v1/events/${STREAM_ID}/topics`);
   expect(post.headers.get("X-CSRF-Token")).toBe("token-1");
   expect(postBodies).toEqual([{ topics: ["account"] }]);
@@ -523,16 +530,16 @@ test("a delayed initial POST with more than the pending limit of replay then liv
   control.push(streamFrame(1));
   await vi.waitFor(() => expect(stream.baseline).toHaveBeenCalledWith("1"));
   await vi.waitFor(() => expect(requests.filter((request) => request.method === "POST")).toHaveLength(1));
-  control.push(Array.from({ length: 40 }, (_, i) => changeFrame(2 + i)).join(""));
+  control.push(Array.from({ length: 2048 }, (_, i) => changeFrame(2 + i)).join(""));
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(stream.connected).not.toHaveBeenCalled();
   resolvePost(Response.json({ topics: ["account"] }));
   await vi.waitFor(() => expect(stream.connected).toHaveBeenCalledOnce());
-  expect(stream.gap).toHaveBeenCalledWith("41");
+  expect(stream.gap).toHaveBeenCalledWith("2049");
   expect(stream.event).not.toHaveBeenCalled();
-  control.push(changeFrame(42));
+  control.push(changeFrame(2050));
   await vi.waitFor(() => expect(stream.event).toHaveBeenCalledOnce());
-  expect(stream.event).toHaveBeenCalledWith("42", ["account"], expect.objectContaining({ sequence: "42" }));
+  expect(stream.event).toHaveBeenCalledWith("2050", ["account"], expect.objectContaining({ sequence: "2050" }));
   expect(stream.disconnected).not.toHaveBeenCalled();
 });
 
@@ -588,7 +595,7 @@ test("a malformed frame in a coalescing backlog disconnects instead of becoming 
   expect(stream.event).not.toHaveBeenCalled();
 });
 
-test("a single chunk carrying more frames than the batch limit disconnects", async () => {
+test("a large chunk of valid live frames makes progress without disconnecting", async () => {
   let control!: ReturnType<typeof controlledSse>;
   const { fetch } = capture(async (request) => {
     if (request.method === "GET") return control.response;
@@ -601,8 +608,9 @@ test("a single chunk carrying more frames than the batch limit disconnects", asy
   control.push(streamFrame(1));
   await vi.waitFor(() => expect(stream.connected).toHaveBeenCalledOnce());
   control.push(Array.from({ length: 1025 }, (_, i) => changeFrame(2 + i)).join(""));
-  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
-  expect(stream.event).not.toHaveBeenCalledWith("1026", ["account"], expect.anything());
+  await vi.waitFor(() => expect(stream.event).toHaveBeenCalledTimes(1025));
+  expect(stream.event).toHaveBeenLastCalledWith("1026", ["account"], expect.anything());
+  expect(stream.disconnected).not.toHaveBeenCalled();
 });
 
 test("a rejected topic POST disconnects so the stream can reopen", async () => {
