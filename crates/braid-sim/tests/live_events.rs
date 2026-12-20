@@ -110,6 +110,105 @@ fn dst_account_replay_and_wa_5_midstream_revocation() {
 }
 
 #[test]
+fn dst_wa_5_bulk_revocation_updates_only_the_surviving_session() {
+    simulate(|rt| async move {
+        let db = MemDb::new(rt.clone());
+        let owner = claim(&db).await;
+        sign_in_again(&db, owner).await;
+        let wake = Wake::default();
+        let live = Live::new(wake.clone());
+        let identity = async |n| {
+            Ok(db
+                .lookup_web_session(session(n), &WebSessionHash::from_bytes([n; 32]))
+                .await
+                .unwrap()
+                .map(|user| principal(user.id)))
+        };
+        let mut current = live.open(&db, id(10), owner, Cursor::Fresh).await.unwrap();
+        let mut other = live.open(&db, id(11), owner, Cursor::Fresh).await.unwrap();
+        for (stream, n) in [(&mut current, 1), (&mut other, 2)] {
+            assert!(matches!(
+                stream.next(&db, &rt, || identity(n)).await.unwrap(),
+                Frame::Ready { .. }
+            ));
+            live.replace(owner, id(9 + n), true).unwrap();
+        }
+        let revoked = wake
+            .after_commit(db.revoke_other_web_sessions(mutation(owner), session(1)))
+            .await
+            .unwrap();
+        assert_eq!(revoked.value, 1);
+        assert_eq!(
+            current.next(&db, &rt, || identity(1)).await.unwrap(),
+            Frame::Change {
+                user: owner,
+                seq: revoked.seq
+            }
+        );
+        assert_eq!(
+            other.next(&db, &rt, || identity(2)).await,
+            Err(ErrorCode::Unauthenticated)
+        );
+    });
+}
+
+async fn sign_in_again(db: &impl Db, owner: UserId) {
+    use braid_db::{
+        IssuedCredential, NewPendingPassword, PasswordAttempt, PasswordCompletion, PasswordFactor,
+        PasswordProof, PasswordStart, PendingPasswordHash, PendingPasswordPresentation,
+        SignInAttempt, SignInOutcome, WebSessionClient,
+    };
+    let source = "127.0.0.1".parse().unwrap();
+    let id =
+        braid_types::PendingPasswordId::from_timestamp(Timestamp::from_unix_micros(0), [2; 10])
+            .unwrap();
+    let digest = || PendingPasswordHash::from_bytes([3; 32]);
+    let start = db
+        .begin_password_sign_in(
+            request(),
+            PasswordProof {
+                user: owner,
+                auth_version: 1,
+                attempt: PasswordAttempt::new(new_user(1).username, source),
+                expires_at: Timestamp::from_unix_micros(i64::MAX),
+            },
+            NewPendingPassword {
+                id,
+                issued: IssuedCredential {
+                    hash: digest(),
+                    display_hint: [3; 4],
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.value, PasswordStart::Pending);
+    let result = db
+        .complete_password_sign_in(
+            request(),
+            SignInAttempt::Prepared {
+                proof: PasswordCompletion {
+                    pending: PendingPasswordPresentation {
+                        id,
+                        hash: digest(),
+                        source,
+                    },
+                    factor: PasswordFactor::PasswordOnly,
+                },
+                session: NewWebSession {
+                    client: WebSessionClient::new("Second browser", source),
+                    id: session(2),
+                    hash: WebSessionHash::from_bytes([2; 32]),
+                    display_hint: [2; 4],
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result.value, SignInOutcome::Granted(_)));
+}
+
+#[test]
 fn dst_expired_cursor_resumes_at_reported_head() {
     simulate(|rt| async move {
         let db = MemDb::new(rt.clone());
