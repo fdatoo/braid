@@ -367,7 +367,7 @@ fn up_2_passkey_metadata_preserves_legacy_rows_without_activating_them() {
             );
             assert_eq!(
                 tables["main.spent_passkey_challenges"].rows,
-                [vec![Blob(vec![0; 32])]]
+                [vec![Blob(vec![0; 32]), Null]]
             );
             for key in [vec![], vec![1], vec![2]] {
                 assert!(

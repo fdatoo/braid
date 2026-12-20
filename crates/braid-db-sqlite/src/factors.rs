@@ -408,15 +408,7 @@ pub(crate) fn use_passkey(
             if live != Some((proof.auth_version, proof.key_version)) {
                 return Err(DbError::AuthenticationRejected);
             }
-            let spent = tx
-            .execute(
-                "INSERT INTO spent_passkey_challenges (id) VALUES (?1) ON CONFLICT (id) DO NOTHING",
-                [&proof.challenge_id],
-            )
-            .map_err(storage)?;
-            if spent == 0 {
-                return Err(DbError::AuthenticationRejected);
-            }
+            spend_challenge(tx, now, &proof)?;
             let session = sign_in::insert_session(tx, now, proof.user, session)?;
             let version = sql::increment_version(Some(proof.key_version))?;
             tx.execute(
@@ -433,4 +425,46 @@ pub(crate) fn use_passkey(
             sign_in::record_grant(tx, now, request, proof.user, session)
         },
     )
+}
+
+fn spend_challenge(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    proof: &PasskeyProof,
+) -> Result<(), DbError> {
+    let inserted = tx
+        .execute(
+            "INSERT INTO spent_passkey_challenges (id, expires_at)
+         SELECT ?1, ?2 WHERE NOT EXISTS
+            (SELECT 1 FROM passkey_replay_floor WHERE expired_through >= ?2)
+         ON CONFLICT (id) DO NOTHING",
+            (&proof.challenge_id, proof.expires_at.as_unix_micros()),
+        )
+        .map_err(storage)?;
+    if inserted == 0 {
+        return Err(DbError::AuthenticationRejected);
+    }
+    // Reclaim more than one receipt per grant, but cap the writer work after
+    // idle periods. The durable floor prevents a clock rollback reviving any
+    // proof whose receipt we drop, including after a restart.
+    let expired = tx
+        .execute(
+            "INSERT INTO passkey_replay_floor
+             SELECT 1, expires_at FROM spent_passkey_challenges
+             WHERE expires_at <= ?1 ORDER BY expires_at DESC LIMIT 1
+             ON CONFLICT (id) DO UPDATE SET expired_through =
+                max(expired_through, excluded.expired_through)",
+            [now.as_unix_micros()],
+        )
+        .map_err(storage)?;
+    if expired != 0 {
+        tx.execute(
+            "DELETE FROM spent_passkey_challenges WHERE id IN (
+                SELECT id FROM spent_passkey_challenges
+                WHERE expires_at <= ?1 ORDER BY expires_at LIMIT 32)",
+            [now.as_unix_micros()],
+        )
+        .map_err(storage)?;
+    }
+    Ok(())
 }

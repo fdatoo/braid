@@ -1,7 +1,7 @@
 use braid_db::*;
 use braid_types::{Actor, PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ops::Bound::{Excluded, Unbounded},
     sync::Arc,
 };
@@ -18,7 +18,8 @@ pub(super) struct State {
     pub sessions: BTreeMap<WebSessionId, Session>,
     pub passkeys: BTreeMap<PasskeyId, PasskeySlot>,
     // A wall clock rollback must never unspend a challenge.
-    pub spent_challenges: BTreeSet<[u8; 32]>,
+    pub spent_challenges: BTreeMap<[u8; 32], Timestamp>,
+    pub passkey_replay_floor: Option<Timestamp>,
     pub settings: Option<Versioned<InstanceSettings>>,
     pub flags: BTreeMap<String, Versioned<bool>>,
     pub checkpoints: BTreeMap<SubscriberId, OutboxSeq>,

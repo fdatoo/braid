@@ -922,7 +922,7 @@ fn ad_5_passkey_challenge_state_and_grant_recover_together() {
     let key = PasskeyId::from_bytes(vec![1]);
     register_passkey(&db, &key);
     let snapshot = |db: &MemDb| run(db.get_passkey(user_id(1), &key)).unwrap().unwrap();
-    let sign_in = |db: &MemDb, id| {
+    let grant = |db: &MemDb, id, challenge, expiry| {
         let prior = snapshot(db);
         run(db.use_passkey(
             request(),
@@ -932,8 +932,8 @@ fn ad_5_passkey_challenge_state_and_grant_recover_together() {
                     auth_version: prior.auth_version,
                     key: key.clone(),
                     key_version: prior.version,
-                    challenge_id: [3; 32],
-                    expires_at: time(110),
+                    challenge_id: [challenge; 32],
+                    expires_at: time(expiry),
                     monotonic_deadline: u64::MAX,
                     updated_state: PasskeyState::from_bytes(vec![2]),
                 },
@@ -941,6 +941,7 @@ fn ad_5_passkey_challenge_state_and_grant_recover_together() {
             },
         ))
     };
+    let sign_in = |db: &MemDb, id| grant(db, id, 3, 110);
     let original_version = snapshot(&db).version;
     assert!(matches!(sign_in(&db, 1), Err(DbError::Conflict)));
     db.fail_next_transaction().unwrap();
@@ -986,6 +987,24 @@ fn ad_5_passkey_challenge_state_and_grant_recover_together() {
         SignInOutcome::Rejected
     );
     check_denial(&db, SignInMethod::Passkey, 9, time(100));
+
+    clock.set(110);
+    assert!(matches!(
+        grant(&db, 4, 4, 120).unwrap().value,
+        SignInOutcome::Granted(_)
+    ));
+    let db = db.crash_and_restart(clock.clone()).unwrap();
+    clock.set(100);
+    assert_eq!(sign_in(&db, 5).unwrap().value, SignInOutcome::Rejected);
+    // A different proof at the retired deadline is also behind the floor.
+    assert_eq!(
+        grant(&db, 5, 5, 110).unwrap().value,
+        SignInOutcome::Rejected
+    );
+    assert!(matches!(
+        grant(&db, 5, 6, 111).unwrap().value,
+        SignInOutcome::Granted(_)
+    ));
 }
 
 #[test]

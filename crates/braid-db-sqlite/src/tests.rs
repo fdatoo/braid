@@ -1120,6 +1120,44 @@ fn passkey_registration(
 }
 
 #[test]
+fn ad_5_retired_challenges_stay_expired_after_restart_and_clock_rollback() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        let key = PasskeyId::from_bytes(vec![1]);
+        db.register_passkey(mutation(3), user_id(1), 1, passkey_registration(key.clone(), 1, 1, 110)).await.unwrap();
+        let grant = async |db: &SqliteDb, id, challenge, expiry| {
+            let stored = db.get_passkey(user_id(1), &key).await.unwrap().unwrap();
+            db.use_passkey(request(id), SignInAttempt::Prepared {
+                proof: PasskeyProof {
+                    user: user_id(1), auth_version: stored.auth_version, key: key.clone(),
+                    key_version: stored.version, challenge_id: [challenge; 32],
+                    expires_at: time(expiry), monotonic_deadline: u64::MAX,
+                    updated_state: PasskeyState::from_bytes(vec![id]),
+                },
+                session: session(id),
+            }).await.unwrap().value
+        };
+        assert!(matches!(grant(&db, 4, 4, 110).await, SignInOutcome::Granted(_)));
+        clock.set(110);
+        assert!(matches!(grant(&db, 5, 5, 120).await, SignInOutcome::Granted(_)));
+        db.close().await.unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("db/meta.db")).unwrap();
+        let remaining: Vec<u8> = conn.query_row(
+            "SELECT id FROM spent_passkey_challenges WHERE (SELECT count(*) FROM spent_passkey_challenges) = 1",
+            [], |row| row.get(0)).unwrap();
+        assert_eq!(remaining, [5; 32]);
+        drop(conn);
+        clock.set(100);
+        let db = open(&rt, dir.path(), &clock).await;
+        assert_eq!(grant(&db, 6, 4, 110).await, SignInOutcome::Rejected);
+        assert_eq!(grant(&db, 6, 5, 120).await, SignInOutcome::Rejected);
+        assert!(matches!(grant(&db, 6, 6, 111).await, SignInOutcome::Granted(_)));
+    });
+}
+
+#[test]
 fn ad_5_queued_passkey_grant_expires_despite_wall_clock_rollback() {
     let (executor, rt, dir, clock) = fixture();
     executor.block_on(async {

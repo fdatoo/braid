@@ -13,6 +13,10 @@ pub(super) fn populate(
         "legacy_passkeys",
         v2::session_columns(*activity, device),
     )?;
+    if last_used {
+        tx.execute("INSERT INTO passkey_replay_floor VALUES (1, ?1)", [number])
+            .map_err(storage)?;
+    }
     let owner: Vec<u8> = tx
         .query_row("SELECT min(id) FROM users", [], |row| row.get(0))
         .map_err(storage)?;
@@ -41,6 +45,18 @@ pub(super) fn populate(
 }
 
 pub(super) fn expect_legacy_and_fences(before: &mut Payload) {
+    let spent = before.get_mut("main.spent_passkey_challenges").unwrap();
+    spent.columns.push("expires_at".into());
+    for row in &mut spent.rows {
+        row.push(Value::Null);
+    }
+    before.insert(
+        "main.passkey_replay_floor".into(),
+        Table {
+            columns: vec!["id".into(), "expired_through".into()],
+            rows: Vec::new(),
+        },
+    );
     let opaque = before.remove("main.passkeys").unwrap();
     let id = opaque.columns.iter().position(|name| name == "id").unwrap();
     let version = opaque

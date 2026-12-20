@@ -19,3 +19,12 @@ CREATE TABLE passkeys (
 -- reused identifier does not restart its version.
 INSERT INTO passkeys (id, version) SELECT id, version FROM legacy_passkeys;
 CREATE INDEX passkeys_by_owner ON passkeys(user_id, id) WHERE user_id IS NOT NULL;
+
+-- Old receipts have no trustworthy expiry and remain reserved.
+ALTER TABLE spent_passkey_challenges ADD COLUMN expires_at INTEGER;
+CREATE INDEX spent_by_expiry ON spent_passkey_challenges(expires_at)
+    WHERE expires_at IS NOT NULL;
+CREATE TABLE passkey_replay_floor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    expired_through INTEGER NOT NULL
+) STRICT;

@@ -97,6 +97,7 @@ pub(super) fn populate_with_session_columns(
     let mut covered: Vec<_> = TABLES.iter().map(|name| format!("main.{name}")).collect();
     if opaque_passkeys_table != "passkeys" {
         covered.push(format!("main.{opaque_passkeys_table}"));
+        covered.push("main.passkey_replay_floor".into());
     }
     covered.sort();
     if user_tables(tx).map_err(storage)? != covered {

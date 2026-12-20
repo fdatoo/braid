@@ -759,9 +759,23 @@ impl Db for MemDb {
                     .as_mut()
                     .filter(|credential| credential.user == proof.user)
                     .ok_or(DbError::AuthenticationRejected)?;
-                if !state.spent_challenges.insert(proof.challenge_id) {
+                if state
+                    .passkey_replay_floor
+                    .is_some_and(|floor| proof.expires_at <= floor)
+                    || state.spent_challenges.contains_key(&proof.challenge_id)
+                {
                     return Err(DbError::AuthenticationRejected);
                 }
+                let floor = &mut state.passkey_replay_floor;
+                state.spent_challenges.retain(|_, expiry| {
+                    if *expiry <= now {
+                        *floor = (*floor).max(Some(*expiry));
+                    }
+                    *expiry > now
+                });
+                state
+                    .spent_challenges
+                    .insert(proof.challenge_id, proof.expires_at);
                 slot.version = next_version(Some(slot.version))?;
                 credential.state = proof.updated_state.into();
                 credential.last_used_at =
