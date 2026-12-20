@@ -251,16 +251,21 @@ test("a 401 on the GET reports unauthorized and never disconnects", async () => 
   expect(requests).toHaveLength(1);
 });
 
-test("EOF disconnects and abort stays silent", async () => {
+test("EOF after the initial topics POST disconnects", async () => {
+  let control!: ReturnType<typeof controlledSse>;
   const { fetch } = capture(async (request) => {
-    if (request.method === "GET") return sseResponse([streamFrame(2)]);
+    if (request.method === "GET") return control.response;
     return Response.json(await readBody(request));
   });
   const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
   const first = makeStream(["account"]);
+  control = controlledSse();
   transport.open(first.stream);
+  control.push(streamFrame(2));
+  await vi.waitFor(() => expect(first.stream.connected).toHaveBeenCalledOnce());
+  control.close();
   await vi.waitFor(() => expect(first.stream.disconnected).toHaveBeenCalledOnce());
-  expect(first.stream.connected).toHaveBeenCalledOnce();
+  expect(first.stream.connected).toHaveBeenCalledWith("2");
 });
 
 test("aborting mid-stream reports neither disconnected nor unauthorized", async () => {

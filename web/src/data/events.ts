@@ -6,7 +6,9 @@ export interface EventStream<Event> {
   signal: AbortSignal;
   lastEventId: string | undefined;
   topics: readonly string[];
-  connected(): void;
+  /** The handshake SSE ID. It becomes the tab cursor, so a disconnect
+      before any event still reconnects from the handshake baseline. */
+  connected(id: string): void;
   event(id: string, topics: readonly string[], event: Event): void;
   gap(resumeFrom?: string): void;
   disconnected(): void;
@@ -104,8 +106,9 @@ export function createEvents<Event>(
         signal: attempt.controller.signal,
         lastEventId: cursor,
         topics: attempt.topics,
-        connected() {
+        connected(id) {
           if (!current()) return;
+          cursor = id;
           failures = 0;
           setConnectionState("connected");
           syncTopics();

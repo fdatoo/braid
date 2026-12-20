@@ -65,7 +65,7 @@ test("BRA-38 scripted events keep a generated API read fresh and replay using th
         const headers = stream.lastEventId ? { "Last-Event-ID": stream.lastEventId } : undefined;
         const response = await fetch(`${baseUrl}${fixturePath}`, { headers, signal: stream.signal });
         if (!response.ok || !response.body) throw new Error("Fixture stream did not open");
-        stream.connected();
+        stream.connected(stream.lastEventId ?? "0");
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         try {
           let buffer = "";

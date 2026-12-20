@@ -70,11 +70,16 @@ export function createBrowserEventTransport(
   return {
     open(stream: EventStream<BrowserEvent>) {
       let streamId: string | undefined;
+      let handshakeId: string | undefined;
       let seen: bigint | undefined;
       let pending: Array<"account"> | undefined = accountTopics(stream.topics);
       let sent: Array<"account"> | undefined;
       let posting = false;
       let finished = false;
+      let connectedSignaled = false;
+      // Frames that arrive before the initial topics POST is accepted. The
+      // server holds its cursor until then, but a chunk can still carry them.
+      let queued: Array<{ id: string; numeric: bigint; event: "change" | "refetch"; payload: Record<string, unknown> }> = [];
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
       function fail() {
@@ -122,6 +127,22 @@ export function createBrowserEventTransport(
           }
           sent = topics;
           delivered = true;
+          // Signal connected only once the initial topics POST is accepted, so
+          // repeated POST failures keep the backoff instead of resetting it.
+          if (!connectedSignaled && handshakeId !== undefined) {
+            connectedSignaled = true;
+            const frames = queued;
+            queued = [];
+            stream.connected(handshakeId);
+            for (const queuedFrame of frames) {
+              if (queuedFrame.event === "change") {
+                handleChange(queuedFrame.id, queuedFrame.numeric, queuedFrame.payload);
+              } else {
+                handleRefetch(queuedFrame.id, queuedFrame.numeric, queuedFrame.payload);
+              }
+              if (finished) break;
+            }
+          }
         } catch {
           if (!stream.signal.aborted) fail();
         } finally {
@@ -136,11 +157,13 @@ export function createBrowserEventTransport(
           return fail();
         }
         streamId = payload.stream_id;
+        handshakeId = id;
         seen = numeric;
         // A resume that starts anywhere other than the requested cursor has
         // lost continuity: drop the cached state and continue from the head.
         if (stream.lastEventId !== undefined && stream.lastEventId !== id) stream.gap(id);
-        stream.connected();
+        // Connected is signaled from flush, after the initial topics POST
+        // is accepted; the handshake ID becomes the tab cursor there.
         void flush();
       }
 
@@ -201,9 +224,12 @@ export function createBrowserEventTransport(
         }
         if (!isRecord(payload)) return fail();
         if (event === "stream") handleStream(id, numeric, payload);
-        else if (event === "change") handleChange(id, numeric, payload);
-        else if (event === "refetch") handleRefetch(id, numeric, payload);
-        else fail();
+        else if (event === "change" || event === "refetch") {
+          if (!connectedSignaled && streamId !== undefined) {
+            queued.push({ id, numeric, event, payload });
+          } else if (event === "change") handleChange(id, numeric, payload);
+          else handleRefetch(id, numeric, payload);
+        } else fail();
       }
 
       void (async () => {
