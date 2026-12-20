@@ -47,6 +47,21 @@ function hasExactly(record: Record<string, unknown>, keys: readonly string[]): b
   return actual.length === expected.length && actual.every((key, i) => key === expected[i]);
 }
 
+function isValidChange(id: string, payload: Record<string, unknown>): boolean {
+  if (!hasExactly(payload, ["resource_key", "kind", "sequence"])) return false;
+  if (payload.kind !== "account_changed") return false;
+  if (typeof payload.resource_key !== "string") return false;
+  return (
+    payload.resource_key.startsWith("account:") &&
+    UUID.test(payload.resource_key.slice("account:".length)) &&
+    payload.sequence === id
+  );
+}
+
+function isValidRefetch(payload: Record<string, unknown>): boolean {
+  return hasExactly(payload, ["reason"]) && payload.reason === "cursor_expired";
+}
+
 /** Canonical decimal text only: no sign, no leading zeros, within i64. */
 function parseSequence(text: string): bigint | undefined {
   if (!DECIMAL.test(text)) return undefined;
@@ -84,6 +99,10 @@ export function createBrowserEventTransport(
       let finished = false;
       let connectedSignaled = false;
       let queued: Array<{ id: string; numeric: bigint; event: "change" | "refetch"; payload: Record<string, unknown> }> = [];
+      // Once the pre-acceptance backlog exceeds the queue limit it collapses
+      // to the highest valid sequence instead of disconnecting. The collapse
+      // is only signaled as a gap when the initial topics POST is accepted.
+      let coalesced: { id: string; numeric: bigint } | undefined;
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       // The in-flight topics POST, so a disconnect can cancel it instead of
       // letting its late settlement reach the stream callbacks.
@@ -166,14 +185,24 @@ export function createBrowserEventTransport(
             connectedSignaled = true;
             const frames = queued;
             queued = [];
+            const target = coalesced;
+            coalesced = undefined;
             stream.connected();
-            for (const queuedFrame of frames) {
-              if (queuedFrame.event === "change") {
-                handleChange(queuedFrame.id, queuedFrame.numeric, queuedFrame.payload);
-              } else {
-                handleRefetch(queuedFrame.id, queuedFrame.numeric, queuedFrame.payload);
+            if (target) {
+              // The backlog was collapsed while the POST was in flight, so
+              // invalidate everything through the highest valid sequence
+              // rather than replaying it frame by frame.
+              seen = target.numeric;
+              stream.gap(target.id);
+            } else {
+              for (const queuedFrame of frames) {
+                if (queuedFrame.event === "change") {
+                  handleChange(queuedFrame.id, queuedFrame.numeric, queuedFrame.payload);
+                } else {
+                  handleRefetch(queuedFrame.id, queuedFrame.numeric, queuedFrame.payload);
+                }
+                if (finished) break;
               }
-              if (finished) break;
             }
           }
         } catch {
@@ -206,20 +235,13 @@ export function createBrowserEventTransport(
 
       function handleChange(id: string, numeric: bigint, payload: Record<string, unknown>) {
         if (streamId === undefined) return fail();
-        if (
-          !hasExactly(payload, ["resource_key", "kind", "sequence"]) ||
-          payload.kind !== "account_changed" ||
-          typeof payload.resource_key !== "string" ||
-          !payload.resource_key.startsWith("account:") ||
-          !UUID.test(payload.resource_key.slice("account:".length)) ||
-          payload.sequence !== id
-        ) {
-          return fail();
-        }
+        if (!isValidChange(id, payload)) return fail();
+        const resourceKey = payload.resource_key;
+        if (typeof resourceKey !== "string") return fail();
         if (seen !== undefined && numeric <= seen) return;
         seen = numeric;
         stream.event(id, ["account"], {
-          resource_key: payload.resource_key,
+          resource_key: resourceKey,
           kind: "account_changed",
           sequence: id,
         });
@@ -227,7 +249,7 @@ export function createBrowserEventTransport(
 
       function handleRefetch(id: string, numeric: bigint, payload: Record<string, unknown>) {
         if (streamId === undefined) return fail();
-        if (!hasExactly(payload, ["reason"]) || payload.reason !== "cursor_expired") return fail();
+        if (!isValidRefetch(payload)) return fail();
         if (seen !== undefined && numeric <= seen) return;
         seen = numeric;
         stream.gap(id);
@@ -263,8 +285,23 @@ export function createBrowserEventTransport(
         if (!isRecord(payload)) return fail();
         if (event === "stream") handleStream(id, numeric, payload);
         else if (event === "change" || event === "refetch") {
-          if (!connectedSignaled && streamId !== undefined) {
-            if (queued.length >= MAX_QUEUED_FRAMES) return fail();
+          if (streamId === undefined) return fail();
+          // Validate at ingest, before queueing or coalescing, so a
+          // malformed frame still disconnects instead of becoming the
+          // coalesced highest sequence.
+          if (event === "change" ? !isValidChange(id, payload) : !isValidRefetch(payload)) return fail();
+          if (!connectedSignaled) {
+            // Stale or duplicate against the handshake baseline.
+            if (seen !== undefined && numeric <= seen) return;
+            if (coalesced) {
+              if (numeric > coalesced.numeric) coalesced = { id, numeric };
+              return;
+            }
+            if (queued.length >= MAX_QUEUED_FRAMES) {
+              queued = [];
+              coalesced = { id, numeric };
+              return;
+            }
             queued.push({ id, numeric, event, payload });
           } else if (event === "change") handleChange(id, numeric, payload);
           else handleRefetch(id, numeric, payload);

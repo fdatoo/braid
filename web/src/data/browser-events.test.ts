@@ -479,7 +479,7 @@ test("an oversized complete frame disconnects instead of being processed", async
   expect(stream.connected).not.toHaveBeenCalled();
 });
 
-test("more queued frames than the pending limit while the initial POST is in flight disconnects", async () => {
+test("more queued frames than the pending limit while the initial POST is in flight coalesce into a gap on POST acceptance", async () => {
   let resolvePost!: (value: Response) => void;
   const pendingPost = new Promise<Response>((resolve) => {
     resolvePost = resolve;
@@ -493,12 +493,99 @@ test("more queued frames than the pending limit while the initial POST is in fli
   const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
   const { stream } = makeStream(["account"]);
   transport.open(stream);
-  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(stream.baseline).toHaveBeenCalledWith("1"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
   expect(stream.connected).not.toHaveBeenCalled();
   expect(stream.event).not.toHaveBeenCalled();
+  expect(stream.gap).not.toHaveBeenCalled();
   resolvePost(Response.json({ topics: ["account"] }));
-  await Promise.resolve();
+  await vi.waitFor(() => expect(stream.connected).toHaveBeenCalledOnce());
+  expect(stream.gap).toHaveBeenCalledWith("34");
+  expect(stream.event).not.toHaveBeenCalled();
+  expect(stream.disconnected).not.toHaveBeenCalled();
+});
+
+test("a delayed initial POST with more than the pending limit of replay then live frames coalesces, then delivers live frames", async () => {
+  let control!: ReturnType<typeof controlledSse>;
+  let resolvePost!: (value: Response) => void;
+  const pendingPost = new Promise<Response>((resolve) => {
+    resolvePost = resolve;
+  });
+  const { requests, fetch } = capture(async (request) => {
+    if (request.method === "GET") return control.response;
+    await readBody(request);
+    return pendingPost;
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  control = controlledSse();
+  transport.open(stream);
+  control.push(streamFrame(1));
+  await vi.waitFor(() => expect(stream.baseline).toHaveBeenCalledWith("1"));
+  await vi.waitFor(() => expect(requests.filter((request) => request.method === "POST")).toHaveLength(1));
+  control.push(Array.from({ length: 40 }, (_, i) => changeFrame(2 + i)).join(""));
+  await new Promise((resolve) => setTimeout(resolve, 10));
   expect(stream.connected).not.toHaveBeenCalled();
+  resolvePost(Response.json({ topics: ["account"] }));
+  await vi.waitFor(() => expect(stream.connected).toHaveBeenCalledOnce());
+  expect(stream.gap).toHaveBeenCalledWith("41");
+  expect(stream.event).not.toHaveBeenCalled();
+  control.push(changeFrame(42));
+  await vi.waitFor(() => expect(stream.event).toHaveBeenCalledOnce());
+  expect(stream.event).toHaveBeenCalledWith("42", ["account"], expect.objectContaining({ sequence: "42" }));
+  expect(stream.disconnected).not.toHaveBeenCalled();
+});
+
+test("a coalesced backlog does not advance the cursor when the initial POST fails", async () => {
+  let control!: ReturnType<typeof controlledSse>;
+  let resolvePost!: (value: Response) => void;
+  const pendingPost = new Promise<Response>((resolve) => {
+    resolvePost = resolve;
+  });
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return control.response;
+    await readBody(request);
+    return pendingPost;
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  control = controlledSse();
+  transport.open(stream);
+  control.push(streamFrame(1));
+  await vi.waitFor(() => expect(stream.baseline).toHaveBeenCalledWith("1"));
+  control.push(Array.from({ length: 40 }, (_, i) => changeFrame(2 + i)).join(""));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  resolvePost(Response.json(
+    { code: "unavailable", message: "Unavailable.", request_id: STREAM_ID },
+    { status: 500 },
+  ));
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.connected).not.toHaveBeenCalled();
+  expect(stream.gap).not.toHaveBeenCalled();
+  expect(stream.event).not.toHaveBeenCalled();
+});
+
+test("a malformed frame in a coalescing backlog disconnects instead of becoming the highest sequence", async () => {
+  let control!: ReturnType<typeof controlledSse>;
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return control.response;
+    await readBody(request);
+    return new Promise<Response>(() => {});
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  control = controlledSse();
+  transport.open(stream);
+  control.push(streamFrame(1));
+  await vi.waitFor(() => expect(stream.baseline).toHaveBeenCalledWith("1"));
+  control.push(
+    Array.from({ length: 33 }, (_, i) => changeFrame(2 + i)).join("") +
+      frame(35, "change", { resource_key: ACCOUNT, kind: "account_changed", sequence: "999" }),
+  );
+  await vi.waitFor(() => expect(stream.disconnected).toHaveBeenCalledOnce());
+  expect(stream.connected).not.toHaveBeenCalled();
+  expect(stream.gap).not.toHaveBeenCalled();
+  expect(stream.event).not.toHaveBeenCalled();
 });
 
 test("a single chunk carrying more frames than the batch limit disconnects", async () => {

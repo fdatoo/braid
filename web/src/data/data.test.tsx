@@ -414,6 +414,69 @@ test("browser transport keeps the handshake baseline across a disconnect and del
   expect(getHeaders).toEqual([undefined, "41"]);
 });
 
+test("browser transport coalesces a large delayed replay into a gap and reconnects from the highest replayed ID", async () => {
+  const streamId = "0194504a-0000-7000-8000-000000000001";
+  const account = "account:0194504a-0000-7000-8000-000000000002";
+  const frame = (id: number, event: string, data: unknown) =>
+    `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const streamFrame = (id: number) => frame(id, "stream", { stream_id: streamId });
+  const changeFrame = (id: number) =>
+    frame(id, "change", { resource_key: account, kind: "account_changed", sequence: String(id) });
+  const sseResponse = (chunks: string[]) => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      },
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream" } });
+  };
+  let firstControl!: ReadableStreamDefaultController<Uint8Array>;
+  const firstBody = new ReadableStream<Uint8Array>({ start(c) { firstControl = c; } });
+  let resolveFirstPost!: (value: Response) => void;
+  const firstPost = new Promise<Response>((resolve) => {
+    resolveFirstPost = resolve;
+  });
+  const getHeaders: Array<string | undefined> = [];
+  let gets = 0;
+  let posts = 0;
+  const eventFetch = async (request: Request) => {
+    if (request.method === "GET") {
+      gets++;
+      getHeaders.push(request.headers.get("Last-Event-ID") ?? undefined);
+      if (gets === 1) return new Response(firstBody, { headers: { "content-type": "text/event-stream" } });
+      return sseResponse([streamFrame(81), changeFrame(82)]);
+    }
+    posts++;
+    const body = JSON.parse(await request.text());
+    if (posts === 1) return firstPost;
+    return Response.json(body);
+  };
+  const transport = createBrowserEventTransport({ baseUrl: url, fetch: eventFetch, csrfToken: () => "token" });
+  const data = createDataLayer({
+    accountId: "alice", baseUrl: url, fetch: async () => Response.json({ ok: true }), transport,
+  });
+  onTestFinished(data.dispose);
+  const received: string[] = [];
+  function View() {
+    data.useTopic(() => "account", (event) => received.push(event.sequence));
+    return <div />;
+  }
+  renderInDom(() => <View />);
+  firstControl.enqueue(new TextEncoder().encode(streamFrame(41)));
+  await vi.waitFor(() => expect(posts).toBe(1));
+  firstControl.enqueue(new TextEncoder().encode(
+    Array.from({ length: 40 }, (_, i) => changeFrame(42 + i)).join(""),
+  ));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  resolveFirstPost(Response.json({ topics: ["account"] }));
+  await vi.waitFor(() => expect(data.connectionState()).toBe("connected"));
+  expect(received).toEqual([]);
+  firstControl.close();
+  await vi.waitFor(() => expect(received).toEqual(["82"]), { timeout: 5000 });
+  expect(getHeaders).toEqual([undefined, "81"]);
+});
+
 test("a topics POST failure after the greeting still reconnects from the original handshake ID", async () => {
   const streamId = "0194504a-0000-7000-8000-000000000001";
   const account = "account:0194504a-0000-7000-8000-000000000002";
