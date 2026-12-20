@@ -18,6 +18,7 @@ macro_rules! routes {
             $(csrf_exempt: $reason:literal,)?
             $(pagination: $pagination:ident,)?
             $(precondition: $precondition:ident,)?
+            $(browser_reply: $browser_reply:ident,)?
             handle: $handle:path,
             $(event_service: $events:ident,)?
             replay: $replay:path,
@@ -43,6 +44,8 @@ macro_rules! routes {
                     id: RouteId::$id,
                     spec: $crate::registry::RouteSpec {
                         operation_id: stringify!($id),
+                        browser_reply: $crate::route_macro::routes!(@browser_reply $($browser_reply)?)
+                            .checked($auth, $crate::registry::Method::$method),
                         method: $crate::registry::Method::$method,
                         path: $path,
                         action: $action,
@@ -157,6 +160,8 @@ macro_rules! routes {
     (@exemption) => { None };
     (@exemption $reason:literal) => { Some($reason) };
     (@pagination) => { false };
+    (@browser_reply) => { $crate::registry::BrowserReply::None };
+    (@browser_reply $reply:ident) => { $crate::registry::BrowserReply::$reply };
     (@pagination cursor) => { true };
     (@check_page $metadata:expr, $response:ident) => {};
     (@check_page $metadata:expr, $response:ident, cursor) => {

@@ -25,6 +25,7 @@ const EVENTS: &str = "/api/v1/events";
 const OWNER: &str = "0194504a-0000-7000-8000-000000000001";
 const OTHER: &str = "0194504a-0000-7000-8000-000000000002";
 const SESSION: &str = "0194504a-0000-7000-8000-000000000003";
+const OTHER_SESSION: &str = "0194504a-0000-7000-8000-000000000004";
 
 struct FixtureVerifier;
 
@@ -34,31 +35,46 @@ impl Verifier for FixtureVerifier {
         db: &impl Db,
         request: VerifyRequest<'_>,
     ) -> Result<Verified, ErrorCode> {
-        let principal = match request
+        let (principal, web_session) = match request
             .headers
             .get("cookie")
             .map(|header| header.as_bytes())
         {
             Some(b"fixture=owner") => {
+                let id = SESSION.parse().unwrap();
                 let actor = db
-                    .lookup_web_session(SESSION.parse().unwrap(), &hash())
+                    .lookup_web_session(id, &hash())
                     .await
                     .unwrap()
                     .ok_or(ErrorCode::Unauthenticated)?;
-                Some(Principal {
-                    user: actor.id,
-                    instance_admin: true,
-                })
+                (
+                    Some(Principal {
+                        user: actor.id,
+                        instance_admin: true,
+                    }),
+                    Some(id),
+                )
             }
-            Some(b"fixture=other") => Some(Principal {
-                user: OTHER.parse().unwrap(),
-                instance_admin: true,
-            }),
-            None => None,
+            Some(b"fixture=other") => (
+                Some(Principal {
+                    user: OTHER.parse().unwrap(),
+                    instance_admin: true,
+                }),
+                Some(OTHER_SESSION.parse().unwrap()),
+            ),
+            Some(b"fixture=actor-only") => (
+                Some(Principal {
+                    user: OWNER.parse().unwrap(),
+                    instance_admin: true,
+                }),
+                None,
+            ),
+            None => (None, None),
             _ => return Err(ErrorCode::Unauthenticated),
         };
         Ok(Verified {
-            web_session: None,
+            web_session,
+            session_headers: None,
             actor: principal.map_or(Actor::Anonymous, |p| Actor::User { user: p.user }),
             principal,
             csrf: if request
@@ -157,11 +173,13 @@ async fn exercise(rt: impl Runtime, idle: bool) {
     .unwrap();
     let addr = server.local_addr().unwrap();
     let client = async {
-        assert_error(
-            &exchange(&rt, addr, &get("", "")).await,
-            401,
-            ErrorCode::Unauthenticated,
-        );
+        for cookie in ["", "Cookie: fixture=actor-only\r\n"] {
+            assert_error(
+                &exchange(&rt, addr, &get(cookie, "")).await,
+                401,
+                ErrorCode::Unauthenticated,
+            );
+        }
         for raw in [
             "+1",
             "-1",

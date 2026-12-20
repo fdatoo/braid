@@ -23,8 +23,10 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 zeroize = { version = "1.9", default-features = false }
 
 [dev-dependencies]
+base64ct = { version = "1.8", features = ["alloc"] }
 braid-db-mem = { path = "../braid-db-mem" }
 braid-types.workspace = true
+hex.workspace = true
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 serde_json.workspace = true
 tempfile.workspace = true

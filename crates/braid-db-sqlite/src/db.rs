@@ -346,10 +346,11 @@ impl Db for SqliteDb {
         .await
     }
 
-    async fn lookup_web_session(
+    async fn lookup_web_session_with_activity(
         &self,
         id: WebSessionId,
         hash: &WebSessionHash,
+        activity: braid_db::WebSessionActivity,
     ) -> Result<Option<User>, DbError> {
         let hash = WebSessionHash::from_bytes(*hash.as_bytes());
         let found = self
@@ -359,7 +360,9 @@ impl Db for SqliteDb {
                         (
                             user,
                             last,
-                            WebSession::activity_due(created, last, now).then_some(now),
+                            (activity == braid_db::WebSessionActivity::Record
+                                && WebSession::activity_due(created, last, now))
+                            .then_some(now),
                         )
                     }),
                 )

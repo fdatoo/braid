@@ -233,6 +233,28 @@
         ],
         "type": "string"
       },
+      "Page": {
+        "description": "A bounded list response. `next_cursor` is `null` at the end of the list.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WebSessionView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
       "RefetchReason": {
         "enum": [
           "cursor_expired"
@@ -243,6 +265,17 @@
         "$ref": "#/components/schemas/V7",
         "description": "A request correlation identifier."
       },
+      "SessionCsrf": {
+        "properties": {
+          "session_id": {
+            "$ref": "#/components/schemas/WebSessionId"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
       "Topic": {
         "enum": [
           "account"
@@ -252,6 +285,87 @@
       "V7": {
         "format": "uuid",
         "type": "string"
+      },
+      "WebSessionClientView": {
+        "properties": {
+          "device_description": {
+            "description": "Untrusted browser description for display only.",
+            "type": "string"
+          },
+          "ip_address": {
+            "format": "ip",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_description",
+          "ip_address"
+        ],
+        "type": "object"
+      },
+      "WebSessionId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "A web sign-in session."
+      },
+      "WebSessionRevocation": {
+        "properties": {
+          "revoked": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "type": "object"
+      },
+      "WebSessionView": {
+        "properties": {
+          "client": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebSessionClientView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "description": "Creation time in microseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "description": "Exclusive expiry in microseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/WebSessionId"
+          },
+          "last_used_at": {
+            "description": "Last recorded use in microseconds since the Unix epoch, if known.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "current",
+          "created_at",
+          "expires_at",
+          "last_used_at",
+          "client"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -260,8 +374,9 @@
         "type": "http"
       },
       "session": {
+        "description": "Secure browser session. Explicit loopback development uses braid_session_dev.",
         "in": "cookie",
-        "name": "braid_session",
+        "name": "__Host-braid_session",
         "type": "apiKey"
       }
     }
@@ -272,6 +387,348 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/account/sessions": {
+      "get": {
+        "operationId": "ListWebSessions",
+        "parameters": [
+          {
+            "description": "Opaque continuation from the previous page, at most 512 UTF-8 bytes after decoding.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "x-braid-max-bytes": 512
+          },
+          {
+            "description": "Maximum number of items to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "AccountRead",
+        "x-braid-body-cap": 0,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Read"
+      }
+    },
+    "/api/v1/account/sessions/revoke-others": {
+      "post": {
+        "operationId": "RevokeOtherWebSessions",
+        "parameters": [
+          {
+            "description": "Accepted as a request option. Browser session mutations do not persist retry outcomes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The proof issued for the current browser session.",
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSessionRevocation"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "WebSessionRevoke",
+        "x-braid-body-cap": 0,
+        "x-braid-csrf-required": true,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/account/sessions/{id}": {
+      "delete": {
+        "operationId": "RevokeWebSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Accepted as a request option. Browser session mutations do not persist retry outcomes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The proof issued for the current browser session.",
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSessionRevocation"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "WebSessionRevoke",
+        "x-braid-body-cap": 0,
+        "x-braid-csrf-required": true,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/auth/csrf": {
+      "get": {
+        "operationId": "ReadSessionCsrf",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCsrf"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "description": "Proof for subsequent requests from this browser session.",
+                "required": true,
+                "schema": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "AccountRead",
+        "x-braid-body-cap": 0,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Read"
+      }
+    },
+    "/api/v1/auth/sign-out": {
+      "post": {
+        "operationId": "SignOut",
+        "parameters": [
+          {
+            "description": "Accepted as a request option. Browser session mutations do not persist retry outcomes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The proof issued for the current browser session.",
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSessionRevocation"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "description": "Expires the signed-out browser's session cookie.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "SignOut",
+        "x-braid-body-cap": 0,
+        "x-braid-csrf-required": true,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
     "/api/v1/events": {
       "get": {
         "operationId": "OpenEvents",
@@ -298,6 +755,13 @@
             },
             "description": "Success.",
             "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
               }
@@ -335,13 +799,23 @@
             }
           },
           {
-            "description": "An optional retry key for the same write.",
+            "description": "Accepted as a request option. Browser session mutations do not persist retry outcomes.",
             "in": "header",
             "name": "Idempotency-Key",
             "schema": {
               "maxLength": 128,
               "minLength": 1,
               "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The proof issued for the current browser session.",
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
               "type": "string"
             }
           }
@@ -367,6 +841,13 @@
             },
             "description": "Success.",
             "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
               }

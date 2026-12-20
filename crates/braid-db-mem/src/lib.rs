@@ -799,10 +799,11 @@ impl Db for MemDb {
         )
     }
 
-    async fn lookup_web_session(
+    async fn lookup_web_session_with_activity(
         &self,
         id: WebSessionId,
         hash: &WebSessionHash,
+        activity: WebSessionActivity,
     ) -> Result<Option<User>, DbError> {
         let found = self.read(|state| {
             let now = self.clock.now();
@@ -814,8 +815,9 @@ impl Db for MemDb {
                 return Ok(None);
             };
             let last = session.meta.last_used_at;
-            let activity =
-                WebSession::activity_due(session.meta.created_at, last, now).then_some((last, now));
+            let activity = (activity == WebSessionActivity::Record
+                && WebSession::activity_due(session.meta.created_at, last, now))
+            .then_some((last, now));
             Ok(state
                 .accounts
                 .get(&session.user)

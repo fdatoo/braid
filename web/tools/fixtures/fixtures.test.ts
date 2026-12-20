@@ -4,7 +4,8 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { expect, onTestFinished, test, vi } from "vitest";
 import generated from "../../src/api/openapi.json";
-import { canvas, canvasEvents, operations } from "./canvas.mjs";
+import { createApiClient } from "../../src/api/client";
+import { canvas, canvasEvents, createOperations } from "./canvas.mjs";
 import { fixtureMiddleware } from "./server.mjs";
 
 const repos = "/api/v1/repos/jonas";
@@ -90,7 +91,7 @@ const document = {
 function handlers() {
   const rows = new Map(canvas.repositories.map((row) => [row.name, { ...row }]));
   return {
-    ...operations,
+    ...createOperations(),
     ReadRepo: ({ path }) => ({ status: 200, body: rows.get(path.name) }),
     EditRepo: ({ path, body }) => {
       const row = { ...rows.get(path.name), ...body };
@@ -123,7 +124,7 @@ function edit(body: unknown, headers = { "Content-Type": "application/json", "If
 }
 
 test("the generated API is covered without falling through to the app", async () => {
-  const fetchFixture = await listen(generated, operations);
+  const fetchFixture = await listen(generated, createOperations());
   const health = await fetchFixture("/healthz");
   expect(health.status).toBe(200);
   expect(health.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
@@ -137,7 +138,7 @@ test("the generated API is covered without falling through to the app", async ()
 });
 
 test("the generated event fixture emits a named greeting and accepts typed topics", async () => {
-  const fetchFixture = await listen(generated, operations);
+  const fetchFixture = await listen(generated, createOperations());
   const stream = await fetchFixture(events, { headers: { "Last-Event-ID": "0" } });
   expect(stream.status).toBe(200);
   const id = stream.headers.get("x-request-id");
@@ -145,9 +146,11 @@ test("the generated event fixture emits a named greeting and accepts typed topic
   try {
     const greeting = await reader.read();
     expect(new TextDecoder().decode(greeting.value)).toBe(`id: 0\nevent: stream\ndata: {"stream_id":"${id}"}\n\n`);
+    const csrf = (await fetchFixture("/api/v1/auth/csrf")).headers.get("x-csrf-token");
+    expect(csrf).toMatch(/^[a-f0-9]{64}$/);
     const result = await fetchFixture(`${events}/${id}/topics`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf! },
       body: JSON.stringify({ topics: ["account"] }),
     });
     expect(result.status).toBe(200);
@@ -157,16 +160,59 @@ test("the generated event fixture emits a named greeting and accepts typed topic
   }
 
   const malformed = await listen(generated, {
-    ...operations,
+    ...createOperations(),
     OpenEvents: () => ({ status: 200, events: [{ atMs: 0, id: 0, name: "stream", data: { stream_id: "not-a-uuid" } }] }),
   });
   expect((await malformed(events)).status).toBe(500);
 });
 
+test("the generated session client can page, reload CSRF, revoke, and sign out", async () => {
+  const fetchFixture = await listen(generated, createOperations());
+  const client = createApiClient({
+    baseUrl: "http://fixture.invalid",
+    fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      return fetchFixture(`${pathname}${search}`, { method: request.method, headers: request.headers });
+    },
+  });
+  const first = await client.GET("/api/v1/account/sessions", { params: { query: { limit: 1 } } });
+  expect(first.response.headers.get("cache-control")).toBe("no-store");
+  expect(first.data?.items[0]?.current).toBe(true);
+  const cursor = first.data?.next_cursor;
+  expect(cursor).toBe(first.data?.items[0]?.id);
+  const second = await client.GET("/api/v1/account/sessions", {
+    params: { query: { cursor: cursor ?? undefined } },
+  });
+  expect(second.data?.items[0]).toMatchObject({ current: false, client: null });
+  expect(second.data?.next_cursor).toBeNull();
+
+  const refresh = await client.GET("/api/v1/auth/csrf");
+  expect(refresh.data?.session_id).toBe(cursor);
+  expect(refresh.response.headers.get("set-cookie")).toBeNull();
+  const csrf = refresh.response.headers.get("x-csrf-token") ?? "";
+  expect(csrf).toMatch(/^[a-f0-9]{64}$/);
+  const write = { params: { header: { "X-CSRF-Token": csrf } } };
+  const forged = await client.POST("/api/v1/account/sessions/revoke-others", {
+    params: { header: { "X-CSRF-Token": "b".repeat(64) } },
+  });
+  expect(forged.error?.code).toBe("forbidden");
+  const revoked = await client.POST("/api/v1/account/sessions/revoke-others", write);
+  expect(revoked.data?.revoked).toBe(1);
+  const gone = await client.DELETE("/api/v1/account/sessions/{id}", {
+    params: { ...write.params, path: { id: second.data!.items[0]!.id } },
+  });
+  expect(gone.error?.code).toBe("not_found");
+  const signOut = await client.POST("/api/v1/auth/sign-out", write);
+  expect(signOut.response.headers.get("set-cookie")).toContain("Max-Age=0");
+  const after = await client.GET("/api/v1/account/sessions");
+  expect(after.response.status).toBe(401);
+  expect(after.error?.code).toBe("unauthenticated");
+});
+
 test("a missing, stale, or unsupported fixture contract fails at startup", () => {
   const { EditRepo, ...missing } = handlers();
   expect(() => fixtureMiddleware(document, missing)).toThrow(/PATCH .*EditRepo/);
-  expect(() => fixtureMiddleware(generated, { ...operations, Removed() {} })).toThrow(/Removed/);
+  expect(() => fixtureMiddleware(generated, { ...createOperations(), Removed() {} })).toThrow(/Removed/);
   const changed = structuredClone(document);
   changed.paths[events].get.responses[200].content["application/xml"] = { schema: { type: "string" } };
   expect(() => fixtureMiddleware(changed, handlers())).toThrow(/Events.*application\/xml/);

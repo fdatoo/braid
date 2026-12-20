@@ -330,6 +330,7 @@ version = "0.1.0"
 name = "braid-server"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "braid-api",
  "braid-blob",
  "braid-db",
@@ -338,6 +339,7 @@ dependencies = [
  "braid-rt",
  "braid-types",
  "futures-util",
+ "hex",
  "rt-tokio",
  "rusqlite",
  "serde_json",

@@ -4,6 +4,86 @@
  */
 
 export interface paths {
+    "/api/v1/account/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ListWebSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/sessions/revoke-others": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["RevokeOtherWebSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["RevokeWebSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/csrf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ReadSessionCsrf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/sign-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["SignOut"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -106,14 +186,54 @@ export interface components {
         };
         /** @enum {string} */
         "Input.Topic": "account";
+        /** @description A bounded list response. `next_cursor` is `null` at the end of the list. */
+        Page: {
+            items: components["schemas"]["WebSessionView"][];
+            next_cursor: string | null;
+        };
         /** @enum {string} */
         RefetchReason: "cursor_expired";
         /** @description A request correlation identifier. */
         RequestId: components["schemas"]["V7"];
+        SessionCsrf: {
+            session_id: components["schemas"]["WebSessionId"];
+        };
         /** @enum {string} */
         Topic: "account";
         /** Format: uuid */
         V7: string;
+        WebSessionClientView: {
+            /** @description Untrusted browser description for display only. */
+            device_description: string;
+            /** Format: ip */
+            ip_address: string;
+        };
+        /** @description A web sign-in session. */
+        WebSessionId: components["schemas"]["V7"];
+        WebSessionRevocation: {
+            /** Format: uint64 */
+            revoked: number;
+        };
+        WebSessionView: {
+            client: components["schemas"]["WebSessionClientView"] | null;
+            /**
+             * Format: int64
+             * @description Creation time in microseconds since the Unix epoch.
+             */
+            created_at: number;
+            current: boolean;
+            /**
+             * Format: int64
+             * @description Exclusive expiry in microseconds since the Unix epoch.
+             */
+            expires_at: number;
+            id: components["schemas"]["WebSessionId"];
+            /**
+             * Format: int64
+             * @description Last recorded use in microseconds since the Unix epoch, if known.
+             */
+            last_used_at: number | null;
+        };
     };
     responses: {
         /** @description An API error. A missing or invisible resource uses the same not_found code. */
@@ -149,6 +269,152 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    ListWebSessions: {
+        parameters: {
+            query?: {
+                /** @description Opaque continuation from the previous page, at most 512 UTF-8 bytes after decoding. */
+                cursor?: string;
+                /** @description Maximum number of items to return. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    RevokeOtherWebSessions: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Accepted as a request option. Browser session mutations do not persist retry outcomes. */
+                "Idempotency-Key"?: string;
+                /** @description The proof issued for the current browser session. */
+                "X-CSRF-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebSessionRevocation"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    RevokeWebSession: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Accepted as a request option. Browser session mutations do not persist retry outcomes. */
+                "Idempotency-Key"?: string;
+                /** @description The proof issued for the current browser session. */
+                "X-CSRF-Token": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebSessionRevocation"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    ReadSessionCsrf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    /** @description Proof for subsequent requests from this browser session. */
+                    "X-CSRF-Token": string;
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionCsrf"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    SignOut: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Accepted as a request option. Browser session mutations do not persist retry outcomes. */
+                "Idempotency-Key"?: string;
+                /** @description The proof issued for the current browser session. */
+                "X-CSRF-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    /** @description Expires the signed-out browser's session cookie. */
+                    "Set-Cookie": string;
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebSessionRevocation"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
     OpenEvents: {
         parameters: {
             query?: never;
@@ -164,6 +430,7 @@ export interface operations {
             /** @description Success. */
             200: {
                 headers: {
+                    "Cache-Control": "no-store";
                     "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
@@ -178,9 +445,11 @@ export interface operations {
     ReplaceEventTopics: {
         parameters: {
             query?: never;
-            header?: {
-                /** @description An optional retry key for the same write. */
+            header: {
+                /** @description Accepted as a request option. Browser session mutations do not persist retry outcomes. */
                 "Idempotency-Key"?: string;
+                /** @description The proof issued for the current browser session. */
+                "X-CSRF-Token": string;
             };
             path: {
                 stream_id: string;
@@ -196,6 +465,7 @@ export interface operations {
             /** @description Success. */
             200: {
                 headers: {
+                    "Cache-Control": "no-store";
                     "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };

@@ -21,6 +21,8 @@ close or receive a bare HTTP error. These are pre-request transport failures,
 not API errors. They are logged by reason without raw request or parser
 diagnostics, and have no request ID.
 
+Browser session mutations accept the request key but do not yet persist retry outcomes. After an uncertain result, fetch the live session list rather than retrying bulk revocation, which could affect newly created sessions.
+
 ## Rendered content is data
 
 The server never sends HTML for user content (D19).

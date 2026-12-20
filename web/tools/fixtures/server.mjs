@@ -1,4 +1,5 @@
 import { validateHeaderValue } from "node:http";
+import { isIP } from "node:net";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
@@ -20,6 +21,10 @@ export function fixtureMiddleware(document, fixtures, report = console.error) {
   }
   const ajv = new Ajv2020({ strictSchema: true, allErrors: true, ownProperties: true });
   addFormats(ajv);
+  // Schemars uses this format for an address that can be IPv4 or IPv6.
+  ajv.addFormat("ip", (value) => isIP(value) !== 0);
+  // Exact integer values are all the fixture's JSON number type can represent.
+  ajv.addFormat("uint64", { type: "number", validate: (value) => Number.isSafeInteger(value) && value >= 0 });
   // Keep local Schemars references intact, including references between schemas.
   ajv.addKeyword("components");
   const compile = (schema) => {

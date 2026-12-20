@@ -295,11 +295,25 @@ pub async fn authenticate_web_session(
     id: WebSessionId,
     bearer: &str,
 ) -> Result<Option<User>, DbError> {
+    authenticate_web_session_with_activity(db, id, bearer, braid_db::WebSessionActivity::Record)
+        .await
+}
+
+pub(crate) async fn authenticate_web_session_with_activity(
+    db: &impl Db,
+    id: WebSessionId,
+    bearer: &str,
+    activity: braid_db::WebSessionActivity,
+) -> Result<Option<User>, DbError> {
     let Some(digest) = CredentialKind::WebSession.digest(bearer) else {
         return Ok(None);
     };
-    db.lookup_web_session(id, &WebSessionHash::from_bytes(*digest.as_bytes()))
-        .await
+    db.lookup_web_session_with_activity(
+        id,
+        &WebSessionHash::from_bytes(*digest.as_bytes()),
+        activity,
+    )
+    .await
 }
 
 #[cfg(test)]

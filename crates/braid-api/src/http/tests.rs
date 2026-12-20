@@ -53,6 +53,7 @@ impl Verifier for TestAuth {
             }),
             web_session: None,
             csrf: CsrfProof::Verified,
+            session_headers: None,
         })
     }
 }
@@ -99,7 +100,7 @@ async fn respond(
 async fn respond_with_live(
     rt: &SimRuntime,
     db: &MemDb,
-    auth: &TestAuth,
+    auth: &impl Verifier,
     request: Request<Full<Bytes>>,
     live: &Live,
 ) -> (StatusCode, HeaderMap, Bytes) {
@@ -321,6 +322,20 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
 }
 
 async fn check_topic_form(rt: &SimRuntime) {
+    struct Browser(UserId);
+
+    impl Verifier for Browser {
+        async fn verify(
+            &self,
+            db: &impl Db,
+            request: VerifyRequest<'_>,
+        ) -> Result<Verified, ErrorCode> {
+            let mut verified = TestAuth(Some(self.0)).verify(db, request).await?;
+            verified.web_session = Some(FIXTURE_ID.parse().unwrap());
+            Ok(verified)
+        }
+    }
+
     let live = Live::new(Wake::default());
     let db = MemDb::new(rt.clone());
     let owner: UserId = OWNER.parse().unwrap();
@@ -330,7 +345,7 @@ async fn check_topic_form(rt: &SimRuntime) {
         .await
         .unwrap();
     let path = format!("/api/v1/events/{id}/topics");
-    let auth = TestAuth(Some(owner));
+    let auth = Browser(owner);
     let post = |body: &'static str| {
         respond_with_live(
             rt,

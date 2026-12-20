@@ -2,15 +2,16 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+use base64ct::{Base64, Base64Unpadded, Base64Url, Base64UrlUnpadded, Encoding};
 use braid_api::credentials::{CredentialKind, CredentialSubject, MintedCredential, mint};
 use braid_db::{
     Db, IssuedCredential, LoginKey, NewUser, NewWebSession, PasswordHash, Request, SetupTokenHash,
     WebSession, WebSessionHash,
 };
 use braid_db_sqlite::SqliteDb;
-use braid_rt::{Clock, Duration, Rng, Runtime, TcpListener};
+use braid_rt::{Duration, Rng, Runtime, TcpListener};
 use braid_server::{FileKeyring, Keyring};
-use braid_types::{UserId, WebSessionId};
+use braid_types::UserId;
 use futures_util::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use rt_tokio::{Executor, PrivateDir};
 use rusqlite::Connection;
@@ -22,6 +23,7 @@ use std::{
     process::{Child, Command, ExitStatus, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
 };
+use zeroize::Zeroizing;
 
 const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: braid\r\n\r\n";
 const READY: &str = "GET /readyz HTTP/1.1\r\nHost: braid\r\n\r\n";
@@ -104,8 +106,14 @@ fn up_3_migration_refusal_does_not_bind_a_listener() {
         let mut server = ServerProcess::spawn(temp.path());
         let (exit, logs) = server.wait(&rt).await;
         assert!(!exit.success());
-        assert!(logs.contains("open and migrate databases"), "{logs}");
-        assert!(!logs.contains("HTTP listener started"), "{logs}");
+        assert!(
+            logs.contains("open and migrate databases"),
+            "missing migration error"
+        );
+        assert!(
+            !logs.contains("HTTP listener started"),
+            "listener started after migration refusal"
+        );
         assert!(rt.connect_tcp(addr).await.is_err());
     });
 }
@@ -161,8 +169,11 @@ fn bind_failure_closes_storage_and_leaves_the_instance_restartable() {
         let mut server = ServerProcess::spawn(root);
         let (exit, logs) = server.wait(&rt).await;
         assert!(!exit.success());
-        assert!(logs.contains("HTTP listener"), "{logs}");
-        assert!(!logs.contains("HTTP listener started"), "{logs}");
+        assert!(logs.contains("HTTP listener"), "missing listener error");
+        assert!(
+            !logs.contains("HTTP listener started"),
+            "listener reported a successful bind"
+        );
 
         let plan = braid(root)
             .args(["upgrade", "--plan", "--data", "./var"])
@@ -178,7 +189,7 @@ fn bind_failure_closes_storage_and_leaves_the_instance_restartable() {
         let logs = server.stop(&rt).await;
         assert!(
             logs.contains("Databases closed after HTTP shutdown"),
-            "{logs}"
+            "missing database shutdown log"
         );
     });
 }
@@ -258,8 +269,8 @@ fn wa_5_live_cookie_event_replay_csrf_revocation_and_sigterm() {
         assert!(paused.ends_with(empty));
 
         let logs = server.stop(&rt).await;
-        assert!(!logs.contains("drain deadline expired"), "{logs}");
-        assert!(logs.contains("Databases closed after HTTP shutdown"), "{logs}");
+        assert!(!logs.contains("drain deadline expired"), "event stream did not drain");
+        assert!(logs.contains("Databases closed after HTTP shutdown"), "missing database shutdown log");
         let mut tail = String::new();
         rt.timeout(Duration::from_secs(2), stream.read_to_string(&mut tail)).await.unwrap().unwrap();
         assert_eq!(tail, "0\r\n\r\n", "shutdown should finish the SSE response");
@@ -271,20 +282,23 @@ fn wa_5_live_cookie_event_replay_csrf_revocation_and_sigterm() {
         assert_status(&request(&rt, addr, &topics(&restarted_id, &proof, account)).await, 200);
         assert_eq!(rt.timeout(Duration::from_secs(2), event_chunk(&mut stream)).await.unwrap(), frame);
 
-        // No revocation endpoint is registered yet. Invalidate the fixture
-        // row externally to prove the running listener rechecks its store.
-        let db = Connection::open(root.join("var/db/meta.db")).unwrap();
-        let id = FIXTURE_SESSION.parse::<WebSessionId>().unwrap();
-        assert_eq!(db.execute(
-            "UPDATE web_sessions SET revoked_at = ?1 WHERE id = ?2",
-            (rt.now().as_unix_micros(), id.as_bytes()),
-        ).unwrap(), 1);
-        drop(db);
+        let signed_out = request(&rt, addr, &format!(
+            "POST /api/v1/auth/sign-out HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n{proof}Content-Length: 0\r\n\r\n"
+        )).await;
+        assert_status(&signed_out, 200);
+        assert!(signed_out.lines().any(|line| {
+            line == "set-cookie: __Host-braid_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
+        }), "sign-out did not clear the session cookie");
+        assert!(signed_out.ends_with(r#"{"revoked":1}"#));
+        // Reuse the original cookie deliberately: clearing it in the response
+        // is not enough to revoke a copy of the credential.
+        let denied = request(&rt, addr, &get).await;
+        assert_status(&denied, 401);
+        assert!(denied.contains(r#""code":"unauthenticated""#));
         let mut tail = String::new();
-        // An idle stream rechecks on its 15-second heartbeat.
+        // Allow for the idle stream's 15-second heartbeat recheck.
         rt.timeout(Duration::from_secs(18), stream.read_to_string(&mut tail)).await.unwrap().unwrap();
         assert_eq!(tail, "0\r\n\r\n", "revocation should end delivery");
-        assert_status(&request(&rt, addr, &get).await, 401);
         let restarted_logs = server.stop(&rt).await;
         for log in [logs, restarted_logs] {
             for credential in [secret.bearer(), FIXTURE_SESSION, FIXTURE_CSRF, "hidden-forged-csrf"] {
@@ -419,13 +433,18 @@ async fn seed_session(root: &Path, rt: &impl Runtime) -> (UserId, i64, MintedCre
 }
 
 #[test]
-fn probes_logs_and_private_route_defaults() {
+fn bra_47_fresh_instance_probes_logs_and_private_route_defaults() {
     let _serial = isolate_listener_fixture();
     let temp = tempfile::tempdir().unwrap();
     let executor = Executor::new().unwrap();
     let rt = executor.handle();
     executor.block_on(async {
         let addr = configure(temp.path(), &rt).await;
+        let key_path = temp.path().join("var/keys");
+        assert!(
+            matches!(PrivateDir::open(&key_path), Err(error) if error.kind() == ErrorKind::NotFound),
+            "fixture key directory was not absent"
+        );
         let mut server = ServerProcess::spawn(temp.path());
         wait_listening(&rt, addr, &mut server.0).await;
         let live = request(&rt, addr,
@@ -471,8 +490,21 @@ fn probes_logs_and_private_route_defaults() {
         assert_status(&request(&rt, addr, READY).await, 503);
         assert_status(&request(&rt, addr, HEALTH).await, 200);
         let logs = server.stop(&rt).await;
-        assert!(!logs.contains("hidden-"), "{logs}");
+        let keys = PrivateDir::open(&key_path).expect("server did not create the key directory");
+        for (kind, name) in [
+            ("signing", "instance-signing.key"),
+            ("encryption", "secret-encryption.key"),
+        ] {
+            let mut key = Zeroizing::new([0; 32]);
+            assert!(keys.read_secret(name, key.as_mut()).unwrap(), "missing {kind} key");
+            assert_key_not_logged(&logs, kind, &key);
+        }
+        assert!(!logs.contains("hidden-"), "logs contained request markers");
         let entries: Vec<Value> = logs.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(
+            entries.iter().any(|entry| entry["fields"]["message"] == "HTTP listener started"),
+            "missing structured startup log"
+        );
         assert_eq!(entries.iter().filter(|v| v["fields"]["status"] == 413).count(), 2);
         let live = entries.iter().find(|v| v["fields"]["request_id"] == id).unwrap();
         assert_eq!(live["fields"]["route"], "/healthz");
@@ -480,6 +512,30 @@ fn probes_logs_and_private_route_defaults() {
         assert_eq!(live["fields"]["action"], "HealthRead");
         assert_eq!(live["fields"]["actor"], "anonymous");
     });
+}
+
+fn assert_key_not_logged(logs: &str, kind: &str, key: &[u8; 32]) {
+    let check = |label, encoded: String| {
+        let encoded = Zeroizing::new(encoded);
+        assert!(
+            !logs.contains(encoded.as_str()),
+            "logs contained the {kind} key ({label})"
+        );
+    };
+    if let Ok(text) = std::str::from_utf8(key) {
+        check("raw text", text.to_owned());
+        check("JSON string", serde_json::to_string(text).unwrap());
+    }
+    check("lowercase hex", hex::encode(key));
+    check("uppercase hex", hex::encode_upper(key));
+    check("debug byte array", format!("{key:?}"));
+    check("debug hex array", format!("{key:02x?}"));
+    check("debug uppercase hex array", format!("{key:02X?}"));
+    check("JSON byte array", serde_json::to_string(key).unwrap());
+    check("base64", Base64::encode_string(key));
+    check("unpadded base64", Base64Unpadded::encode_string(key));
+    check("base64url", Base64Url::encode_string(key));
+    check("unpadded base64url", Base64UrlUnpadded::encode_string(key));
 }
 
 #[test]
@@ -531,11 +587,14 @@ fn sigterm_stops_accepting_then_drains_and_bounds_open_connections() {
         assert_status(&response, 200);
 
         let (exit, logs) = server.wait(&rt).await;
-        assert!(exit.success(), "{exit}: {logs}");
-        assert!(logs.contains("HTTP drain deadline expired"), "{logs}");
+        assert!(exit.success(), "server stopped with {exit}");
+        assert!(
+            logs.contains("HTTP drain deadline expired"),
+            "missing drain deadline log"
+        );
         assert!(
             logs.contains("Databases closed after HTTP shutdown"),
-            "{logs}"
+            "missing database shutdown log"
         );
         drop(stalled);
     });
@@ -575,18 +634,25 @@ fn tls_files_are_loaded_without_logging_values_or_falling_back_to_http() {
         let mut server = ServerProcess::spawn(temp.path());
         let (exit, logs) = server.wait(&rt).await;
         assert!(!exit.success());
-        assert!(logs.contains("tls_key"), "{logs}");
-        assert!(!logs.contains("hidden-"), "{logs}");
+        assert!(
+            logs.contains("tls_key"),
+            "missing TLS key configuration error"
+        );
+        assert!(!logs.contains("hidden-"), "logs contained TLS markers");
 
         data.publish("hidden-key", b"hidden-private-key-material")
             .unwrap();
         let mut server = ServerProcess::spawn(temp.path());
         let (exit, logs) = server.wait(&rt).await;
         assert!(!exit.success());
-        assert!(logs.contains("TLS termination is not supported"), "{logs}");
         assert!(
-            !logs.contains("hidden-") && !logs.contains("HTTP listener started"),
-            "{logs}"
+            logs.contains("TLS termination is not supported"),
+            "missing unsupported TLS error"
+        );
+        assert!(!logs.contains("hidden-"), "logs contained TLS markers");
+        assert!(
+            !logs.contains("HTTP listener started"),
+            "listener fell back to HTTP"
         );
         assert!(data.open_dir("keys").is_err());
     });
@@ -627,7 +693,7 @@ impl ServerProcess {
     async fn stop(&mut self, rt: &impl Runtime) -> String {
         self.terminate();
         let (exit, logs) = self.wait(rt).await;
-        assert!(exit.success(), "{exit}: {logs}");
+        assert!(exit.success(), "server stopped with {exit}");
         logs
     }
 
@@ -665,14 +731,7 @@ async fn wait_listening(rt: &impl Runtime, addr: SocketAddr, child: &mut Child) 
     rt.timeout(Duration::from_secs(10), async {
         loop {
             if let Some(exit) = child.try_wait().unwrap() {
-                let mut logs = String::new();
-                child
-                    .stderr
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut logs)
-                    .unwrap();
-                panic!("server exited before listening: {exit}: {logs}");
+                panic!("server exited before listening: {exit}");
             }
             if rt.connect_tcp(addr).await.is_ok() {
                 break;

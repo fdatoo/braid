@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { Loading } from "solid-js";
 import { expect, onTestFinished, test, vi } from "vitest";
 // @ts-expect-error The shared fixture tool is JavaScript.
-import { canvasEvents, operations } from "../../tools/fixtures/canvas.mjs";
+import { canvasEvents, createOperations } from "../../tools/fixtures/canvas.mjs";
 // @ts-expect-error The shared fixture tool is JavaScript.
 import { fixtureMiddleware } from "../../tools/fixtures/server.mjs";
 import generated from "../api/openapi.json";
@@ -36,7 +36,7 @@ test("BRA-38 scripted events keep a generated API read fresh and replay using th
       },
     },
   }, {
-    ...operations,
+    ...createOperations(),
     Health: () => ({ status: 200, body: { ok: ++reads === 1 } }),
     ScriptedEvents: ({ header }: { header: Record<string, number | undefined> }) => {
       const cursor = header["last-event-id"];

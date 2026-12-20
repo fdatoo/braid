@@ -71,6 +71,7 @@ adv:
     cargo test --locked -p braid-api --lib ad_4_
     cargo test --locked -p braid-api --test http_transport
     cargo test --locked -p braid-api --test live_events
+    cargo test --locked -p braid-api --lib ad_6_live_browser_routes_reject_forged_csrf_and_lost_authority
 
 load-constrained: (_pending-suite "LOAD-constrained" "No constrained load suite is wired (BRA-52, BRA-59).")
 

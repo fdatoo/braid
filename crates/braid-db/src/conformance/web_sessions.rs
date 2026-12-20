@@ -129,6 +129,14 @@ pub async fn web_session_lifecycle_with_checkpoint<D: Db>(
     assert_eq!(listed_first().await, granted);
     clock.set(NOW + 301);
     assert!(lookup(first, 99).await.is_none());
+    assert_eq!(
+        db.lookup_web_session_with_activity(first, &session_hash(2), WebSessionActivity::Skip)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        owner
+    );
     assert_eq!(listed_first().await.last_used_at, Some(time(NOW + 1)));
     assert_eq!(lookup(first, 2).await.unwrap().id, owner);
     let touched = listed_first().await;

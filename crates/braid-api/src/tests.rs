@@ -14,7 +14,7 @@ use braid_outbox::{
     Wake,
     live::{Cursor, Live},
 };
-use braid_rt::{Clock, Runtime};
+use braid_rt::Runtime;
 use braid_types::{
     AgentId, BraidComponent, DeployKeyId, JobId, PushRule, RepoId, RequestId, SessionGrants,
     SessionId, TokenId, TokenScope, TokenScopes, TrustTier, WebSessionId,
@@ -26,8 +26,9 @@ use std::{future::poll_fn, task::Poll};
 
 const USER: &str = "0194504a-0000-7000-8000-000000000001";
 const REPO: &str = "0194504a-0000-7000-8000-000000000002";
+pub(super) const BROWSER_SESSION: &str = "0194504a-0000-7000-8000-000000000003";
 
-fn principal() -> Principal {
+pub(super) fn principal() -> Principal {
     Principal {
         user: USER.parse().unwrap(),
         instance_admin: false,
@@ -182,7 +183,12 @@ fn replay(routes: &'static [Route]) {
                 };
                 let expected = match spec.authentication {
                     Authentication::Required if actor == Actor::Anonymous => 401,
-                    Authentication::WebSession if !matches!(actor, Actor::User { .. }) => 401,
+                    Authentication::WebSession
+                        if !matches!(actor, Actor::User { .. })
+                            || fixture.request.metadata.web_session.is_none() =>
+                    {
+                        401
+                    }
                     _ => expected,
                 };
                 let page = PageRequest::new(PageLimit::new(50).unwrap(), None).unwrap();
@@ -293,7 +299,8 @@ pub(super) fn replace_topics_fixture(actor: &Actor) -> Replay<'_> {
     ))
 }
 
-fn events_fixture(request: Request<'_>) -> Replay<'_> {
+fn events_fixture(mut request: Request<'_>) -> Replay<'_> {
+    request.metadata.web_session = Some(BROWSER_SESSION.parse().unwrap());
     Replay {
         resource: Resource {
             principal: request.context.principal,
@@ -855,7 +862,7 @@ impl DatabaseFixture {
                     password: PasswordHash::from_phc("fixture".into()),
                 },
                 NewWebSession {
-                    id: WebSessionId::from_timestamp(rt.now(), [2; 10]).unwrap(),
+                    id: BROWSER_SESSION.parse().unwrap(),
                     hash: WebSessionHash::from_bytes([3; 32]),
                     display_hint: [3; 4],
                     client: WebSessionClient::new("Test browser", "192.0.2.10".parse().unwrap()),

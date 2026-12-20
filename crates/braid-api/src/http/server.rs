@@ -1,11 +1,12 @@
 use super::{
-    WebApp, input,
+    SessionHeaders, WebApp, input,
     limits::{Limiter, RateLimits, RetryAfter},
     output, routes,
 };
 use crate::{
     CsrfPolicy, CsrfProof, LoadContext, ROUTES, ReadinessProbe, Request, RequestMetadata, Route,
-    RouteSpec, Services, events, registry::Reply,
+    RouteSpec, Services, events,
+    registry::{BrowserReply, Reply},
 };
 use braid_authz::Principal;
 use braid_db::Db;
@@ -76,6 +77,9 @@ pub struct Verified {
     pub web_session: Option<WebSessionId>,
     /// Verification result, not merely the presence of a token header.
     pub csrf: CsrfProof,
+    /// Headers prepared by the browser verifier for a route that requests
+    /// them. They are sent only after successful authorized dispatch.
+    pub session_headers: Option<SessionHeaders>,
 }
 
 impl Verified {
@@ -86,6 +90,7 @@ impl Verified {
             principal: None,
             web_session: None,
             csrf: CsrfProof::MissingOrInvalid,
+            session_headers: None,
         }
     }
 }
@@ -649,6 +654,11 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                             },
                         )
                         .await?;
+                    crate::registry::require_credentials(
+                        route,
+                        &verified.actor,
+                        verified.web_session,
+                    )?;
                     // The registry has the original viewer; the shell checks
                     // this fresh principal against it with EventsRead.
                     match verified.actor {
@@ -708,11 +718,18 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         };
         self.limiter
             .after_verify(spec.rate, ip, rate_actor, self.rt)?;
-        let verified = verified?;
-        crate::registry::require_credentials(spec, &verified.actor)?;
+        let mut verified = verified?;
+        crate::registry::require_credentials(spec, &verified.actor, verified.web_session)?;
         if spec.csrf == CsrfPolicy::Required && verified.csrf != CsrfProof::Verified {
             return Err(ErrorCode::Forbidden.into());
         }
+        let session_headers = if spec.browser_reply == BrowserReply::None {
+            None
+        } else {
+            // Do not commit a sign-out unless this verifier can clear the
+            // cookie it accepted. Never send the headers for a failed write.
+            Some(verified.session_headers.take().ok_or(ErrorCode::Internal)?)
+        };
         let if_match = if spec.requires_if_match {
             Some(input::if_match(&head.headers)?)
         } else {
@@ -751,7 +768,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         };
         // Keep the transport-to-registry adaptation here so matching,
         // deadlines and authentication do not depend on the dispatch shape.
-        route
+        let mut reply = route
             .dispatch_reply(
                 &self.services,
                 Request {
@@ -777,8 +794,14 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                     cursor,
                 }),
             )
-            .await
-            .map_err(Into::into)
+            .await?;
+        if let Some(headers) = session_headers {
+            let Reply::Json(response) = &mut reply else {
+                return Err(ErrorCode::Internal.into());
+            };
+            response.session = Some(headers);
+        }
+        Ok(reply)
     }
 }
 

@@ -21,6 +21,8 @@ use rt_sim::{Simulation, Step};
 use rt_tokio::Executor;
 use std::{num::NonZeroU32, pin::pin};
 
+mod account_routes;
+
 const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
 const WEB_ADDR: &str = "127.0.0.1:0";
 const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: localhost\r\n";
@@ -87,10 +89,20 @@ async fn claim(
 }
 
 async fn pending_login(db: &MemDb, rt: &impl Runtime, user: UserId) -> PasswordCompletion {
-    let account = db.lookup_login(&login()).await.unwrap().unwrap();
+    pending_login_for(db, rt, user, login(), 5).await
+}
+
+async fn pending_login_for(
+    db: &MemDb,
+    rt: &impl Runtime,
+    user: UserId,
+    login: LoginKey,
+    tag: u8,
+) -> PasswordCompletion {
+    let account = db.lookup_login(&login).await.unwrap().unwrap();
     let source = "127.0.0.1".parse().unwrap();
     let expires_at = Timestamp::from_unix_micros(rt.now().as_unix_micros() + 5_000_000);
-    let id = PendingPasswordId::from_timestamp(rt.now(), [5; 10]).unwrap();
+    let id = PendingPasswordId::from_timestamp(rt.now(), [tag; 10]).unwrap();
     let token = mint(
         CredentialKind::PendingPassword,
         CredentialSubject::Account(user),
@@ -104,7 +116,7 @@ async fn pending_login(db: &MemDb, rt: &impl Runtime, user: UserId) -> PasswordC
             PasswordProof {
                 user,
                 auth_version: account.user.auth_version,
-                attempt: PasswordAttempt::new(login(), source),
+                attempt: PasswordAttempt::new(login, source),
                 expires_at,
             },
             NewPendingPassword {

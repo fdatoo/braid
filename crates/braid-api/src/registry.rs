@@ -6,10 +6,14 @@ use crate::{http::SessionHeaders, request_meta::RequestMetadata, route_macro};
 use braid_authz::{Action, Decision, Principal, Resource, Target, decide, visible_result};
 use braid_db::Db;
 use braid_outbox::live::Stream;
-use braid_types::{Actor, ErrorCode};
+use braid_types::{Actor, ErrorCode, WebSessionId};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use std::{pin::Pin, time::Duration};
+
+#[path = "registry/browser_sessions.rs"]
+mod browser_sessions;
+use browser_sessions::*;
 
 /// HTTP methods supported by the route table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +66,29 @@ pub enum Authentication {
     Optional,
     /// A credential is required in addition to live authorization.
     Required,
-    /// An authenticated browser session is required.
+    /// A verified, live browser session is required. Bearer and agent
+    /// credentials cannot manage browser sessions.
     WebSession,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BrowserReply {
+    None,
+    Csrf,
+    ClearCookie,
+}
+
+impl BrowserReply {
+    const fn checked(self, auth: Authentication, method: Method) -> Self {
+        match self {
+            Self::None => {}
+            Self::Csrf => assert!(matches!(auth, Authentication::WebSession) && method.is_safe()),
+            Self::ClearCookie => {
+                assert!(matches!(auth, Authentication::WebSession) && !method.is_safe())
+            }
+        }
+        self
+    }
 }
 
 /// CSRF policy recorded in the route declaration.
@@ -230,6 +255,7 @@ impl RouteResponse {
 /// Registration data shared by the transport and API schema generation.
 pub struct RouteSpec {
     pub(crate) operation_id: &'static str,
+    pub(crate) browser_reply: BrowserReply,
     /// The exact method matched by the transport.
     pub method: Method,
     /// The full route template, including the `/api/v1` prefix for API routes.
@@ -259,7 +285,7 @@ pub struct RouteSpec {
 }
 
 fn check_request(spec: &RouteSpec, request: &Request<'_>) -> Result<(), ErrorCode> {
-    require_credentials(spec, request.context.actor)?;
+    require_credentials(spec, request.context.actor, request.metadata.web_session)?;
     if request.body.len() > spec.body_cap {
         return Err(ErrorCode::PayloadTooLarge);
     }
@@ -276,10 +302,16 @@ fn check_request(spec: &RouteSpec, request: &Request<'_>) -> Result<(), ErrorCod
     Ok(())
 }
 
-pub(crate) fn require_credentials(spec: &RouteSpec, actor: &Actor) -> Result<(), ErrorCode> {
+pub(crate) fn require_credentials(
+    spec: &RouteSpec,
+    actor: &Actor,
+    web_session: Option<WebSessionId>,
+) -> Result<(), ErrorCode> {
     match spec.authentication {
         Authentication::Required if *actor == Actor::Anonymous => Err(ErrorCode::Unauthenticated),
-        Authentication::WebSession if !matches!(actor, Actor::User { .. }) => {
+        Authentication::WebSession
+            if !matches!(actor, Actor::User { .. }) || web_session.is_none() =>
+        {
             Err(ErrorCode::Unauthenticated)
         }
         _ => Ok(()),
@@ -434,6 +466,74 @@ route_macro::routes! {
         body_cap: 0,
         handle: readiness,
         replay: health_fixture,
+    }
+    ListWebSessions {
+        Get "/api/v1/account/sessions";
+        action: Action::AccountRead,
+        auth: Authentication::WebSession,
+        load: owner = load_session_owner,
+        body: empty,
+        response: crate::request_meta::Page<WebSessionView>,
+        rate: RateLimit::Read,
+        deadline: Duration::from_secs(3),
+        body_cap: 0,
+        pagination: cursor,
+        handle: list_web_sessions,
+        replay: browser_session_fixture,
+    }
+    RevokeWebSession {
+        Delete "/api/v1/account/sessions/{id}";
+        action: Action::WebSessionRevoke,
+        auth: Authentication::WebSession,
+        load: session = load_session_target,
+        body: empty,
+        response: WebSessionRevocation,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(3),
+        body_cap: 0,
+        handle: revoke_web_session,
+        replay: browser_session_fixture,
+    }
+    RevokeOtherWebSessions {
+        Post "/api/v1/account/sessions/revoke-others";
+        action: Action::WebSessionRevoke,
+        auth: Authentication::WebSession,
+        load: owner = load_session_owner,
+        body: empty,
+        response: WebSessionRevocation,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(3),
+        body_cap: 0,
+        handle: revoke_other_web_sessions,
+        replay: browser_session_fixture,
+    }
+    SignOut {
+        Post "/api/v1/auth/sign-out";
+        action: Action::SignOut,
+        auth: Authentication::WebSession,
+        load: owner = load_session_owner,
+        body: empty,
+        response: WebSessionRevocation,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(3),
+        body_cap: 0,
+        browser_reply: ClearCookie,
+        handle: sign_out,
+        replay: browser_session_fixture,
+    }
+    ReadSessionCsrf {
+        Get "/api/v1/auth/csrf";
+        action: Action::AccountRead,
+        auth: Authentication::WebSession,
+        load: owner = load_session_owner,
+        body: empty,
+        response: SessionCsrf,
+        rate: RateLimit::Read,
+        deadline: Duration::from_secs(3),
+        body_cap: 0,
+        browser_reply: Csrf,
+        handle: read_session_csrf,
+        replay: browser_session_fixture,
     }
     #[cfg(test)]
     TestEdit {

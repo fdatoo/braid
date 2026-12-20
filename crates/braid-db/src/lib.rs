@@ -471,6 +471,17 @@ pub trait Db: Send + Sync {
         &self,
         id: WebSessionId,
         hash: &WebSessionHash,
+    ) -> impl Future<Output = Result<Option<User>, DbError>> + Send {
+        self.lookup_web_session_with_activity(id, hash, WebSessionActivity::Record)
+    }
+
+    /// Authenticates as `lookup_web_session`, but allows the ingress to avoid
+    /// recording activity for a request that failed CSRF verification.
+    fn lookup_web_session_with_activity(
+        &self,
+        id: WebSessionId,
+        hash: &WebSessionHash,
+        activity: WebSessionActivity,
     ) -> impl Future<Output = Result<Option<User>, DbError>> + Send;
 
     /// Lists a user's live web sessions in ascending session ID order without

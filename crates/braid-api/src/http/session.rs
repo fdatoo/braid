@@ -1,12 +1,17 @@
 use crate::{
     CsrfPolicy, CsrfProof,
     credentials::{
-        CredentialKind, CredentialSubject, MintedCredential, authenticate_web_session, mint,
+        CredentialKind, CredentialSubject, MintedCredential,
+        authenticate_web_session_with_activity, mint,
     },
     http::{Verified, Verifier, VerifyRequest},
+    registry::BrowserReply,
 };
 use braid_authz::Principal;
-use braid_db::{Db, InstanceRole, NewWebSession, WebSession, WebSessionClient, WebSessionHash};
+use braid_db::{
+    Db, InstanceRole, NewWebSession, WebSession, WebSessionActivity, WebSessionClient,
+    WebSessionHash,
+};
 use braid_rt::{Clock, Rng};
 use braid_types::{Actor, ErrorCode, Timestamp, UserId, WebSessionId};
 use hmac::{Hmac, KeyInit, Mac};
@@ -82,7 +87,7 @@ impl SessionCookies {
     /// otherwise erase a newer cookie issued by a concurrent sign-in.
     pub fn clear(self) -> SessionHeaders {
         SessionHeaders {
-            cookie: self.cookie("", 0),
+            cookie: Some(self.cookie("", 0)),
             csrf: None,
         }
     }
@@ -145,12 +150,11 @@ impl PreparedWebSession {
         }
         let bearer = self.secret.bearer();
         Ok(SessionHeaders {
-            cookie: self
-                .cookies
-                .cookie(&format!("{}.{bearer}", self.id), remaining),
-            csrf: Some(sensitive_header(&hex::encode(
-                csrf_mac(self.id, bearer).finalize().into_bytes(),
-            ))),
+            cookie: Some(
+                self.cookies
+                    .cookie(&format!("{}.{bearer}", self.id), remaining),
+            ),
+            csrf: Some(csrf_response_header(self.id, bearer)),
         })
     }
 }
@@ -158,14 +162,16 @@ impl PreparedWebSession {
 /// The only credential response headers a route can attach. Values are
 /// marked sensitive and must never be logged.
 pub struct SessionHeaders {
-    cookie: HeaderValue,
+    cookie: Option<HeaderValue>,
     csrf: Option<HeaderValue>,
 }
 
 impl SessionHeaders {
-    /// Writes a session issue or clear response, which must not be cached.
+    /// Writes a private session response, which must not be cached.
     pub(crate) fn apply(self, headers: &mut HeaderMap) {
-        headers.append(header::SET_COOKIE, self.cookie);
+        if let Some(cookie) = self.cookie {
+            headers.append(header::SET_COOKIE, cookie);
+        }
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if let Some(csrf) = self.csrf {
             headers.insert(CSRF_HEADER, csrf);
@@ -194,13 +200,20 @@ impl Verifier for SessionCookies {
         };
         let (selector, bearer) = value.split_once('.').ok_or(REJECTED)?;
         let id = selector.parse::<WebSessionId>().map_err(|_| REJECTED)?;
-        let user = authenticate_web_session(db, id, bearer)
+        let required = request.route.csrf == CsrfPolicy::Required;
+        let valid = required && verify_csrf(id, bearer, request.headers);
+        // Still check the credential on a rejected mutation, so a stale
+        // cookie yields 401 rather than 403, but do not record activity.
+        let activity = if required && !valid {
+            WebSessionActivity::Skip
+        } else {
+            WebSessionActivity::Record
+        };
+        let user = authenticate_web_session_with_activity(db, id, bearer, activity)
             .await
             .map_err(|_| ErrorCode::Unavailable)?
             .ok_or(REJECTED)?;
-        let csrf = if request.route.csrf == CsrfPolicy::Required
-            && verify_csrf(id, bearer, request.headers)
-        {
+        let csrf = if valid {
             CsrfProof::Verified
         } else {
             CsrfProof::MissingOrInvalid
@@ -213,6 +226,14 @@ impl Verifier for SessionCookies {
             }),
             web_session: Some(id),
             csrf,
+            session_headers: match request.route.browser_reply {
+                BrowserReply::None => None,
+                BrowserReply::Csrf => Some(SessionHeaders {
+                    cookie: None,
+                    csrf: Some(csrf_response_header(id, bearer)),
+                }),
+                BrowserReply::ClearCookie => Some(self.clear()),
+            },
         })
     }
 }
@@ -253,6 +274,10 @@ fn verify_csrf(id: WebSessionId, bearer: &str, headers: &HeaderMap) -> bool {
     values.next().is_none()
         && hex::decode_to_slice(value.as_bytes(), &mut bytes).is_ok()
         && csrf_mac(id, bearer).verify_slice(&bytes).is_ok()
+}
+
+fn csrf_response_header(id: WebSessionId, bearer: &str) -> HeaderValue {
+    sensitive_header(&hex::encode(csrf_mac(id, bearer).finalize().into_bytes()))
 }
 
 fn sensitive_header(text: &str) -> HeaderValue {

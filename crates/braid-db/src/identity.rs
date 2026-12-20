@@ -680,6 +680,15 @@ pub struct WebSession {
     pub client: Option<WebSessionClient>,
 }
 
+/// Whether a valid credential may record activity for this request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebSessionActivity {
+    /// Record a due observation.
+    Record,
+    /// Check identity without a write, for a request rejected by ingress policy.
+    Skip,
+}
+
 impl WebSession {
     /// Prepares session metadata for any M0 grant.
     pub fn for_grant(

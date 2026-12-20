@@ -31,16 +31,65 @@ export const canvasEvents = [
   { atMs: 400, id: 3, data: { resource_key: "jonas/braid/queue", kind: "queue.updated", sequence: 3 } },
 ];
 
-export const operations = {
-  Health: () => ({ status: 200, body: { ok: true } }),
-  Ready: () => ({ status: 200, body: { ok: true } }),
-  // There are no account changes in this seed. The stream stays open
-  // after its greeting so the client does not enter a reconnect loop.
-  OpenEvents: ({ header, requestId }) => {
-    if ((header["last-event-id"] ?? "0") !== "0") {
-      return { status: 400, body: { code: "invalid_request", message: "The request is invalid.", request_id: requestId } };
+// A single scripted browser account, not an authentication implementation.
+// A fresh fixture server starts signed in. No fixture bearer is issued.
+export function createOperations() {
+  const created_at = Date.parse(canvas.now) * 1000;
+  const expires_at = created_at + 30 * 24 * 60 * 60 * 1_000_000;
+  const current = "019b30c4-0900-7000-8000-000000000001";
+  const other = "019b30c4-0900-7000-8000-000000000002";
+  const csrf = "a".repeat(64);
+  const rows = new Map([
+    [current, {
+      id: current, current: true, created_at, expires_at, last_used_at: created_at,
+      client: { device_description: "Safari on macOS", ip_address: "192.0.2.10" },
+    }],
+    [other, {
+      id: other, current: false, created_at, expires_at, last_used_at: null, client: null,
+    }],
+  ]);
+  const noStore = { "Cache-Control": "no-store" };
+  const ok = (body, extra, commit) => ({ status: 200, body, headers: { ...noStore, ...extra }, commit });
+  const error = (status, code, message, request_id) => ({ status, headers: noStore, body: { code, message, request_id } });
+  const privateOperation = (run, write = false) => (input) => {
+    const id = input.requestId;
+    if (!rows.has(current)) return error(401, "unauthenticated", "Sign in to continue.", id);
+    if (write && input.header["x-csrf-token"] !== csrf) {
+      return error(403, "forbidden", "You are not allowed to do that.", id);
     }
-    return { status: 200, events: [{ atMs: 0, id: 0, name: "stream", data: { stream_id: requestId } }] };
-  },
-  ReplaceEventTopics: ({ body }) => ({ status: 200, body }),
-};
+    return run(input, id);
+  };
+  return {
+    Health: () => ({ status: 200, body: { ok: true } }),
+    Ready: () => ({ status: 200, body: { ok: true } }),
+    // The stream stays open after the greeting to avoid a reconnect loop.
+    OpenEvents: privateOperation(({ header }, id) => {
+      if ((header["last-event-id"] ?? "0") !== "0") {
+        return error(400, "invalid_request", "The request is invalid.", id);
+      }
+      return { status: 200, events: [{ atMs: 0, id: 0, name: "stream", data: { stream_id: id } }] };
+    }),
+    ReplaceEventTopics: privateOperation(({ body }) => ok(body), true),
+    ListWebSessions: privateOperation(({ query }, id) => {
+      if (query.cursor && !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(query.cursor)) {
+        return error(400, "invalid_request", "The request is invalid.", id);
+      }
+      const limit = query.limit ?? 50;
+      const entries = [...rows.values()].filter((row) => row.id > (query.cursor?.toLowerCase() ?? ""));
+      const items = entries.slice(0, limit);
+      return ok({ items, next_cursor: entries.length > limit ? items.at(-1).id : null });
+    }),
+    RevokeWebSession: privateOperation(({ path }, id) => {
+      if (!rows.has(path.id)) return error(404, "not_found", "The requested resource does not exist.", id);
+      return ok({ revoked: 1 }, {}, () => rows.delete(path.id));
+    }, true),
+    RevokeOtherWebSessions: privateOperation(() => {
+      const ids = [...rows.keys()].filter((id) => id !== current);
+      return ok({ revoked: ids.length }, {}, () => ids.forEach((id) => rows.delete(id)));
+    }, true),
+    SignOut: privateOperation(() => ok({ revoked: 1 }, {
+      "Set-Cookie": "__Host-braid_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
+    }, () => rows.delete(current)), true),
+    ReadSessionCsrf: privateOperation(() => ok({ session_id: current }, { "X-CSRF-Token": csrf })),
+  };
+}

@@ -2,6 +2,7 @@
 
 use crate::{
     Authentication, CsrfPolicy, Method, ROUTES, Route, RouteSpec,
+    registry::BrowserReply,
     request_meta::{DEFAULT_PAGE_SIZE, MAX_CURSOR_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_PAGE_SIZE},
 };
 use braid_types::{ApiError, RequestId};
@@ -67,7 +68,10 @@ pub(crate) fn document(routes: &[Route]) -> Value {
             "schemas": schemas,
             "securitySchemes": {
                 "bearer": { "type": "http", "scheme": "bearer" },
-                "session": { "type": "apiKey", "in": "cookie", "name": "braid_session" },
+                "session": {
+                    "type": "apiKey", "in": "cookie", "name": "__Host-braid_session",
+                    "description": "Secure browser session. Explicit loopback development uses braid_session_dev."
+                },
             },
             "headers": {
                 "RequestId": {
@@ -125,6 +129,27 @@ fn operation(
         CsrfPolicy::SafeMethod => {}
         CsrfPolicy::Required => operation["x-braid-csrf-required"] = json!(true),
         CsrfPolicy::Exempt(reason) => operation["x-braid-csrf-exemption"] = json!(reason),
+    }
+    if spec.authentication == Authentication::WebSession {
+        operation["responses"]["200"]["headers"]["Cache-Control"] = json!({
+            "required": true, "schema": { "type": "string", "const": "no-store" }
+        });
+    }
+    match spec.browser_reply {
+        BrowserReply::None => {}
+        BrowserReply::Csrf => {
+            operation["responses"]["200"]["headers"]["X-CSRF-Token"] = json!({
+                "description": "Proof for subsequent requests from this browser session.",
+                "required": true,
+                "schema": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+            });
+        }
+        BrowserReply::ClearCookie => {
+            operation["responses"]["200"]["headers"]["Set-Cookie"] = json!({
+                "description": "Expires the signed-out browser's session cookie.",
+                "required": true, "schema": { "type": "string" }
+            });
+        }
     }
     if let Some(request_schema) = spec.request_schema {
         operation["requestBody"] = json!({
@@ -191,12 +216,26 @@ fn parameters(spec: &RouteSpec) -> Vec<Value> {
         ]);
     }
     if !spec.method.is_safe() {
+        let retry_description = if spec.authentication == Authentication::WebSession {
+            "Accepted as a request option. Browser session mutations do not persist retry outcomes."
+        } else {
+            "An optional retry key for the same write."
+        };
         parameters.push(json!({
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "An optional retry key for the same write.",
+            "description": retry_description,
             "schema": { "type": "string", "minLength": 1, "maxLength": MAX_IDEMPOTENCY_KEY_BYTES,
                         "pattern": r"^[!-+\x2d-~]+$" },
+        }));
+    }
+    if spec.authentication == Authentication::WebSession && spec.csrf == CsrfPolicy::Required {
+        parameters.push(json!({
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "The proof issued for the current browser session.",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
         }));
     }
     if spec.requires_if_match {

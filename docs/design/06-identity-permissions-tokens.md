@@ -58,6 +58,10 @@ Web sessions last 30 days, are bound to a cookie with `HttpOnly`, `Secure` and `
 
 New sessions record a display-only device description and the address verified by the sign-in edge. Existing sessions without this metadata show it as unknown. Successful use updates the recorded activity at most once every five minutes without extending expiry. Revoking other sessions checks the current session in the writer and leaves it in place.
 
+The browser lists its own sessions at `GET /api/v1/account/sessions`. The list includes the current-session flag but no credential material. `DELETE /api/v1/account/sessions/{id}` revokes an owned session, and `POST /api/v1/account/sessions/revoke-others` keeps the current one. `POST /api/v1/auth/sign-out` revokes the current session before clearing its cookie. These operations require a live browser cookie, not an access token. A missing, expired or revoked cookie, or one for a disabled account, returns a typed 401 without a redirect or a cookie change.
+
+After reload the browser can obtain the current session's proof from the `X-CSRF-Token` response header of `GET /api/v1/auth/csrf`. This call does not reissue the cookie. The browser sends that proof in `X-CSRF-Token` for session mutations. Responses from these routes are private and are not stored by caches.
+
 Passkeys are discoverable and require user verification at registration and
 sign-in. Braid requests and accepts only none attestation. The RP ID is the
 configured public URL's domain and the origin matches its scheme, host and
