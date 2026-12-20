@@ -75,13 +75,23 @@ pub(crate) static REGISTRY: &[Migration] = &[
 pub async fn plan(rt: &impl Runtime, data_dir: &Path) -> Result<Vec<PlannedMigration>, DbError> {
     let directory = data_dir.join("db");
     let (_, version) = inspect(rt, &directory, REGISTRY).await?;
-    Ok(REGISTRY[version as usize..]
+    Ok(plan_from(version))
+}
+
+/// Plans the migrations for an instance whose data directory does not exist.
+/// Does not inspect or create any paths.
+pub fn plan_new_instance() -> Vec<PlannedMigration> {
+    plan_from(0)
+}
+
+fn plan_from(version: u32) -> Vec<PlannedMigration> {
+    REGISTRY[version as usize..]
         .iter()
         .map(|step| PlannedMigration {
             version: step.version,
             name: step.name,
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,11 +371,11 @@ fn probe(path: &Path, mode: ProbeMode) -> Result<Connection, DbError> {
     Ok(conn)
 }
 
-fn head(registry: &[Migration]) -> u32 {
+pub(crate) fn head(registry: &[Migration]) -> u32 {
     registry.last().map_or(0, |step| step.version)
 }
 
-fn schema_version(conn: &Connection) -> Result<u32, DbError> {
+pub(crate) fn schema_version(conn: &Connection) -> Result<u32, DbError> {
     let tracked: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema

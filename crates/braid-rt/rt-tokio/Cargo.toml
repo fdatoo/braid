@@ -9,7 +9,7 @@ license.workspace = true
 braid-rt.workspace = true
 braid-types.workspace = true
 getrandom.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tokio-util.workspace = true
 
 [target.'cfg(unix)'.dependencies]

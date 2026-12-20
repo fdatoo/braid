@@ -72,7 +72,7 @@ const document = {
     },
     [events]: {
       get: {
-        operationId: "Events",
+        operationId: "OpenEvents",
         parameters: [{ in: "header", name: "Last-Event-ID", schema: { type: "integer", minimum: 0 } }],
         responses: {
           200: {
@@ -97,7 +97,7 @@ function handlers() {
       return { status: 200, body: row, commit: () => rows.set(path.name, row) };
     },
     RecentRepos: ({ query }) => ({ status: 200, body: [...rows.values()].slice(0, query.limit) }),
-    Events: ({ header }) => ({
+    OpenEvents: ({ header }) => ({
       status: 200,
       events: canvasEvents.filter(({ id }) => id > (header["last-event-id"] ?? 0)),
     }),
@@ -128,9 +128,39 @@ test("the generated API is covered without falling through to the app", async ()
   expect(health.status).toBe(200);
   expect(health.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
   expect(await health.json()).toEqual({ ok: true });
+  const ready = await fetchFixture("/readyz");
+  expect(ready.status).toBe(200);
+  expect(await ready.json()).toEqual({ ok: true });
   expect((await fetchFixture("/api/v1/unknown")).status).toBe(404);
   expect((await fetchFixture("/healthz", { method: "POST" })).status).toBe(405);
   expect(await (await fetchFixture("/login")).text()).toBe("app");
+});
+
+test("the generated event fixture emits a named greeting and accepts typed topics", async () => {
+  const fetchFixture = await listen(generated, operations);
+  const stream = await fetchFixture(events, { headers: { "Last-Event-ID": "0" } });
+  expect(stream.status).toBe(200);
+  const id = stream.headers.get("x-request-id");
+  const reader = stream.body!.getReader();
+  try {
+    const greeting = await reader.read();
+    expect(new TextDecoder().decode(greeting.value)).toBe(`id: 0\nevent: stream\ndata: {"stream_id":"${id}"}\n\n`);
+    const result = await fetchFixture(`${events}/${id}/topics`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ topics: ["account"] }),
+    });
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ topics: ["account"] });
+  } finally {
+    await reader.cancel();
+  }
+
+  const malformed = await listen(generated, {
+    ...operations,
+    OpenEvents: () => ({ status: 200, events: [{ atMs: 0, id: 0, name: "stream", data: { stream_id: "not-a-uuid" } }] }),
+  });
+  expect((await malformed(events)).status).toBe(500);
 });
 
 test("a missing, stale, or unsupported fixture contract fails at startup", () => {

@@ -2,6 +2,7 @@ use braid_api::http::{BucketPolicy, RateLimits};
 use std::{
     fmt,
     num::{NonZeroU16, NonZeroU32},
+    path::PathBuf,
 };
 use toml::{Table, Value};
 
@@ -20,6 +21,19 @@ pub struct Config {
     pub trust_proxy_headers: bool,
     /// HTTP token bucket policies and per-pool key limit.
     pub http_rate_limits: RateLimits,
+    pub(crate) tls: Option<TlsFiles>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct TlsFiles {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+impl fmt::Debug for TlsFiles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TlsFiles([redacted])")
+    }
 }
 
 impl Default for Config {
@@ -31,6 +45,7 @@ impl Default for Config {
             anonymous_access: false,
             trust_proxy_headers: false,
             http_rate_limits: RateLimits::default(),
+            tls: None,
         }
     }
 }
@@ -47,6 +62,7 @@ impl Config {
             }
         })?;
         let mut config = Self::default();
+        let (mut tls_cert, mut tls_key) = (None, None);
         for (key, value) in table {
             match key.as_str() {
                 "http_port" => config.http_port = port("http_port", &value)?,
@@ -59,10 +75,26 @@ impl Config {
                     config.trust_proxy_headers = boolean("trust_proxy_headers", &value)?;
                 }
                 "http_rate_limits" => parse_rate_limits(&value, &mut config.http_rate_limits)?,
+                "tls_cert" => tls_cert = Some(file_path("tls_cert", &value)?),
+                "tls_key" => tls_key = Some(file_path("tls_key", &value)?),
                 // TOML also permits quoted, arbitrary-length key names.
                 _ => return Err(ConfigError::UnknownKey(key.chars().take(64).collect())),
             }
         }
+        config.tls = match (tls_cert, tls_key) {
+            (Some(cert), Some(key)) => Some(TlsFiles { cert, key }),
+            (None, None) => None,
+            (cert, _) => {
+                return Err(ConfigError::InvalidKey {
+                    key: if cert.is_none() {
+                        "tls_cert"
+                    } else {
+                        "tls_key"
+                    },
+                    expected: "a path when TLS is configured",
+                });
+            }
+        };
         Ok(config)
     }
 }
@@ -146,6 +178,17 @@ fn boolean(key: &'static str, value: &Value) -> Result<bool, ConfigError> {
         key,
         expected: "a boolean",
     })
+}
+
+fn file_path(key: &'static str, value: &Value) -> Result<PathBuf, ConfigError> {
+    value
+        .as_str()
+        .filter(|path| !path.is_empty() && !path.contains('\0'))
+        .map(PathBuf::from)
+        .ok_or(ConfigError::InvalidKey {
+            key,
+            expected: "a nonempty path",
+        })
 }
 
 /// A sanitized config diagnostic. The TOML source and parser error are not

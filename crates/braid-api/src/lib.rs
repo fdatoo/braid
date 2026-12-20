@@ -15,8 +15,8 @@ pub mod setup;
 
 pub use form::FormObject;
 pub use registry::{
-    Authentication, CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, Request, Route,
-    RouteResponse, RouteSpec, Services, SessionResponse,
+    Authentication, CsrfPolicy, CsrfProof, LoadContext, Method, ROUTES, RateLimit, ReadinessProbe,
+    Request, Route, RouteResponse, RouteSpec, Services, SessionResponse,
 };
 pub use request_meta::{
     AuthorizedRequest, IdempotencyKey, IdempotencyScope, Page, PageRequest, RequestMetadata,

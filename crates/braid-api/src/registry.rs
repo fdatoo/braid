@@ -9,7 +9,7 @@ use braid_outbox::live::Stream;
 use braid_types::{Actor, ErrorCode};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
-use std::time::Duration;
+use std::{pin::Pin, time::Duration};
 
 /// HTTP methods supported by the route table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +152,30 @@ pub struct Request<'a> {
 pub struct Services<'a, D: Db> {
     /// Database port used by this request.
     pub db: &'a D,
+    readiness: Option<&'a dyn ReadinessProbe<D>>,
+}
+
+/// Live infrastructure checks used by the public readiness route. Details
+/// of a failure stay in the adapter; the route exposes only availability.
+pub trait ReadinessProbe<D>: Send + Sync {
+    /// Checks the dependencies of this database-backed service.
+    fn ready<'a>(&'a self, db: &'a D) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+}
+
+impl<'a, D: Db> Services<'a, D> {
+    /// Constructs services with no readiness provider. Readiness fails closed.
+    pub fn new(db: &'a D) -> Self {
+        Self {
+            db,
+            readiness: None,
+        }
+    }
+
+    /// Provides the live readiness check for this transport.
+    pub fn with_readiness(mut self, readiness: Option<&'a dyn ReadinessProbe<D>>) -> Self {
+        self.readiness = readiness;
+        self
+    }
 }
 
 /// A typed JSON reply that may issue or clear the browser session cookie.
@@ -329,6 +353,18 @@ async fn health(
     Ok(Health { ok: true })
 }
 
+async fn readiness<D: Db>(
+    services: &Services<'_, D>,
+    _request: &crate::request_meta::AuthorizedRequest<'_>,
+    _instance: (),
+    _body: NoBody,
+) -> Result<Health, ErrorCode> {
+    match services.readiness {
+        Some(probe) if probe.ready(services.db).await => Ok(Health { ok: true }),
+        _ => Err(ErrorCode::Unavailable),
+    }
+}
+
 #[cfg(test)]
 fn health_fixture(actor: &Actor) -> Replay<'_> {
     let request = tests::request(actor, &[], b"", CsrfProof::MissingOrInvalid);
@@ -385,6 +421,19 @@ route_macro::routes! {
         handle: crate::events::replace,
         event_service: events,
         replay: tests::replace_topics_fixture,
+    }
+    Ready {
+        Get "/readyz";
+        action: Action::HealthRead,
+        auth: Authentication::Public,
+        load: instance = load_instance,
+        body: empty,
+        response: Health,
+        rate: RateLimit::Health,
+        deadline: Duration::from_secs(1),
+        body_cap: 0,
+        handle: readiness,
+        replay: health_fixture,
     }
     #[cfg(test)]
     TestEdit {

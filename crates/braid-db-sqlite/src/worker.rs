@@ -44,7 +44,10 @@ impl Drop for ReadInbox {
 pub(crate) struct FileDb {
     writer: mpsc::Sender<WriteJob>,
     readers: async_channel::Sender<ReadJob>,
+    workers: Vec<WorkerExit>,
 }
+
+type WorkerExit = oneshot::Receiver<Result<(), DbError>>;
 
 impl FileDb {
     pub(crate) async fn open(
@@ -56,7 +59,7 @@ impl FileDb {
     ) -> Result<Self, DbError> {
         let path = directory.join(format!("{name}.db"));
         let (writer, mut writer_queue) = mpsc::channel(WRITE_QUEUE_CAPACITY);
-        start_worker(
+        let writer_exit = start_worker(
             format!("sqlite-{name}-writer"),
             path.clone(),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -82,18 +85,55 @@ impl FileDb {
         .await?;
         let (readers, reader_queue) = async_channel::bounded(READ_QUEUE_CAPACITY);
         let reader_queue = Arc::new(ReadInbox(reader_queue));
+        let mut db = Self {
+            writer,
+            readers,
+            workers: vec![writer_exit],
+        };
         for index in 0..reader_count {
             let queue = Arc::clone(&reader_queue);
-            start_worker(
+            match start_worker(
                 format!("sqlite-{name}-reader-{index}"),
                 path.clone(),
                 OpenFlags::SQLITE_OPEN_READ_ONLY,
-                |_| Ok(()),
+                |conn| {
+                    // A reader that closes last must not attempt a checkpoint
+                    // after the writer has retired on an I/O error.
+                    conn.set_db_config(
+                        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                        true,
+                    )
+                    .map_err(storage)?;
+                    Ok(())
+                },
                 move |conn, ()| run_reads(conn, &queue),
             )
-            .await?;
+            .await
+            {
+                Ok(worker) => db.workers.push(worker),
+                Err(error) => {
+                    let _ = db.close().await;
+                    return Err(error);
+                }
+            }
         }
-        Ok(Self { writer, readers })
+        Ok(db)
+    }
+
+    pub(crate) async fn close(self) -> Result<(), DbError> {
+        let Self {
+            writer,
+            readers,
+            workers,
+        } = self;
+        drop(writer);
+        drop(readers);
+        let mut status = Ok(());
+        for worker in workers {
+            let exited = worker.await.map_err(storage).and_then(|result| result);
+            status = status.and(exited);
+        }
+        status
     }
 
     pub(crate) async fn read<T: Send + 'static>(
@@ -373,8 +413,9 @@ async fn start_worker<S>(
     flags: OpenFlags,
     initialize: impl FnOnce(&mut Connection) -> Result<S, DbError> + Send + 'static,
     run: impl FnOnce(&mut Connection, S) + Send + 'static,
-) -> Result<(), DbError> {
+) -> Result<WorkerExit, DbError> {
     let (ready, started) = oneshot::channel();
+    let (done, exit) = oneshot::channel();
     thread::Builder::new()
         .name(name)
         .spawn(move || {
@@ -393,9 +434,15 @@ async fn start_worker<S>(
                 return;
             }
             run(&mut conn, state);
+            let closed = conn.close().map_err(|(conn, error)| {
+                drop(conn);
+                storage(error)
+            });
+            let _ = done.send(closed);
         })
         .map_err(storage)?;
-    started.await.map_err(storage)?
+    started.await.map_err(storage)??;
+    Ok(exit)
 }
 
 fn open_connection(path: &Path, flags: OpenFlags) -> Result<Connection, DbError> {

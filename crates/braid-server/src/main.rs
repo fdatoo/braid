@@ -12,12 +12,7 @@ fn main() -> ExitCode {
             println!("braid {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(Command::Serve(_)) => {
-            // Serving must not mutate the data directory until storage
-            // initialization and the real listener lifecycle are wired.
-            eprintln!("braid: serve is not available in this build");
-            ExitCode::FAILURE
-        }
+        Ok(Command::Serve(options)) => run_server(&options),
         Ok(Command::UpgradePlan { data }) => match plan_upgrade(&data) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -40,6 +35,30 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_server(options: &braid_server::ServeOptions) -> ExitCode {
+    tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::stderr)
+        .init();
+    match braid_server::serve(options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // The tagged error is sanitized. Do not walk arbitrary sources
+            // into the logs, including SQLite errors and I/O path values.
+            tracing::error!(%error, "Server stopped with an error");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn run_server(_: &braid_server::ServeOptions) -> ExitCode {
+    eprintln!("braid: serve is unavailable on this platform");
+    ExitCode::FAILURE
 }
 
 fn plan_upgrade(data: &Path) -> Result<(), Box<dyn Error>> {

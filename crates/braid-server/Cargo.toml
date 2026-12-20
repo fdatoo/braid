@@ -11,17 +11,22 @@ path = "src/main.rs"
 
 [dependencies]
 braid-api = { path = "../braid-api" }
+braid-blob = { path = "../braid-blob" }
 braid-db = { path = "../braid-db" }
 braid-db-sqlite = { path = "../braid-db-sqlite" }
 braid-rt.workspace = true
+futures-util.workspace = true
 rt-tokio = { path = "../braid-rt/rt-tokio" }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json"] }
 zeroize = { version = "1.9", default-features = false }
 
 [dev-dependencies]
 braid-db-mem = { path = "../braid-db-mem" }
 braid-types.workspace = true
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -11,7 +11,7 @@ mod tests;
 
 pub use file::TokioFile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use private_dir::{PrivateDir, read_regular_file};
+pub use private_dir::{DirectoryLock, PrivateDir, read_regular_file};
 
 use braid_rt::{Clock, Duration, Rng, Runtime, TcpListener};
 use braid_types::Timestamp;
@@ -91,6 +91,25 @@ fn unix_timestamp(time: SystemTime) -> Timestamp {
 impl Rng for TokioRuntime {
     fn fill_bytes(&self, bytes: &mut [u8]) -> io::Result<()> {
         getrandom::fill(bytes).map_err(io::Error::other)
+    }
+}
+
+/// A registered Unix termination signal. Register from inside the executor
+/// before startup work so a signal received during startup remains pending.
+#[cfg(unix)]
+pub struct Termination(tokio::signal::unix::Signal);
+
+#[cfg(unix)]
+impl Termination {
+    /// Registers for SIGTERM, overriding the process's default disposition.
+    pub fn register() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        signal(SignalKind::terminate()).map(Self)
+    }
+
+    /// Resolves on the first observed termination request.
+    pub async fn wait(&mut self) {
+        self.0.recv().await;
     }
 }
 

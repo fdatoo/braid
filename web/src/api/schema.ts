@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/readyz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["Ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -155,6 +171,7 @@ export interface operations {
                     "text/event-stream": components["schemas"]["EventPayload"];
                 };
             };
+            429: components["responses"]["RateLimited"];
             default: components["responses"]["ApiError"];
         };
     };
@@ -186,10 +203,34 @@ export interface operations {
                     "application/json": components["schemas"]["EventTopics"];
                 };
             };
+            429: components["responses"]["RateLimited"];
             default: components["responses"]["ApiError"];
         };
     };
     Health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    Ready: {
         parameters: {
             query?: never;
             header?: never;

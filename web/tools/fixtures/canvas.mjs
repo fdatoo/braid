@@ -33,4 +33,14 @@ export const canvasEvents = [
 
 export const operations = {
   Health: () => ({ status: 200, body: { ok: true } }),
+  Ready: () => ({ status: 200, body: { ok: true } }),
+  // There are no account changes in this seed. The stream stays open
+  // after its greeting so the client does not enter a reconnect loop.
+  OpenEvents: ({ header, requestId }) => {
+    if ((header["last-event-id"] ?? "0") !== "0") {
+      return { status: 400, body: { code: "invalid_request", message: "The request is invalid.", request_id: requestId } };
+    }
+    return { status: 200, events: [{ atMs: 0, id: 0, name: "stream", data: { stream_id: requestId } }] };
+  },
+  ReplaceEventTopics: ({ body }) => ({ status: 200, body }),
 };

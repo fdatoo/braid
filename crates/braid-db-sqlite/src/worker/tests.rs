@@ -78,6 +78,89 @@ fn reopen(path: &Path) -> Connection {
 }
 
 #[test]
+fn close_waits_for_an_accepted_write_even_after_its_caller_cancels() {
+    use std::{future::poll_fn, pin::pin, sync::mpsc as blocking, task::Poll};
+
+    let directory = tempfile::tempdir().unwrap();
+    let executor = rt_tokio::Executor::new().unwrap();
+    executor.block_on(async {
+        let db = FileDb::open(executor.handle(), directory.path(), "meta", 1, |conn| {
+            execute(conn, "CREATE TABLE writes (id INTEGER PRIMARY KEY)")
+        })
+        .await
+        .unwrap();
+        let (entered, started) = oneshot::channel();
+        let (release, proceed) = blocking::channel();
+        drop(enqueue(&db.writer, move |tx| {
+            entered.send(()).unwrap();
+            proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+            execute(tx, "INSERT INTO writes VALUES (7)")
+        }));
+        started.await.unwrap();
+        let mut closing = pin!(db.close());
+        assert!(poll_fn(|cx| Poll::Ready(closing.as_mut().poll(cx).is_pending())).await);
+        release.send(()).unwrap();
+        closing.await.unwrap();
+        assert_eq!(rows(&reopen(&directory.path().join("meta.db"))), [7]);
+    });
+}
+
+#[test]
+fn close_waits_for_readers_after_a_fatal_writer_error() {
+    use std::{future::poll_fn, pin::pin, sync::mpsc as blocking, task::Poll};
+
+    let directory = tempfile::tempdir().unwrap();
+    let executor = rt_tokio::Executor::new().unwrap();
+    executor.block_on(async {
+        let db = FileDb::open(executor.handle(), directory.path(), "meta", 1, |conn| {
+            execute(conn, "CREATE TABLE writes (id INTEGER PRIMARY KEY)")
+        })
+        .await
+        .unwrap();
+        let (entered, started) = oneshot::channel();
+        let (release, proceed) = blocking::channel();
+        let (finished, read_done) = oneshot::channel();
+        db.readers
+            .send(Box::new(move |conn| {
+                assert!(
+                    conn.db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)
+                        .unwrap()
+                );
+                entered.send(()).unwrap();
+                proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+                finished.send(rows(conn)).unwrap();
+            }))
+            .await
+            .unwrap();
+        started.await.unwrap();
+
+        let failed = db
+            .write(|tx| {
+                execute(tx, "INSERT INTO writes VALUES (7)")?;
+                Err::<(), _>(storage(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
+                    None,
+                )))
+            })
+            .await;
+        assert!(matches!(failed, Err(DbError::Storage(_))));
+        let later = db
+            .write(|_| -> Result<(), DbError> {
+                panic!("writer processed another transaction after the I/O error");
+            })
+            .await;
+        assert!(matches!(later, Err(DbError::Storage(_))));
+
+        let mut closing = pin!(db.close());
+        assert!(poll_fn(|cx| Poll::Ready(closing.as_mut().poll(cx).is_pending())).await);
+        release.send(()).unwrap();
+        closing.await.unwrap();
+        assert!(read_done.await.unwrap().is_empty());
+        assert!(rows(&reopen(&directory.path().join("meta.db"))).is_empty());
+    });
+}
+
+#[test]
 fn begin_immediate_rejects_a_write_before_running_it_if_the_file_is_locked() {
     let (_dir, path, mut conn) = fixture();
     let mut other = open_connection(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();

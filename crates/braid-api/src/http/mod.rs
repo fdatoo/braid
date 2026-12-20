@@ -1,6 +1,7 @@
 //! HTTP/1 transport for the Braid API.
 //!
-//! Wire requests use origin-form paths under `/api/v1`, plus `GET /healthz`.
+//! Wire requests use origin-form paths under `/api/v1`, plus `GET /healthz`
+//! and `GET /readyz`.
 //! The verifier sees the socket peer, never a synthesized address from a
 //! proxy header. A request with JSON input uses `Content-Type:
 //! application/json` and an object body. The transport does not decompress
@@ -42,5 +43,7 @@ pub use crate::request_meta::{
     Page, PageRequest, Version,
 };
 pub use limits::{BucketPolicy, RateLimits};
-pub use server::{AnonymousOnly, DEFAULT_PORT, Server, Verified, Verifier, VerifyRequest};
+pub use server::{
+    AnonymousOnly, BindError, DEFAULT_PORT, DrainOutcome, Server, Verified, Verifier, VerifyRequest,
+};
 pub use session::{PreparedWebSession, SessionCookies, SessionHeaders};

@@ -1,6 +1,6 @@
 use crate::{Config, ServeOptions};
 use braid_rt::Rng;
-use rt_tokio::{PrivateDir, read_regular_file};
+use rt_tokio::{DirectoryLock, PrivateDir, read_regular_file};
 use std::{error::Error, fmt, io, path::PathBuf};
 use zeroize::Zeroizing;
 
@@ -42,6 +42,15 @@ pub struct Bootstrap {
 /// Success commits the instance keys. A later startup must restore missing
 /// keys rather than generate replacements.
 pub fn bootstrap(options: &ServeOptions, rng: &dyn Rng) -> Result<Bootstrap, BootstrapError> {
+    prepare(options, rng, PrivateDir::lock_exclusive, |_| Ok(())).map(|(bootstrap, _)| bootstrap)
+}
+
+pub(crate) fn prepare(
+    options: &ServeOptions,
+    rng: &dyn Rng,
+    acquire: impl FnOnce(PrivateDir) -> io::Result<DirectoryLock>,
+    validate: impl FnOnce(&Config) -> Result<(), BootstrapError>,
+) -> Result<(Bootstrap, DirectoryLock), BootstrapError> {
     let config = options
         .config_override()
         .map(|path| {
@@ -53,22 +62,37 @@ pub fn bootstrap(options: &ServeOptions, rng: &dyn Rng) -> Result<Bootstrap, Boo
 
     let data = PrivateDir::open_or_create(options.data())
         .map_err(|error| BootstrapError::new("--data", error))?;
+    let owner = acquire(data).map_err(instance_lock_error)?;
+    let data = owner.root();
     let config = match config {
         Some(config) => config,
-        None => load_default_config(&data)?,
+        None => load_default_config(data)?,
     };
+    validate(&config)?;
     for child in [DB, BLOBS, QUARANTINE, SNAPSHOTS, BACKUPS] {
         data.ensure_dir(child)
             .map_err(|error| BootstrapError::new(child, error))?;
     }
-    let keys = FileKeyring::at_data_root(&data).load_or_provision(rng)?;
-    Ok(Bootstrap {
-        config,
-        layout: Layout {
-            root: options.data().to_owned(),
+    let keys = FileKeyring::at_data_root(&owner).load_or_provision(rng)?;
+    Ok((
+        Bootstrap {
+            config,
+            layout: Layout {
+                root: options.data().to_owned(),
+            },
+            keys,
         },
-        keys,
-    })
+        owner,
+    ))
+}
+
+pub(crate) fn instance_lock_error(error: io::Error) -> BootstrapError {
+    let error = if error.kind() == io::ErrorKind::WouldBlock {
+        io::Error::new(error.kind(), "instance is already in use")
+    } else {
+        error
+    };
+    BootstrapError::new("--data", error)
 }
 
 fn load_default_config(data: &PrivateDir) -> Result<Config, BootstrapError> {
@@ -174,9 +198,9 @@ pub struct FileKeyring<'a> {
 }
 
 impl<'a> FileKeyring<'a> {
-    /// Binds the keyring to the checked instance data root, not its `keys` child.
-    pub fn at_data_root(data: &'a PrivateDir) -> Self {
-        Self { data }
+    /// Binds the keyring to the exclusively held instance data root.
+    pub fn at_data_root(owner: &'a DirectoryLock) -> Self {
+        Self { data: owner.root() }
     }
 
     fn initialize_locked(&self, rng: &dyn Rng) -> Result<InstanceKeys, BootstrapError> {
@@ -243,9 +267,7 @@ impl<'a> FileKeyring<'a> {
 
 impl Keyring for FileKeyring<'_> {
     fn load_or_provision(&self, rng: &dyn Rng) -> Result<InstanceKeys, BootstrapError> {
-        self.data
-            .with_exclusive_lock(|| self.initialize_locked(rng))
-            .map_err(|error| BootstrapError::new("instance initialization lock", error))?
+        self.initialize_locked(rng)
     }
 }
 

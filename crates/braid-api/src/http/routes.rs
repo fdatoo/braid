@@ -21,7 +21,7 @@ pub(super) fn find<'a>(
         return Err(ErrorCode::InvalidRequest);
     }
     let path = uri.path();
-    if path != "/healthz" && path != "/api/v1" && !path.starts_with("/api/v1/") {
+    if !matches!(path, "/healthz" | "/readyz" | "/api/v1") && !path.starts_with("/api/v1/") {
         return Err(ErrorCode::NotFound);
     }
     routes

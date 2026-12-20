@@ -44,13 +44,35 @@ impl<R: Runtime> FileBlobStore<R> {
         (shard, path)
     }
 
-    async fn create_stage(&self) -> io::Result<(PathBuf, R::File)> {
+    /// Verifies that the staging and publication directories accept and sync
+    /// writes, including the same-filesystem rename used for publication.
+    /// Probe names are outside the blob namespace and never served.
+    pub async fn check_writable(&self) -> io::Result<()> {
+        let (stage, mut file) = self.create_stage(&self.quarantine).await?;
+        let result = async {
+            file.write_all(b"ready").await?;
+            file.sync_all().await?;
+            drop(file);
+            // Reserve the destination before replacing it to ensure no
+            // other probe or file can own that name.
+            let (destination, reservation) = self.create_stage(&self.blobs).await?;
+            drop(reservation);
+            let moved = self.rt.rename(&stage, &destination).await;
+            let removed = self.rt.remove_file(&destination).await;
+            moved.and(removed)
+        }
+        .await;
+        let cleaned = missing_as_none(self.rt.remove_file(&stage).await);
+        result.and(cleaned)?;
+        self.rt.sync_dir(&self.quarantine).await?;
+        self.rt.sync_dir(&self.blobs).await
+    }
+
+    async fn create_stage(&self, directory: &Path) -> io::Result<(PathBuf, R::File)> {
         for _ in 0..8 {
             let mut nonce = [0; 16];
             self.rt.fill_bytes(&mut nonce)?;
-            let path = self
-                .quarantine
-                .join(format!("blob-{}.tmp", hex::encode(nonce)));
+            let path = directory.join(format!("blob-{}.tmp", hex::encode(nonce)));
             match self.rt.create_file(&path).await {
                 Ok(file) => return Ok((path, file)),
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
@@ -97,7 +119,7 @@ impl<R: Runtime> BlobStore for FileBlobStore<R> {
     type Reader = Take<R::File>;
 
     async fn put(&self, stream: impl AsyncRead + Send + Unpin) -> io::Result<BlobHash> {
-        let (stage, file) = self.create_stage().await?;
+        let (stage, file) = self.create_stage(&self.quarantine).await?;
         let (hash, shard) = match self.stage_and_rename(stream, file, &stage).await {
             Ok(published) => published,
             Err(err) => {

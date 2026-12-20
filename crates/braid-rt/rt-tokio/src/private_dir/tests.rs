@@ -9,13 +9,12 @@ fn directory_lock_excludes_an_independent_open_and_releases_afterward() {
     let temp = tempfile::tempdir().unwrap();
     let dir = PrivateDir::open_or_create(&temp.path().join("var")).unwrap();
     let contender = openat(&dir.fd, ".", DIR_FLAGS, Mode::empty()).unwrap();
-    dir.with_exclusive_lock(|| {
-        assert_eq!(
-            flock(&contender, FlockOperation::NonBlockingLockExclusive),
-            Err(Errno::WOULDBLOCK)
-        );
-    })
-    .unwrap();
+    let owner = dir.lock_exclusive().unwrap();
+    assert_eq!(
+        flock(&contender, FlockOperation::NonBlockingLockExclusive),
+        Err(Errno::WOULDBLOCK)
+    );
+    drop(owner);
     flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap();
 }
 

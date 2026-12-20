@@ -186,7 +186,7 @@ fn bundled_sqlite_owns_three_wal_files_and_read_only_connections() {
     executor.block_on(async {
         let db = open(&rt, dir.path(), &clock).await;
         assert_eq!(rusqlite::version(), "3.55.0");
-        for file in [&db.meta, &db._stream, &db._search] {
+        for file in [&db.meta, &db.stream, &db.search] {
             let mode: String = file.read(|tx| tx.pragma_query_value(None, "journal_mode", |row| row.get(0)).map_err(storage)).await.unwrap();
             assert_eq!(mode, "wal");
             let read_only = file

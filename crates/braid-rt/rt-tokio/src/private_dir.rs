@@ -32,6 +32,18 @@ pub struct PrivateDir {
     fd: OwnedFd,
 }
 
+/// Exclusive advisory ownership of the directory, released on drop.
+pub struct DirectoryLock {
+    dir: PrivateDir,
+}
+
+impl DirectoryLock {
+    /// The same directory on which this guard holds the lock.
+    pub fn root(&self) -> &PrivateDir {
+        &self.dir
+    }
+}
+
 impl PrivateDir {
     /// Opens an existing private directory without following a final symlink.
     /// The path must name a directory, and its parent is operator-trusted.
@@ -67,15 +79,21 @@ impl PrivateDir {
         Ok(false)
     }
 
-    /// Runs a blocking operation under an advisory lock on this directory.
-    /// Other callers locking the same directory wait until the operation
-    /// completes or the owning process exits. Acquiring it is not reentrant.
-    pub fn with_exclusive_lock<T>(&self, run: impl FnOnce() -> T) -> io::Result<T> {
-        // A new open description makes callers through the same handle contend.
-        let lock = openat(&self.fd, ".", DIR_FLAGS, Mode::empty())?;
+    /// Waits for exclusive advisory ownership of this directory.
+    pub fn lock_exclusive(self) -> io::Result<DirectoryLock> {
+        self.lock(FlockOperation::LockExclusive)
+    }
+
+    /// Takes exclusive advisory ownership without waiting. Another owner
+    /// produces `WouldBlock`. These locks are not reentrant.
+    pub fn try_lock_exclusive(self) -> io::Result<DirectoryLock> {
+        self.lock(FlockOperation::NonBlockingLockExclusive)
+    }
+
+    fn lock(self, operation: FlockOperation) -> io::Result<DirectoryLock> {
         loop {
-            match flock(&lock, FlockOperation::LockExclusive) {
-                Ok(()) => return Ok(run()),
+            match flock(&self.fd, operation) {
+                Ok(()) => return Ok(DirectoryLock { dir: self }),
                 Err(Errno::INTR) => continue,
                 Err(error) => return Err(error.into()),
             }

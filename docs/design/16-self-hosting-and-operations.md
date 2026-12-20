@@ -41,6 +41,19 @@ burst = 180
 
 Anonymous traffic is keyed by the TCP peer IP, not by the source port, `Forwarded` or `X-Forwarded-For`. Traffic from a reverse proxy shares its address bucket. Setup and sign-in always spend that address budget for their class; the password verifier has separate limits. Buckets are local to the listener and clear on restart. There is no distributed quota.
 
+### Listener lifecycle
+
+`braid serve` takes exclusive ownership of the data directory before key
+provisioning or database startup. An upgrade plan refuses to inspect a running
+instance. SIGTERM stops accepts, finishes open event streams so browsers can
+reconnect, and gives accepted connections up to three seconds to finish.
+Storage closes before the process releases ownership.
+
+The listener speaks HTTP behind an HTTPS reverse proxy. It does not trust
+forwarded headers. Configuring `tls_cert` and `tls_key` fails startup rather
+than silently serving plaintext. The browser session verifier is live, but
+setup and sign-in routes are not part of this listener yet.
+
 ## First-run setup
 
 `/setup` is reachable only while no account exists. While no account exists, each startup rotates the setup token, invalidates the previous token hash, and prints a fresh token to the server’s log, so a stranger who reaches a fresh instance first cannot claim it. Only a hash is stored, never a retrievable token. The first admin claim consumes the token and creates the admin account and a signed-in session in one transaction, then closes the setup routes (D48). The four steps on the canvas map to:

@@ -15,14 +15,13 @@ fn version_matches_package() {
 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn serve_without_the_runtime_wiring_does_not_create_data_or_claim_to_listen() {
+fn incomplete_serve_does_not_create_data() {
     let workdir = tempfile::tempdir().unwrap();
     for args in [
         &["serve"][..],
         &["serve", "--data"][..],
         &["serve", "--data", "var", "--config"][..],
         &["serve", "--data", "var", "--unknown"][..],
-        &["serve", "--data", "var"][..],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_braid"))
             .args(args)

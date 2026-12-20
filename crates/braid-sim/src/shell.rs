@@ -207,7 +207,7 @@ async fn health(process: &Process, credentials: &Credentials, probe: Health) -> 
         .map_err(|_| failure("shell-request-id"))?;
     let result = route
         .dispatch(
-            &Services { db: &process.db },
+            &Services::new(&process.db),
             Request {
                 context: LoadContext {
                     actor: &actor,

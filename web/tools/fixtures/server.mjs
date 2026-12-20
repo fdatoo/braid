@@ -123,7 +123,7 @@ export function fixtureMiddleware(document, fixtures, report = console.error) {
       }
       if (res.destroyed) return;
       // Handlers are synchronous; response validation precedes a fixture write.
-      send(res, operation, requestId, operation.run(input));
+      send(res, operation, requestId, operation.run({ ...input, requestId }));
     } catch (error) {
       const message = `Fixture failure: ${operation.label}: ${error.message}`;
       report(message);
@@ -169,10 +169,13 @@ function compileOperation(spec, common, segments, compile, resolve) {
   const cap = spec["x-braid-body-cap"] ?? (body ? 1024 * 1024 : 0);
   if (!Number.isSafeInteger(cap) || cap < 0) throw new Error("Invalid request body cap");
 
-    const responses = new Map(Object.entries(spec.responses).map(([status, entry]) => {
+  const responses = new Map(Object.entries(spec.responses).map(([status, entry]) => {
     const { content, headers } = resolve(entry);
     return [status, {
       content: types(content, [json, sse]),
+      // The generated SSE schema describes the JSON carried by each frame,
+      // while a string schema describes the whole wire body.
+      eventPayloads: content?.[sse] && resolve(content[sse].schema)?.type !== "string",
       headers: Object.entries(headers ?? {}).map(([name, entry]) => {
         const { required, schema } = resolve(entry);
         return { name, required, check: compile(schema), type: resolve(schema)?.type };
@@ -259,7 +262,7 @@ function send(res, operation, requestId, { status, headers, body, events, commit
   if (media ? !check : spec.content.size > 0) throw new Error(`Unexpected response media type ${media ?? "(empty)"}`);
   if (media && [204, 205, 304].includes(status)) throw new Error(`Status ${status} cannot carry a body`);
   if (media) outgoing.set("Content-Type", media);
-  if (media === sse) outgoing.set("Cache-Control", "no-cache");
+  if (media === sse) outgoing.set("Cache-Control", "no-store");
   for (const { name, required, type, check } of spec.headers) {
     const value = outgoing.get(name);
     if (value === null && !required) continue;
@@ -274,7 +277,9 @@ function send(res, operation, requestId, { status, headers, body, events, commit
   }
   const frames = media === sse ? eventFrames(events) : undefined;
   if (frames) {
-    const problem = check(frames.map(({ frame }) => frame).join(""));
+    const problem = spec.eventPayloads
+      ? frames.map(({ payload }) => check(payload)).find(Boolean)
+      : check(frames.map(({ frame }) => frame).join(""));
     if (problem) throw new Error(`Invalid SSE response: ${problem}`);
   }
   for (const [name, value] of outgoing) validateHeaderValue(name, value);
@@ -294,15 +299,17 @@ function send(res, operation, requestId, { status, headers, body, events, commit
 
 function eventFrames(events) {
   let delay = 0;
-  let previous = 0;
-  return events.map(({ atMs, id, data }) => {
+  let previous = -1;
+  return events.map(({ atMs, id, name, data }) => {
     const serialized = JSON.stringify(data);
     if (!Number.isSafeInteger(atMs) || atMs < delay || atMs > 2_147_483_647 ||
-        !Number.isSafeInteger(id) || id <= previous || serialized === undefined) {
+        !Number.isSafeInteger(id) || id <= previous || serialized === undefined ||
+        (name !== undefined && !/^[a-z][a-z0-9_]*$/.test(name))) {
       throw new Error("Invalid SSE schedule: use ordered delays, increasing IDs and JSON data");
     }
     delay = atMs;
     previous = id;
-    return { atMs, frame: `id: ${id}\ndata: ${serialized}\n\n` };
+    const event = name === undefined ? "" : `event: ${name}\n`;
+    return { atMs, frame: `id: ${id}\n${event}data: ${serialized}\n\n`, payload: JSON.parse(serialized) };
   });
 }

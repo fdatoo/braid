@@ -148,6 +148,14 @@ fn status<T>(result: Result<T, ErrorCode>) -> u16 {
     }
 }
 
+struct TestReady;
+
+impl<D> crate::ReadinessProbe<D> for TestReady {
+    fn ready<'a>(&'a self, _: &'a D) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async { true })
+    }
+}
+
 fn replay(routes: &'static [Route]) {
     assert!(!routes.is_empty());
     for (index, route) in routes.iter().enumerate() {
@@ -193,7 +201,7 @@ fn replay(routes: &'static [Route]) {
                 };
                 let actual = route
                     .dispatch_reply(
-                        &Services { db: &db },
+                        &Services::new(&db).with_readiness(Some(&TestReady)),
                         request,
                         Some(crate::events::Call {
                             live: &live,
@@ -224,7 +232,7 @@ fn health_dispatches_without_a_body_or_csrf() {
     simulate(|rt| async move {
         let route = route(Method::Get, "/healthz");
         let db = MemDb::new(rt);
-        let services = Services { db: &db };
+        let services = Services::new(&db);
         let request = request(&Actor::Anonymous, &[], b"", CsrfProof::MissingOrInvalid);
         assert_eq!(
             route.dispatch(&services, request).await.unwrap().json(),
@@ -240,6 +248,28 @@ fn health_dispatches_without_a_body_or_csrf() {
         );
         assert!(route.spec().request_type.is_none());
         assert!(route.spec().request_schema.is_none());
+    });
+}
+
+#[test]
+fn readiness_requires_a_probe_but_liveness_does_not() {
+    simulate(|rt| async move {
+        let db = MemDb::new(rt);
+        let services = Services::new(&db);
+        let request = request(&Actor::Anonymous, &[], b"", CsrfProof::MissingOrInvalid);
+        let readiness = route(Method::Get, "/readyz");
+        assert_eq!(
+            readiness.dispatch(&services, request).await.err(),
+            Some(ErrorCode::Unavailable)
+        );
+        assert_eq!(
+            route(Method::Get, "/healthz")
+                .dispatch(&services, request)
+                .await
+                .unwrap()
+                .json(),
+            br#"{"ok":true}"#
+        );
     });
 }
 
@@ -703,7 +733,7 @@ fn wa_3_nested_routes_check_token_scope_and_visibility() {
     simulate(|rt| async move {
         let route = route(Method::Patch, COMMENT_PATH);
         let db = MemDb::new(rt);
-        let services = Services { db: &db };
+        let services = Services::new(&db);
         let user = Actor::User {
             user: principal().user,
         };
@@ -751,7 +781,7 @@ fn mutations_fail_closed_without_csrf_and_exemptions_are_visible() {
         let edit = route(Method::Patch, COMMENT_PATH);
         let exempt = route(Method::Post, "/fixture/non-browser");
         let db = MemDb::new(rt);
-        let services = Services { db: &db };
+        let services = Services::new(&db);
         let user = Actor::User {
             user: principal().user,
         };
@@ -776,7 +806,7 @@ fn typed_body_rejects_wrong_shapes_and_oversize_payloads() {
     simulate(|rt| async move {
         let route = route(Method::Patch, COMMENT_PATH);
         let db = MemDb::new(rt);
-        let services = Services { db: &db };
+        let services = Services::new(&db);
         let user = Actor::User {
             user: principal().user,
         };
@@ -962,14 +992,14 @@ fn wa_3_suspending_db_load_and_handler_share_the_injected_store() {
         let empty = DatabaseFixture::Empty.open(rt.clone()).await;
         assert_eq!(
             route
-                .dispatch(&Services { db: &empty }, fixture.request)
+                .dispatch(&Services::new(&empty), fixture.request)
                 .await
                 .err(),
             Some(ErrorCode::NotFound),
         );
 
         let db = fixture.database.open(rt).await;
-        let services = Services { db: &db };
+        let services = Services::new(&db);
         let page = || DbPageRequest {
             after: None,
             limit: PageLimit::new(10).unwrap(),

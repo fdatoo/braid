@@ -5,8 +5,8 @@ use super::{
     output, routes,
 };
 use crate::{
-    CsrfPolicy, CsrfProof, LoadContext, ROUTES, Request, RequestMetadata, Route, RouteSpec,
-    Services, events, registry::Reply,
+    CsrfPolicy, CsrfProof, LoadContext, ROUTES, ReadinessProbe, Request, RequestMetadata, Route,
+    RouteSpec, Services, events, registry::Reply,
 };
 use braid_authz::Principal;
 use braid_db::Db;
@@ -17,8 +17,8 @@ use braid_outbox::{
 use braid_rt::{Duration, Runtime, TcpListener, mpsc, oneshot};
 use braid_types::{Actor, ErrorCode, RequestId, Timestamp, WebSessionId};
 use futures_util::{
-    StreamExt,
-    future::{Either, select},
+    FutureExt, StreamExt,
+    future::{Either, Shared, select},
     stream::{FuturesUnordered, unfold},
 };
 use http::{HeaderMap, Uri, header, request::Parts};
@@ -30,6 +30,7 @@ use hyper::{
 };
 use std::{
     cell::Cell,
+    fmt,
     future::pending,
     io,
     net::SocketAddr,
@@ -136,30 +137,68 @@ pub struct Server<R: Runtime, D, V> {
     verifier: V,
     rate_limits: RateLimits,
     live: Live,
+    readiness: Option<Box<dyn ReadinessProbe<D>>>,
+}
+
+/// A bind failure and the database still owned by the caller.
+pub struct BindError<D> {
+    db: D,
+    error: io::Error,
+}
+
+impl<D> BindError<D> {
+    /// Recover the database so it can be closed before releasing instance ownership.
+    pub fn into_parts(self) -> (D, io::Error) {
+        (self.db, self.error)
+    }
+}
+
+impl<D> fmt::Debug for BindError<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BindError")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How the listener's active connections ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DrainOutcome {
+    /// All accepted connections finished before the grace period elapsed.
+    Complete,
+    /// Outstanding HTTP work was dropped when the grace period elapsed.
+    TimedOut,
 }
 
 impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
     /// Bind with the production route inventory and default HTTP limits.
     /// Port zero selects an ephemeral port in both runtime implementations.
     pub async fn bind(rt: R, address: SocketAddr, db: D, verifier: V) -> io::Result<Self> {
-        Self::bind_with_rate_limits(rt, address, db, verifier, RateLimits::default()).await
+        Self::bind_with_rate_limits(rt, address, db, verifier, RateLimits::default())
+            .await
+            .map_err(|failure| failure.error)
     }
 
-    /// Bind with operator-configured HTTP limits.
+    /// Bind with operator-configured HTTP limits, returning the database on failure.
     pub async fn bind_with_rate_limits(
         rt: R,
         address: SocketAddr,
         db: D,
         verifier: V,
         rate_limits: RateLimits,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, BindError<D>> {
+        let listener = match rt.listen_tcp(address).await {
+            Ok(listener) => listener,
+            Err(error) => return Err(BindError { db, error }),
+        };
         Ok(Self {
-            listener: rt.listen_tcp(address).await?,
             rt,
+            listener,
             db,
             verifier,
             rate_limits,
             live: Live::new(Wake::default()),
+            readiness: None,
         })
     }
 
@@ -167,6 +206,12 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
     /// Commits without a hint are still delivered by polling the same outbox.
     pub fn with_event_wake(mut self, wake: Wake) -> Self {
         self.live = Live::new(wake);
+        self
+    }
+
+    /// Supplies the dependencies checked by `/readyz`.
+    pub fn with_readiness(mut self, probe: impl ReadinessProbe<D> + 'static) -> Self {
+        self.readiness = Some(Box::new(probe));
         self
     }
 
@@ -178,6 +223,22 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
     /// Run the listener until it fails or the caller cancels it. A failed
     /// client connection cannot terminate the listener.
     pub async fn serve(self) -> io::Result<()> {
+        self.serve_until(pending(), Duration::ZERO)
+            .await
+            .1
+            .map(|_| ())
+    }
+
+    /// Stop accepting when shutdown resolves, close the listener, and let
+    /// accepted connections finish for at most `grace`. End SSE bodies so
+    /// browsers can reconnect without waiting out the drain. Returns the database
+    /// only after all HTTP work is finished or cancelled, even on accept
+    /// failure, so the caller can then shut down storage.
+    pub async fn serve_until(
+        self,
+        shutdown: impl Future<Output = ()> + Send,
+        grace: Duration,
+    ) -> (D, io::Result<DrainOutcome>) {
         let Self {
             rt,
             mut listener,
@@ -185,57 +246,89 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
             verifier,
             rate_limits,
             live,
+            readiness,
         } = self;
-        let app = App {
-            rt: &rt,
-            services: Services { db: &db },
-            verifier: &verifier,
-            limiter: Limiter::new(rate_limits),
-            live: &live,
-        };
-        let (promote, mut promoted) = mpsc::channel(NonZeroUsize::MIN);
-        let streaming = StreamingConnections {
-            count: AtomicUsize::new(0),
-            promote,
-        };
-        let mut active = FuturesUnordered::new();
-        loop {
-            let accepted = if active.is_empty() {
-                listener.accept().await
-            } else if active.len() == MAX_REQUEST_CONNECTIONS + Live::MAX_STREAMS {
-                active.next().await;
-                continue;
-            } else if active.len() - streaming.count.load(Ordering::Relaxed)
-                >= MAX_REQUEST_CONNECTIONS
-            {
-                // Keep the existing budget for unadmitted sockets and
-                // ordinary requests. A verified SSE response frees a slot.
-                select(active.next(), pin!(promoted.recv())).await;
-                continue;
-            } else {
-                // Releasing slots first keeps ready accepts from starving
-                // requests that already hold a socket.
-                match select(active.next(), pin!(listener.accept())).await {
-                    Either::Left(_) => continue,
-                    Either::Right((accepted, _)) => accepted,
+        let result = {
+            let app = App {
+                rt: &rt,
+                services: Services::new(&db).with_readiness(readiness.as_deref()),
+                verifier: &verifier,
+                limiter: Limiter::new(rate_limits),
+                live: &live,
+            };
+            let (promote, mut promoted) = mpsc::channel(NonZeroUsize::MIN);
+            let (end_streams, draining) = oneshot::channel();
+            let streaming = StreamingConnections {
+                count: AtomicUsize::new(0),
+                promote,
+                draining: draining.shared(),
+            };
+            let mut active = FuturesUnordered::new();
+            let mut shutdown = pin!(shutdown);
+            let accepted = loop {
+                let next = async {
+                    if active.is_empty() {
+                        Some(listener.accept().await)
+                    } else if active.len() == MAX_REQUEST_CONNECTIONS + Live::MAX_STREAMS {
+                        active.next().await;
+                        None
+                    } else if active.len() - streaming.count.load(Ordering::Relaxed)
+                        >= MAX_REQUEST_CONNECTIONS
+                    {
+                        // An admitted stream frees an ordinary request slot.
+                        select(active.next(), pin!(promoted.recv())).await;
+                        None
+                    } else {
+                        // Releasing slots first keeps ready accepts from starving
+                        // requests that already hold a socket.
+                        match select(active.next(), pin!(listener.accept())).await {
+                            Either::Left(_) => None,
+                            Either::Right((accepted, _)) => Some(accepted),
+                        }
+                    }
+                };
+                // Check shutdown at each accept, even under a steady load.
+                let next = match select(shutdown.as_mut(), pin!(next)).await {
+                    Either::Left(_) => break Ok(()),
+                    Either::Right((next, _)) => next,
+                };
+                match next {
+                    Some(Ok((stream, peer))) => {
+                        active.push(app.connection(stream, peer, &streaming))
+                    }
+                    Some(Err(error))
+                        if !matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        break Err(error);
+                    }
+                    _ => {}
                 }
             };
-            match accepted {
-                Ok((stream, peer)) => active.push(app.connection(stream, peer, &streaming)),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(error) => return Err(error),
-            }
-        }
+            drop(listener);
+            let _ = end_streams.send(());
+            let drained = if active.is_empty()
+                || rt
+                    .timeout(grace, async { while active.next().await.is_some() {} })
+                    .await
+                    .is_ok()
+            {
+                DrainOutcome::Complete
+            } else {
+                DrainOutcome::TimedOut
+            };
+            accepted.map(|()| drained)
+        };
+        (db, result)
     }
 }
 
 struct StreamingConnections {
     count: AtomicUsize,
     promote: mpsc::Sender<()>,
+    draining: Shared<oneshot::Receiver<()>>,
 }
 
 struct StreamingSlot<'a>(&'a AtomicUsize);
@@ -406,7 +499,11 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
             }
         };
         let pump = async {
-            self.pump_events(feed, id, peer).await;
+            select(
+                streaming.draining.clone(),
+                pin!(self.pump_events(feed, id, peer)),
+            )
+            .await;
             // Closing the feed wakes Hyper so it can finish HTTP framing.
             pending().await
         };
@@ -424,12 +521,13 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         streaming: Option<oneshot::Sender<EventFeed>>,
     ) -> output::WireResponse {
         let (head, body) = request.into_parts();
+        let mut actor = "unverified";
         let result = match matched {
             Ok(route) => self
                 .rt
                 .timeout(
                     route.spec().deadline,
-                    self.dispatch(route, &head, body, id, peer),
+                    self.dispatch(route, &head, body, id, peer, &mut actor),
                 )
                 .await
                 .unwrap_or(Err(ErrorCode::DeadlineExceeded.into())),
@@ -464,8 +562,17 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 Some(ErrorCode::Unavailable),
             ),
         };
-        let path = matched.ok().map(|route| route.spec().path);
-        tracing::info!(request_id = %id, route = ?path, status = response.status().as_u16(), ?error, "HTTP request");
+        let spec = matched.ok().map(Route::spec);
+        let action = spec.map(|spec| tracing::field::debug(spec.action));
+        tracing::info!(
+            request_id = %id,
+            route = spec.map_or("", |spec| spec.path),
+            action,
+            actor,
+            status = response.status().as_u16(),
+            ?error,
+            "HTTP request"
+        );
         response
     }
 
@@ -521,6 +628,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         body: B,
         id: RequestId,
         peer: SocketAddr,
+        actor: &mut &'static str,
     ) -> Result<Reply, DispatchError> {
         let spec = route.spec();
         let ip = peer.ip();
@@ -538,14 +646,18 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 },
             )
             .await;
-        let actor = match &verified {
-            Ok(verified) => &verified.actor,
+        let rate_actor = match &verified {
+            Ok(verified) => {
+                *actor = actor_kind(&verified.actor);
+                &verified.actor
+            }
             // A rejected credential spends the peer's budget but never
             // becomes an anonymous request for dispatch.
             Err(ErrorCode::Unauthenticated) => &Actor::Anonymous,
             Err(code) => return Err((*code).into()),
         };
-        self.limiter.after_verify(spec.rate, ip, actor, self.rt)?;
+        self.limiter
+            .after_verify(spec.rate, ip, rate_actor, self.rt)?;
         let verified = verified?;
         crate::registry::require_credentials(spec, &verified.actor)?;
         if spec.csrf == CsrfPolicy::Required && verified.csrf != CsrfProof::Verified {
@@ -641,6 +753,19 @@ fn log_transport_failure(id: Option<RequestId>, reason: &'static str) {
         tracing::debug!(request_id = %id, reason, "HTTP transport failure after request head");
     } else {
         tracing::debug!(reason, "HTTP transport failure before request");
+    }
+}
+
+fn actor_kind(actor: &Actor) -> &'static str {
+    match actor {
+        Actor::Anonymous => "anonymous",
+        Actor::User { .. } => "user",
+        Actor::Token { .. } => "token",
+        Actor::Session { .. } => "session",
+        Actor::Reviewer { .. } => "reviewer",
+        Actor::Job { .. } => "job",
+        Actor::DeployKey { .. } => "deploy_key",
+        Actor::Braid { .. } => "braid",
     }
 }
 

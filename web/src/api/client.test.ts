@@ -15,7 +15,7 @@ test("the registered liveness call returns typed data and a request ID", async (
 
   const result = await client.GET("/healthz");
   expectTypeOf(result.data).toEqualTypeOf<{ ok: boolean } | undefined>();
-  expectTypeOf<"/healthz">().toExtend<Parameters<typeof client.GET>[0]>();
+  expectTypeOf<Parameters<typeof client.GET>[0]>().toEqualTypeOf<"/healthz" | "/readyz" | "/api/v1/events">();
   expectTypeOf<"/not-registered">().not.toExtend<Parameters<typeof client.GET>[0]>();
   expect(result.data).toEqual({ ok: true });
   expect(requestId(result)).toBe(id);
@@ -40,23 +40,23 @@ test("the event topics call uses the connection ID and typed topic list", async 
 
 test("an error exposes the wire code and request ID", async () => {
   const body = {
-    code: "rate_limited",
-    message: "Too many requests.",
+    code: "unavailable",
+    message: "The service is temporarily unavailable.",
     request_id: id,
   } satisfies ApiError;
 
   const client = createApiClient({
     baseUrl: "https://braid.example",
     async fetch() {
-      return Response.json(body, { status: 429, headers: { "X-Request-Id": id } });
+      return Response.json(body, { status: 503, headers: { "X-Request-Id": id } });
     },
   });
-  const result = await client.GET("/healthz");
+  const result = await client.GET("/readyz");
 
   expectTypeOf(result.error).toEqualTypeOf<ApiError | undefined>();
   expectTypeOf<string>().not.toExtend<ApiError["code"]>();
-  expect(result.error?.code).toBe("rate_limited");
-  expect(result.response.status).toBe(429);
+  expect(result.error?.code).toBe("unavailable");
+  expect(result.response.status).toBe(503);
   expect(requestId(result)).toBe(id);
   expect(requestId({ response: new Response(), error: body })).toBe(id);
   expect(requestId({ response: new Response() })).toBeUndefined();

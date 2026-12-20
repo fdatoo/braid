@@ -105,7 +105,7 @@ async fn respond_with_live(
 ) -> (StatusCode, HeaderMap, Bytes) {
     let app = App {
         rt,
-        services: Services { db },
+        services: Services::new(db),
         verifier: auth,
         limiter: Limiter::new(RateLimits::default()),
         live,
@@ -161,7 +161,7 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
         let low = BucketPolicy::new(NonZeroU32::MIN, NonZeroU32::new(30).unwrap());
         let app = App {
             rt: &rt,
-            services: Services { db: &db },
+            services: Services::new(&db),
             verifier: &verifier,
             live: &Live::new(Wake::default()),
             limiter: Limiter::new(RateLimits {

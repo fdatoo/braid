@@ -303,6 +303,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/ApiError"
           }
@@ -369,6 +372,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/ApiError"
           }
@@ -388,6 +394,40 @@
     "/healthz": {
       "get": {
         "operationId": "Health",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [],
+        "x-braid-action": "HealthRead",
+        "x-braid-body-cap": 0,
+        "x-braid-deadline-ms": 1000,
+        "x-braid-rate-class": "Health"
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "Ready",
         "parameters": [],
         "responses": {
           "200": {
