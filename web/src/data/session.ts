@@ -86,7 +86,16 @@ export function createSession(accountId: string, fetchRequest: RequestFetch, opt
   }
 
   function prepareForSend(request: Request): Request {
-    if (!csrfToken || SAFE_METHODS.has(request.method)) return request;
+    if (SAFE_METHODS.has(request.method)) {
+      request.headers.delete("X-CSRF-Token");
+      return request;
+    }
+    if (!csrfToken) {
+      if (request.headers.has("X-CSRF-Token")) {
+        throw new CsrfUnavailableError("A captured CSRF token cannot replace a live provider.");
+      }
+      return request;
+    }
     const expected = trustedOrigin();
     if (!expected) throw new CsrfUnavailableError("CSRF token cannot be sent without a trusted origin.");
     let actual: string;
@@ -98,10 +107,8 @@ export function createSession(accountId: string, fetchRequest: RequestFetch, opt
     if (actual !== expected) throw new CsrfUnavailableError("CSRF token cannot be sent to a different origin.");
     const token = csrfToken();
     if (!token) throw new CsrfUnavailableError("CSRF token is unavailable.");
-    // Clone first so the captured request keeps its body for a replay, then
-    // rebuild with a manual redirect so the transport cannot follow a
-    // redirect carrying the header to another origin.
-    const outgoing = new Request(request.clone(), { redirect: "manual" });
+    // The first attempt already receives a clone of the replay template.
+    const outgoing = new Request(request, { redirect: "manual" });
     outgoing.headers.set("X-CSRF-Token", token);
     return outgoing;
   }

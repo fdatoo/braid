@@ -191,6 +191,29 @@ test("a CSRF send to a different origin fails closed", async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test.each(["https://braid.example", "https://other.example"])(
+  "a captured token alone cannot authorize a write to %s or its replay", async origin => {
+    const fetch = vi.fn(async () => unauthorized());
+    const session = createSession("alice", fetch, { baseUrl: "https://braid.example" });
+    await expect(session.fetch(new Request(`${origin}/write`, {
+      method: "POST", headers: { "X-CSRF-Token": "captured" },
+    }))).rejects.toBeInstanceOf(CsrfUnavailableError);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(session.expired()).toBe(false);
+  },
+);
+
+test("safe requests strip supplied proof before a cross-origin send or redirect", async () => {
+  const session = createSession("alice", async request => {
+    expect(request.headers.has("X-CSRF-Token")).toBe(false);
+    return Response.redirect("https://other.example/redirect");
+  });
+  for (const origin of ["https://braid.example", "https://other.example"]) {
+    const response = await session.fetch(new Request(origin, { headers: { "X-CSRF-Token": "stale" } }));
+    expect(response.status).toBe(302);
+  }
+});
+
 test("CSRF is not injected on GETs", async () => {
   let tokenCalls = 0;
   const seen: Array<{ csrf: string | null; redirect: RequestRedirect }> = [];
