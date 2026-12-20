@@ -10,7 +10,8 @@ import generated from "../api/openapi.json";
 import { renderInDom } from "../test/render";
 import { apiData, createDataLayer, defineResource, type EventTransport } from ".";
 
-const fixturePath = "/api/v1/events";
+// Keep the synthetic replay format separate from the live event operation.
+const fixturePath = "/api/v1/scripted-events";
 const pull = "jonas/braid/pulls/1284";
 type Frame = { id: number; data: { resource_key: string; kind: string; sequence: number } };
 
