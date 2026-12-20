@@ -801,6 +801,8 @@ fn ad_5_live_setup_totp_enrollment_sign_out_and_totp_sign_in() {
         let addr = configure_with(root, &rt, HTTPS_CONFIG).await;
         let (mut server, mut operator) = ServerProcess::spawn_capturing_operator(root);
         wait_listening(&rt, addr, &mut server.0).await;
+        // Binding precedes token rotation. Serving a request follows operator output.
+        assert_status(&request(&rt, addr, READY).await, 200);
         let instructions = read_operator_output(&mut operator);
         let token = setup_token(&instructions, "https://forge.example/setup");
         let claim = serde_json::json!({"token":token,"username":"admin","password":PASSWORD});
