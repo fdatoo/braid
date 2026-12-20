@@ -98,7 +98,7 @@ fn dst_account_replay_and_wa_5_midstream_revocation() {
             },
         );
         assert_eq!(writer.join().await.unwrap(), seq(6));
-        wake.after_commit(db.revoke_web_session(mutation(owner), owner, session(1)))
+        wake.after_commit(db.revoke_web_session(mutation(owner), session(1), session(1)))
             .await
             .unwrap();
         assert_eq!(
@@ -274,6 +274,7 @@ async fn claim(db: &impl Db) -> UserId {
         token(),
         new_user(1),
         NewWebSession {
+            client: braid_db::WebSessionClient::new("Browser", "127.0.0.1".parse().unwrap()),
             id: session(1),
             hash: hash(),
             display_hint: [1; 4],

@@ -347,7 +347,7 @@ async fn seed_session(root: &Path, rt: &impl Runtime) -> (UserId, i64, MintedCre
     let now = rt.now();
     let user = UserId::from_timestamp(now, [1; 10]).unwrap();
     let id = FIXTURE_SESSION.parse().unwrap();
-    let expires = WebSession::for_grant(id, now, [0; 4]).unwrap().expires_at;
+    let expires = WebSession::expiry_for_grant(now).unwrap();
     let secret = mint(
         CredentialKind::WebSession,
         CredentialSubject::Account(user),
@@ -379,6 +379,7 @@ async fn seed_session(root: &Path, rt: &impl Runtime) -> (UserId, i64, MintedCre
                 password: PasswordHash::from_phc("fixture".into()),
             },
             NewWebSession {
+                client: braid_db::WebSessionClient::new("Browser", "127.0.0.1".parse().unwrap()),
                 id,
                 hash: WebSessionHash::from_bytes(*secret.stored().digest().as_bytes()),
                 display_hint: secret.stored().metadata().display_hint,

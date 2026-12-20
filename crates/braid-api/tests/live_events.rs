@@ -138,6 +138,7 @@ async fn exercise(rt: impl Runtime, idle: bool) {
                 password: PasswordHash::from_phc("test".into()),
             },
             NewWebSession {
+                client: braid_db::WebSessionClient::new("Browser", "127.0.0.1".parse().unwrap()),
                 id: SESSION.parse().unwrap(),
                 hash: hash(),
                 display_hint: [1; 4],
@@ -290,7 +291,8 @@ async fn exercise(rt: impl Runtime, idle: bool) {
                 );
             }
         }
-        db.revoke_web_session(mutation, owner, SESSION.parse().unwrap())
+        let current = SESSION.parse().unwrap();
+        db.revoke_web_session(mutation, current, current)
             .await
             .unwrap();
         assert!(

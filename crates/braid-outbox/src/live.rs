@@ -332,6 +332,7 @@ fn account_change(kind: OutboxKind) -> Option<UserId> {
             | AuditAction::SignedIn(user, _)
             | AuditAction::PendingPasswordRevoked(user, _)
             | AuditAction::RecoveryCodeRevoked(user, _)
+            | AuditAction::OtherWebSessionsRevoked(user, _, _)
             | AuditAction::WebSessionRevoked(user, _) => Some(user),
             AuditAction::SetupTokenRotated
             | AuditAction::InviteIssued(_)

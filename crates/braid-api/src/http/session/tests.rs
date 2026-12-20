@@ -241,7 +241,7 @@ fn live_session_issuance_and_loss_of_access_on_next_request() {
             assert_eq!(client.device_description(), "Initial browser");
             assert_eq!(
                 client.ip_address(),
-                IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
             );
             assert_eq!(session.last_used_at, Some(session.created_at));
             assert!(listed.is_empty());
