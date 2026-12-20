@@ -179,7 +179,8 @@ enum ActionRecord {
 
 #[test]
 fn historical_flag_action_keeps_its_name_without_inventing_an_override() {
-    let action: StoredAction = serde_json::from_str(r#"{"feature_flag_set":"retired"}"#).unwrap();
+    let record = b"\x81\xb0feature_flag_set\xa7retired";
+    let action: StoredAction = rmp_serde::from_slice(record).unwrap();
     assert_eq!(action.0, AuditAction::FeatureFlagSet("retired".into()));
 }
 
