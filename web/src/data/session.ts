@@ -82,52 +82,31 @@ export function createSession(accountId: string, fetchRequest: RequestFetch, opt
     }
   }
 
-  function browserOrigin(): string | undefined {
-    const origin = globalThis.location?.origin;
-    return typeof origin === "string" && origin !== "" && origin !== "null" ? origin : undefined;
-  }
-
   function prepareForSend(request: Request): Request {
     if (SAFE_METHODS.has(request.method)) {
       request.headers.delete("X-CSRF-Token");
       return request;
     }
-    let actual: string;
-    try {
-      actual = new URL(request.url).origin;
-    } catch {
-      throw new CsrfUnavailableError("CSRF token cannot be sent for an unparsable request URL.");
-    }
-    if (actual === "null") {
-      throw new CsrfUnavailableError("CSRF token cannot be sent for an unparsable request URL.");
-    }
     // A configured baseUrl cannot widen trust beyond the browser origin.
-    // Every anchor present must agree with the request, so a mismatch in
-    // either anchor fails closed instead of picking one to trust.
-    const browser = browserOrigin();
-    const configured = baseUrl === undefined ? undefined : originOf(baseUrl);
-    if (baseUrl !== undefined && configured === undefined) {
+    const actual = originOf(request.url);
+    const browser = globalThis.location?.origin;
+    const trusted = baseUrl === undefined ? browser : originOf(baseUrl);
+    if (!actual || !trusted || trusted === "null") {
       throw new CsrfUnavailableError("CSRF token cannot be sent without a trusted origin.");
     }
-    if (browser !== undefined && actual !== browser) {
+    if (actual !== trusted || (browser !== undefined && actual !== browser)) {
       throw new CsrfUnavailableError("CSRF token cannot be sent to a different origin.");
     }
-    if (configured !== undefined && actual !== configured) {
-      throw new CsrfUnavailableError("CSRF token cannot be sent to a different origin.");
-    }
-    if (browser === undefined && configured === undefined) {
-      throw new CsrfUnavailableError("CSRF token cannot be sent without a trusted origin.");
-    }
+    // A 307 or 308 must not forward even a tokenless body to another origin.
+    const outgoing = new Request(request, { redirect: "manual" });
     if (!csrfToken) {
-      if (request.headers.has("X-CSRF-Token")) {
+      if (outgoing.headers.has("X-CSRF-Token")) {
         throw new CsrfUnavailableError("A captured CSRF token cannot replace a live provider.");
       }
-      return request;
+      return outgoing;
     }
     const token = csrfToken();
     if (!token) throw new CsrfUnavailableError("CSRF token is unavailable.");
-    // The first attempt already receives a clone of the replay template.
-    const outgoing = new Request(request, { redirect: "manual" });
     outgoing.headers.set("X-CSRF-Token", token);
     return outgoing;
   }

@@ -276,6 +276,18 @@ test("a stubbed browser origin authorizes a matching baseUrl and rejects the uns
   }
 });
 
+test.each([307, 308])("a tokenless write never follows a %i to another origin", async status => {
+  const session = createSession("alice", async request => {
+    expect(request.redirect).toBe("manual");
+    expect(await request.text()).toBe("private edit");
+    return Response.redirect(`${foreignOrigin()}/write`, status);
+  });
+  const response = await session.fetch(new Request(`${location.origin}/write`, {
+    method: "POST", body: "private edit",
+  }));
+  expect(response.status).toBe(status);
+});
+
 test("a captured token fails closed without a provider even on the browser origin", async () => {
   const fetch = vi.fn(async () => unauthorized());
   const session = createSession("alice", fetch);
