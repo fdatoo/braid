@@ -119,7 +119,11 @@ pub(crate) fn set_feature_flag(
         tx,
         mutation,
         now,
-        AuditAction::FeatureFlagSet(key.into_name()),
+        AuditAction::FeatureFlagChanged {
+            name: key.into_name(),
+            enabled,
+            version: version as u64,
+        },
         version as u64,
     )
 }

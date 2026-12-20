@@ -62,19 +62,24 @@ pub async fn op_6_flag_snapshots<DB: Db>(
     );
 
     let entries = [
-        (retired.seq, "retired"),
-        (on.seq, "queue"),
-        (off.seq, "queue"),
+        (retired, "retired", true),
+        (on, "queue", true),
+        (off, "queue", false),
     ];
     let audit = db.list_audit(page(None, 10)).await.unwrap();
     let outbox = db.read_outbox(page(None, 10)).await.unwrap();
     assert_eq!(audit.items.len(), entries.len());
     assert_eq!(outbox.items.len(), entries.len());
-    for ((seq, name), (audit, event)) in entries
+    for ((commit, name, enabled), (audit, event)) in entries
         .into_iter()
         .zip(audit.items.into_iter().zip(outbox.items))
     {
-        let action = AuditAction::FeatureFlagSet(name.into());
+        let seq = commit.seq;
+        let action = AuditAction::FeatureFlagChanged {
+            name: name.into(),
+            enabled,
+            version: commit.value,
+        };
         assert_eq!((audit.seq, audit.action), (seq, action.clone()));
         assert_eq!((event.seq, event.kind), (seq, OutboxKind::Change(action)));
     }

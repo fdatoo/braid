@@ -170,6 +170,17 @@ enum ActionRecord {
     OtherWebSessionsRevoked(UserId, WebSessionId, u64),
     InstanceSettingsSet,
     FeatureFlagSet(String),
+    FeatureFlagChanged {
+        name: String,
+        enabled: bool,
+        version: u64,
+    },
+}
+
+#[test]
+fn historical_flag_action_keeps_its_name_without_inventing_an_override() {
+    let action: StoredAction = serde_json::from_str(r#"{"feature_flag_set":"retired"}"#).unwrap();
+    assert_eq!(action.0, AuditAction::FeatureFlagSet("retired".into()));
 }
 
 #[derive(Serialize, Deserialize)]

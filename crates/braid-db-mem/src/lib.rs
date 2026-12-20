@@ -1092,7 +1092,14 @@ impl Db for MemDb {
             state
                 .flags
                 .insert(name.clone(), Versioned { version, value });
-            Ok((version, AuditAction::FeatureFlagSet(name)))
+            Ok((
+                version,
+                AuditAction::FeatureFlagChanged {
+                    name,
+                    enabled: value,
+                    version,
+                },
+            ))
         })
     }
 

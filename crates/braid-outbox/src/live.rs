@@ -344,7 +344,8 @@ fn account_change(kind: OutboxKind) -> Option<UserId> {
             | AuditAction::PasswordAccepted(_)
             | AuditAction::SignInDenied(_)
             | AuditAction::InstanceSettingsSet
-            | AuditAction::FeatureFlagSet(_) => None,
+            | AuditAction::FeatureFlagSet(_)
+            | AuditAction::FeatureFlagChanged { .. } => None,
         },
         OutboxKind::InvalidateInstance => None,
     }

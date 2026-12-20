@@ -519,7 +519,11 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         );
         assert_eq!(
             audits[2].action,
-            AuditAction::FeatureFlagSet("queued".into())
+            AuditAction::FeatureFlagChanged {
+                name: "queued".into(),
+                enabled: true,
+                version: 1
+            }
         );
     });
 }
@@ -1613,7 +1617,7 @@ fn op_6_flag_cas_and_outbox_checkpoints_survive_restart_and_pruning() {
         assert!(db.read_outbox(page(Some(off.seq), 10)).await.unwrap().items.is_empty());
         let audit = db.list_audit(page(None, 10)).await.unwrap();
         assert_eq!(audit.items.len(), 5);
-        assert_eq!(audit.items[4].action, AuditAction::FeatureFlagSet("queue".into()));
+        assert_eq!(audit.items[4].action, AuditAction::FeatureFlagChanged { name: "queue".into(), enabled: false, version: off.value });
         let next = db.append_outbox(mutation(5)).await.unwrap();
         assert_eq!(next.seq.get(), off.seq.get() + 1);
     });

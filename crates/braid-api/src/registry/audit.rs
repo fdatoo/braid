@@ -235,6 +235,11 @@ enum AuditResource {
     FeatureFlag {
         name: String,
     },
+    FeatureFlagOverride {
+        name: String,
+        enabled: bool,
+        version: String,
+    },
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -365,6 +370,18 @@ impl From<AuditEntry> for AuditEntryView {
             AuditAction::FeatureFlagSet(name) => (
                 AuditOperation::FeatureFlagSet,
                 AuditResource::FeatureFlag { name },
+            ),
+            AuditAction::FeatureFlagChanged {
+                name,
+                enabled,
+                version,
+            } => (
+                AuditOperation::FeatureFlagSet,
+                AuditResource::FeatureFlagOverride {
+                    name,
+                    enabled,
+                    version: version.to_string(),
+                },
             ),
         };
         Self {

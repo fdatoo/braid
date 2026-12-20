@@ -479,7 +479,11 @@ pub async fn m0_privileged_operations_audit<D: Db>(
         db.set_feature_flag(edit, Flag::Queue.into(), None, true)
             .await,
         admin_actor,
-        FeatureFlagSet("queue".into()),
+        FeatureFlagChanged {
+            name: "queue".into(),
+            enabled: true,
+            version: 1,
+        },
     );
     let before = db.instance_settings().await.unwrap().unwrap();
     let rejected = db

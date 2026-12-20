@@ -107,8 +107,14 @@ fn flags_persist_and_only_committed_sets_are_logged() {
         assert_eq!(audit.len(), 2);
         assert_eq!(outbox.len(), 2);
         assert_ne!(audit[0].request.id, audit[1].request.id);
-        for (entry, event) in audit.into_iter().zip(outbox) {
-            let action = AuditAction::FeatureFlagSet("queue".into());
+        for ((entry, event), (enabled, version)) in
+            audit.into_iter().zip(outbox).zip([(true, 1), (false, 2)])
+        {
+            let action = AuditAction::FeatureFlagChanged {
+                name: "queue".into(),
+                enabled,
+                version,
+            };
             assert_eq!(
                 entry.actor,
                 Actor::Braid {

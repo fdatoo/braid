@@ -1242,7 +1242,11 @@ fn op_6_visibility_and_checkpoints_survive_restart_without_sequence_gaps() {
     let first = run(db.read_outbox(page(Some(seq(1)), 1))).unwrap();
     assert_eq!(
         first.items[0].kind,
-        OutboxKind::Change(AuditAction::FeatureFlagSet("queue".into()))
+        OutboxKind::Change(AuditAction::FeatureFlagChanged {
+            name: "queue".into(),
+            enabled: true,
+            version: 2
+        })
     );
     assert_eq!(first.next, Some(seq(2)));
     let last = run(db.read_outbox(page(first.next, 1))).unwrap();

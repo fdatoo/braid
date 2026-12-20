@@ -520,6 +520,30 @@
               "name"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "feature_flag_override",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "enabled",
+              "version"
+            ],
+            "type": "object"
           }
         ]
       },

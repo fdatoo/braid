@@ -401,6 +401,12 @@ export interface components {
             /** @constant */
             kind: "feature_flag";
             name: string;
+        } | {
+            enabled: boolean;
+            /** @constant */
+            kind: "feature_flag_override";
+            name: string;
+            version: string;
         };
         /** @enum {string} */
         AuditSignInMethod: "password" | "totp" | "recovery_code" | "passkey";

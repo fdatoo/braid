@@ -212,8 +212,17 @@ pub enum AuditAction {
     OtherWebSessionsRevoked(UserId, WebSessionId, u64),
     /// Public instance settings changed.
     InstanceSettingsSet,
-    /// A named feature flag changed.
+    /// Historical records did not include the committed override.
     FeatureFlagSet(String),
+    /// An override committed at this version, independent of later flips.
+    FeatureFlagChanged {
+        /// Registry name at the time of the change.
+        name: String,
+        /// Stored override, not the registry default.
+        enabled: bool,
+        /// Version assigned by the writer.
+        version: u64,
+    },
 }
 
 /// Verification flow used by a denied sign-in.

@@ -330,7 +330,11 @@ impl Model {
                 self.record(
                     observed.metadata.actor.clone(),
                     request,
-                    AuditAction::FeatureFlagSet(FLAGS[key].into()),
+                    AuditAction::FeatureFlagChanged {
+                        name: FLAGS[key].into(),
+                        enabled: value,
+                        version: commit.value,
+                    },
                 );
                 true
             }
