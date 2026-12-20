@@ -1,6 +1,40 @@
 import { expect, test, type Page } from "@playwright/test";
+import { withInstance } from "./fixtures/https-instance";
 
 const dev = process.env.BRAID_HTTP_TEST_DEV === "1";
+
+if (!dev) {
+  test("HTTPS setup grants a browser session that can save instance addresses", async ({ browser }) => {
+    await withInstance(async (origin, token) => {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true });
+      try {
+        const page = await context.newPage();
+        expect((await page.goto(`${origin}/setup`))?.status()).toBe(200);
+        const result = await page.evaluate(async token => {
+          const claim = await fetch("/api/v1/setup/claim", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token, username: "operator", password: crypto.randomUUID() }),
+          });
+          const proof = await fetch("/api/v1/auth/csrf");
+          const settings = await fetch("/api/v1/admin/settings", {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json", "If-Match": '"0"',
+              "X-CSRF-Token": proof.headers.get("x-csrf-token") ?? "",
+            },
+            body: JSON.stringify({ public_url: location.origin, ssh_host: location.hostname, ssh_port: 2222 }),
+          });
+          return [claim.status, proof.status, settings.status, (await fetch("/setup")).status];
+        }, token);
+        expect(result).toEqual([200, 200, 200, 404]);
+        const session = (await context.cookies()).find(cookie => cookie.name === "__Host-braid_session");
+        expect(session?.secure && session.httpOnly && session.sameSite === "Lax").toBe(true);
+      } finally {
+        await context.close();
+      }
+    });
+  });
+}
 
 declare global {
   interface Window {
