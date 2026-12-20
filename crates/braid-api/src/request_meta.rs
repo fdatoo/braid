@@ -1,4 +1,4 @@
-use braid_db::PageLimit;
+use braid_db::{PageLimit, WebSessionClient};
 use braid_types::{
     Actor, AgentId, BraidComponent, DeployKeyId, ErrorCode, JobId, RequestId, SessionId, TokenId,
     UserId, WebSessionId,
@@ -198,6 +198,8 @@ pub struct RequestMetadata<'a> {
     pub id: RequestId,
     /// TCP peer address, never inferred from a caller-supplied header.
     pub peer_ip: IpAddr,
+    /// Bounded, untrusted browser description for display only.
+    pub device_description: Option<&'a str>,
     /// Authenticated browser session selector, never taken from a request
     /// parameter. Use with the actor's user ID for owner-scoped operations.
     pub web_session: Option<WebSessionId>,
@@ -207,6 +209,13 @@ pub struct RequestMetadata<'a> {
     pub if_match: Option<Version>,
     /// Requested window for a cursor-paged route.
     pub page: Option<&'a PageRequest<'a>>,
+}
+
+impl RequestMetadata<'_> {
+    /// Builds display metadata for a web session using the accepted peer.
+    pub fn web_session_client(&self) -> WebSessionClient {
+        WebSessionClient::new(self.device_description.unwrap_or_default(), self.peer_ip)
+    }
 }
 
 /// Facts provided to a handler only after live authorization.
@@ -246,6 +255,7 @@ mod tests {
         let metadata = RequestMetadata {
             id,
             peer_ip: Ipv4Addr::LOCALHOST.into(),
+            device_description: None,
             web_session: None,
             idempotency_key: Some(key),
             if_match: None,

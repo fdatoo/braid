@@ -408,6 +408,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                     metadata: RequestMetadata {
                         id,
                         peer_ip: ip,
+                        device_description: input::device_description(&head.headers),
                         web_session: verified.web_session,
                         idempotency_key,
                         if_match,

@@ -13,6 +13,7 @@ mod outbox;
 mod pending_password;
 mod redemption;
 mod sequential;
+mod web_sessions;
 
 pub use completion::{ad_5_pending_completion_races, wa_5_pending_completion_checks};
 pub use concurrency::{concurrent_m0_operations, concurrent_m0_operations_with_checkpoint};
@@ -29,6 +30,7 @@ pub use redemption::{
     ad_5_concurrent_invite, ad_5_concurrent_recovery_code, ad_5_concurrent_totp_step,
 };
 pub use sequential::{pbt_m0_operations, pbt_m0_operations_with_checkpoint};
+pub use web_sessions::{wa_5_web_session_lifecycle, web_session_lifecycle_with_checkpoint};
 
 use crate::*;
 use braid_rt::{Clock, Runtime, broadcast};
@@ -229,6 +231,10 @@ fn session(id: u64) -> NewWebSession {
         id: session_id(id),
         hash: session_hash(id),
         display_hint: [id as u8; 4],
+        client: WebSessionClient::new(
+            &format!("Device {id}"),
+            Ipv4Addr::new(192, 0, 2, id as u8).into(),
+        ),
     }
 }
 

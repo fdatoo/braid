@@ -186,6 +186,8 @@ pub enum AuditAction {
     SignInDenied(SignInMethod),
     /// A session was revoked under its owning account.
     WebSessionRevoked(UserId, WebSessionId),
+    /// Other web sessions were revoked. Records the owner, kept session and count.
+    OtherWebSessionsRevoked(UserId, WebSessionId, u64),
     /// Public instance settings changed.
     InstanceSettingsSet,
     /// A named feature flag changed.

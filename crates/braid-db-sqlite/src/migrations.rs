@@ -47,16 +47,26 @@ pub(crate) struct Migration {
     apply: fn(&Transaction<'_>) -> Result<(), DbError>,
 }
 
-pub(crate) static REGISTRY: &[Migration] = &[Migration {
-    version: 1,
-    name: "initialize M0 schema",
-    apply: |tx| {
-        tx.execute_batch(include_str!("meta.sql"))
-            .map_err(storage)?;
-        tx.pragma_update(Some("main"), "application_id", SCHEMA_LINEAGE)
-            .map_err(storage)
+pub(crate) static REGISTRY: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initialize M0 schema",
+        apply: |tx| {
+            tx.execute_batch(include_str!("meta.sql"))
+                .map_err(storage)?;
+            tx.pragma_update(Some("main"), "application_id", SCHEMA_LINEAGE)
+                .map_err(storage)
+        },
     },
-}];
+    Migration {
+        version: 2,
+        name: "record web session metadata",
+        apply: |tx| {
+            tx.execute_batch(include_str!("migrations/002_web_session_metadata.sql"))
+                .map_err(storage)
+        },
+    },
+];
 
 /// Lists the migrations startup would apply, without creating or changing files.
 ///

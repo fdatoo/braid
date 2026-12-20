@@ -320,8 +320,27 @@ impl Db for SqliteDb {
         hash: &WebSessionHash,
     ) -> Result<Option<User>, DbError> {
         let hash = WebSessionHash::from_bytes(*hash.as_bytes());
-        self.read_at(move |tx, now| sign_in::lookup_session(tx, now, id, hash))
-            .await
+        let found = self
+            .read_at(move |tx, now| {
+                Ok(
+                    sign_in::lookup_session(tx, now, id, hash)?.map(|(user, created, last)| {
+                        (
+                            user,
+                            last,
+                            WebSession::activity_due(created, last, now).then_some(now),
+                        )
+                    }),
+                )
+            })
+            .await?;
+        let Some((user, last, due)) = found else {
+            return Ok(None);
+        };
+        if let Some(observed) = due {
+            self.write(move |tx, now| sign_in::touch_session(tx, now, id, last, observed))
+                .await?;
+        }
+        Ok(Some(user))
     }
 
     async fn list_web_sessions(
@@ -336,10 +355,19 @@ impl Db for SqliteDb {
     async fn revoke_web_session(
         &self,
         mutation: Mutation,
-        user: UserId,
+        current: WebSessionId,
         session: WebSessionId,
     ) -> Result<Committed<()>, DbError> {
-        self.write(move |tx, now| sign_in::revoke_session(tx, now, mutation, user, session))
+        self.write(move |tx, now| sign_in::revoke_session(tx, now, mutation, current, session))
+            .await
+    }
+
+    async fn revoke_other_web_sessions(
+        &self,
+        mutation: Mutation,
+        current: WebSessionId,
+    ) -> Result<Committed<u64>, DbError> {
+        self.write(move |tx, now| sign_in::revoke_other_sessions(tx, now, mutation, current))
             .await
     }
 

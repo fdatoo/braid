@@ -354,8 +354,9 @@ pub trait Db: Send + Sync {
     /// Compare recovery codes in constant time against the live enrollment.
     ///
     /// Success consumes the continuation and any required factor, grants a
-    /// 30-day session, clears only that pair's throttle and commits audit and
-    /// outbox together. An invalid or spent credential commits an anonymous
+    /// 30-day session with the continuation's verified source address, clears
+    /// only that pair's throttle and commits audit and outbox together.
+    /// An invalid or spent credential commits an anonymous
     /// `Rejected`; a paused pair with an otherwise current continuation
     /// commits `PasswordPaused`. A service-side `Rejected` attempt records a
     /// password denial. Denials, duplicate session IDs (`Conflict`) and
@@ -443,7 +444,10 @@ pub trait Db: Send + Sync {
     /// Authenticates a cookie in one read snapshot: load by session selector,
     /// compare its digest in constant time, and resolve the live account and
     /// role. Missing, wrong, revoked, expired and disabled all return `None`.
-    /// Storage errors are distinct and must fail closed.
+    /// Storage errors are distinct and must fail closed. On a successful
+    /// lookup, skip the writer unless activity is due. Persist only a newer
+    /// observation for a still-live session and enabled owner. Activity never
+    /// extends expiry and does not create audit or outbox rows.
     fn lookup_web_session(
         &self,
         id: WebSessionId,
@@ -452,22 +456,37 @@ pub trait Db: Send + Sync {
 
     /// Lists a user's live web sessions in ascending session ID order without
     /// digests. An unknown user returns `NotFound`. Expired or revoked sessions
-    /// and sessions under other accounts are never returned.
+    /// and sessions under other accounts are never returned. The caller
+    /// supplies its authenticated user ID, never one from the request.
     fn list_web_sessions(
         &self,
         user: UserId,
         page: PageRequest<WebSessionId>,
     ) -> impl Future<Output = Result<Page<WebSession, WebSessionId>, DbError>> + Send;
 
-    /// Revokes a web session under its user and records audit and outbox rows
-    /// together. Missing, already revoked and wrong-user sessions all return
+    /// Revokes a web session (which may be `current`) under the user actor.
+    /// `current` is the authenticated cookie selector, not request input.
+    /// Rechecks that it is live and belongs to the enabled actor when
+    /// committing the revocation, audit and outbox rows. Missing, already
+    /// revoked and wrong-user targets, or an invalid current session, return
     /// `NotFound`.
     fn revoke_web_session(
         &self,
         mutation: Mutation,
-        user: UserId,
+        current: WebSessionId,
         session: WebSessionId,
     ) -> impl Future<Output = Result<Committed<()>, DbError>> + Send;
+
+    /// Revokes all other sessions under the user actor, including expired
+    /// sessions that were never revoked. Preserves the live `current` session
+    /// and rechecks its ownership and the actor's status as for single revoke.
+    /// Returns the number revoked and records one audit and outbox pair, even
+    /// when there were no other sessions.
+    fn revoke_other_web_sessions(
+        &self,
+        mutation: Mutation,
+        current: WebSessionId,
+    ) -> impl Future<Output = Result<Committed<u64>, DbError>> + Send;
 
     /// Reads the audit trail in ascending sequence order from one snapshot.
     /// Audit retention is independent of outbox replay retention. An empty

@@ -94,13 +94,13 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let rt = executor.handle();
         executor.block_on(async {
-            // Migration 1 closes and checkpoints the fresh database before
+            // Startup migrations close and checkpoint the fresh database before
             // the fixture captures the main file as its durable starting image.
             migrations::prepare(
                 &rt,
                 dir.path(),
                 BatchClock::default().now(),
-                &migrations::REGISTRY[..1],
+                migrations::REGISTRY,
                 |_| Ok(()),
             )
             .await
@@ -380,7 +380,7 @@ fn restart_child() {
         let db = SqliteDb::open(&executor.handle(), &directory)
             .await
             .unwrap();
-        assert_eq!(db.schema_version().await.unwrap(), 1);
+        assert_eq!(db.schema_version().await.unwrap(), 2);
         assert_eq!(first_write(&db).await.seq.get(), expected);
     });
 }

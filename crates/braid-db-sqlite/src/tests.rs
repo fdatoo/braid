@@ -1,6 +1,6 @@
 use crate::{SqliteDb, storage};
 use braid_db::*;
-use braid_rt::{Clock, Runtime, oneshot};
+use braid_rt::{Clock, Duration, Runtime, oneshot};
 use braid_types::{
     Actor, BraidComponent, PendingPasswordId, RecoveryCodeId, RequestId, Timestamp, UserId,
     WebSessionId,
@@ -97,6 +97,7 @@ fn session(n: u8) -> NewWebSession {
         id: WebSessionId::from_timestamp(time(1), [n; 10]).unwrap(),
         hash: WebSessionHash::from_bytes([n; 32]),
         display_hint: [n; 4],
+        client: WebSessionClient::new("Test browser", "192.0.2.10".parse().unwrap()),
     }
 }
 
@@ -168,7 +169,7 @@ async fn claim(db: &impl Db) {
         .unwrap();
     assert_eq!(
         grant.value,
-        WebSession::for_grant(session(1).id, time(100), [1; 4]).unwrap()
+        WebSession::for_grant(session(1).id, time(100), [1; 4], session(1).client).unwrap()
     );
 }
 
@@ -199,7 +200,7 @@ fn bundled_sqlite_owns_three_wal_files_and_read_only_connections() {
         }
         let synchronous: i64 = db.meta.write(|tx| tx.pragma_query_value(None, "synchronous", |row| row.get(0)).map_err(storage)).await.unwrap();
         assert_eq!(synchronous, 2);
-        assert_eq!(db.schema_version().await.unwrap(), 1);
+        assert_eq!(db.schema_version().await.unwrap(), 2);
         for name in ["meta", "stream", "search"] {
             assert!(rt.file_len(&dir.path().join("db").join(format!("{name}.db"))).await.unwrap() > 0);
         }
@@ -430,6 +431,17 @@ fn writer_samples_after_queueing_and_accepted_work_survives_cancellation() {
         writer_is_busy.await.unwrap();
         // A read can finish while the writer owns BEGIN IMMEDIATE.
         assert!(db.is_claimed().await.unwrap());
+        let current = session(1);
+        let user = rt
+            .timeout(
+                Duration::from_secs(5),
+                db.lookup_web_session(current.id, &current.hash),
+            )
+            .await
+            .expect("recent sign-in must not wait on the writer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(user.id, user_id(1));
 
         let mut grant = pin!(db.complete_password_sign_in(
             request(3),
@@ -571,6 +583,98 @@ fn ad_5_queued_enrollment_expires_despite_wall_clock_rollback() {
         db.enroll_totp(mutation(4), owner, 1, enrollment(11))
             .await
             .unwrap();
+    });
+}
+
+#[test]
+fn wa_5_stale_activity_cannot_update_a_revoked_or_newer_session() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        let current = session(1);
+        clock.set(700);
+        assert!(
+            db.lookup_web_session(current.id, &current.hash)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Simulate delayed delivery of an observation from before the newer use.
+        db.write(move |tx, now| {
+            crate::sign_in::touch_session(tx, now, current.id, Some(time(100)), time(400))
+        })
+        .await
+        .unwrap();
+        let newest = db
+            .list_web_sessions(user_id(1), page(None, 1))
+            .await
+            .unwrap();
+        assert_eq!(newest.items[0].last_used_at, Some(time(700)));
+
+        // Simulate an observation that was due but got to the writer after revocation.
+        clock.set(1_001);
+        db.revoke_web_session(mutation(3), current.id, current.id)
+            .await
+            .unwrap();
+        db.write(move |tx, now| {
+            crate::sign_in::touch_session(tx, now, current.id, Some(time(700)), time(1_000))
+        })
+        .await
+        .unwrap();
+        let last_used = db
+            .meta
+            .read(move |tx| {
+                tx.query_row(
+                    "SELECT last_used_at FROM web_sessions WHERE id = ?1",
+                    [current.id.as_bytes()],
+                    |row| crate::sql::timestamp(row, 0),
+                )
+                .map_err(storage)
+            })
+            .await
+            .unwrap();
+        assert_eq!(last_used, time(700));
+        assert!(
+            db.lookup_web_session(current.id, &current.hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn wa_5_bulk_web_session_revoke_rolls_back_on_audit_failure() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        claim(&db).await;
+        let current = session(1).id;
+        let other = session(3);
+        let proof = proof(1, 110);
+        let source = proof.attempt.source();
+        assert_eq!(
+            db.begin_password_sign_in(request(3), proof, pending_hash(3))
+                .await
+                .unwrap()
+                .value,
+            PasswordStart::Pending
+        );
+        assert!(matches!(
+            db.complete_password_sign_in(request(3), completion(3, source, PasswordFactor::PasswordOnly, 3))
+                .await.unwrap().value,
+            SignInOutcome::Granted(_)
+        ));
+        let before = db.read_outbox(page(None, 10)).await.unwrap();
+        execute_test_sql(&db, "CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT raise(ABORT, 'test audit failure'); END").await;
+        assert!(matches!(
+            db.revoke_other_web_sessions(mutation(4), current).await,
+            Err(DbError::Storage(_))
+        ));
+        assert_eq!(db.read_outbox(page(None, 10)).await.unwrap(), before);
+        assert!(db.lookup_web_session(other.id, &other.hash).await.unwrap().is_some());
     });
 }
 
@@ -1108,7 +1212,7 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
         assert!(replacement.version > current.version);
 
         assert!(matches!(
-            db.revoke_web_session(mutation(12), user_id(2), session(8).id)
+            db.revoke_web_session(mutation(12), session(2).id, session(8).id)
                 .await,
             Err(DbError::NotFound)
         ));

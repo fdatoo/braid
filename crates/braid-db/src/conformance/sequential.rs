@@ -94,6 +94,16 @@ pub async fn pbt_m0_operations_with_checkpoint<B: Db, R: Db>(
     let _ = same!(pair, |db| db.password_status(&attempt(999, 1)).await);
     clock.set(NOW + 15 * 60);
     let _ = same!(pair, |db| db.password_status(&attempt(999, 1)).await);
+    let _ = same!(pair, |db| db
+        .lookup_web_session(session_id(1), &session_hash(1))
+        .await);
+    let touched = same!(pair, |db| db
+        .list_web_sessions(user_id(1), page(None, 1))
+        .await)
+    .unwrap()
+    .items;
+    assert_eq!(touched[0].last_used_at, Some(time(NOW + 15 * 60)));
+    assert_eq!(touched[0].client.as_ref(), Some(&session(1).client));
     clock.set(NOW + 30 * 24 * 60 * 60);
     let _ = same!(pair, |db| {
         db.lookup_web_session(session_id(1), &session_hash(1)).await
@@ -430,16 +440,35 @@ impl<B: Db, R: Db> Pair<B, R> {
             AccountOp::Passkeys => self.passkeys(user, generator).await,
             AccountOp::RevokeSession => {
                 let target = session_id(base + 29);
+                let current = session_id(base + 59);
+                let version = self.auth_version(user).await;
+                let grant = self
+                    .password_sign_in(
+                        base + 59,
+                        || proof(user, version, 4, NOW + 10),
+                        || PasswordFactor::PasswordOnly,
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(grant.value, SignInOutcome::Granted(_)));
+                let caller = |slot| Mutation {
+                    actor: Actor::User { user: owner },
+                    request: req(slot),
+                };
                 let _ = same!(self, |db| db
-                    .revoke_web_session(meta(60), user_id(1), target)
+                    .revoke_web_session(meta(60), session_id(1), target)
                     .await);
                 same!(self, |db| db
-                    .revoke_web_session(meta(61), owner, target)
+                    .revoke_web_session(caller(61), current, target)
                     .await)
                 .unwrap();
                 let _ = same!(self, |db| db
-                    .revoke_web_session(meta(62), owner, target)
+                    .revoke_web_session(caller(62), current, target)
                     .await);
+                same!(self, |db| db
+                    .revoke_other_web_sessions(caller(66), current)
+                    .await)
+                .unwrap();
             }
             AccountOp::Disable => {
                 let version = self.auth_version(user).await;

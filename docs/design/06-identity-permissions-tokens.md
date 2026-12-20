@@ -56,6 +56,8 @@ Aggregate views (inbox, search, feeds, the pull request list across repositories
 
 Web sessions last 30 days, are bound to a cookie with `HttpOnly`, `Secure` and `SameSite=Lax`, and are listed and revocable under account security. State-changing routes require a CSRF token. Request bodies are parsed into exact types, so a scalar field rejects an array (WA-7).
 
+New sessions record a display-only device description and the address verified by the sign-in edge. Existing sessions without this metadata show it as unknown. Successful use updates the recorded activity at most once every five minutes without extending expiry. Revoking other sessions checks the current session in the writer and leaves it in place.
+
 ## Credentials
 
 | Credential | Format and lifetime | Scope |

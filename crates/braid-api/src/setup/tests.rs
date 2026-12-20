@@ -1,14 +1,21 @@
 use super::*;
-use crate::credentials::authenticate_web_session;
+use crate::{
+    ROUTES,
+    http::{Verified, Verifier, VerifyRequest},
+};
 use braid_db::{AuditAction, InstanceRole, LoginKey, OutboxKind, PageLimit, PageRequest};
 use braid_db_mem::MemDb;
 use braid_rt::{Duration, Runtime};
-use braid_types::{RequestId, Timestamp};
+use braid_types::{Actor, RequestId};
+use http::{HeaderMap, HeaderValue, header};
 use proptest::prelude::*;
 use rt_sim::{SimRuntime, Simulation, Step};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    net::Ipv4Addr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const TOKEN: &str = "brd_setup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -36,6 +43,47 @@ fn page<C>() -> PageRequest<C> {
         after: None,
         limit: PageLimit::new(25).unwrap(),
     }
+}
+
+fn client(n: u8) -> WebSessionClient {
+    let address = Ipv4Addr::new(192, 0, 2, n).to_ipv6_mapped();
+    WebSessionClient::new(&format!("Setup browser {n}"), address.into())
+}
+
+fn browser_cookie(grant: FirstAdminGrant, now: Timestamp, name: &str) -> HeaderMap {
+    let mut response = HeaderMap::new();
+    grant.issue(now).unwrap().apply(&mut response);
+    let cookie = &response[header::SET_COOKIE];
+    assert!(cookie.is_sensitive());
+    assert!(response["x-csrf-token"].is_sensitive());
+    assert_eq!(response[header::CACHE_CONTROL], "no-store");
+    let pair = cookie.to_str().unwrap().split_once("; ").unwrap().0;
+    assert!(pair.starts_with(name));
+    let mut headers = HeaderMap::new();
+    let mut value = HeaderValue::from_str(pair).unwrap();
+    value.set_sensitive(true);
+    headers.insert(header::COOKIE, value);
+    headers.insert(header::HOST, HeaderValue::from_static("localhost"));
+    headers
+}
+
+async fn verify_cookie(
+    db: &MemDb,
+    cookies: SessionCookies,
+    headers: &HeaderMap,
+) -> Result<Verified, ErrorCode> {
+    cookies
+        .verify(
+            db,
+            VerifyRequest {
+                id: request(9).id,
+                peer: "127.0.0.1:7420".parse().unwrap(),
+                route: ROUTES[0].spec(),
+                uri: &Uri::from_static("/healthz"),
+                headers,
+            },
+        )
+        .await
 }
 
 struct NeverHash;
@@ -110,6 +158,7 @@ fn dst_d48_unclaimed_restart_rotates_and_invalidates_old_token_before_hashing() 
                         &rt,
                         &NeverHash,
                         request(3),
+                        client(3),
                         claim_body(old.token(), "admin")
                     )
                     .await,
@@ -126,22 +175,33 @@ fn dst_d48_unclaimed_restart_rotates_and_invalidates_old_token_before_hashing() 
                     &rt,
                     &hasher,
                     request(4),
+                    client(4),
                     claim_body(current.token(), "Admin"),
                 )
                 .await
                 .unwrap();
             assert_eq!(hasher.started.load(Ordering::Relaxed), 1);
-            let user = authenticate_web_session(&db, granted.session().id, granted.bearer())
+            let session = granted.session().clone();
+            let cookie = browser_cookie(granted, rt.now(), "__Host-braid_session=");
+            let verified = verify_cookie(&db, SessionCookies::default(), &cookie)
+                .await
+                .unwrap();
+            assert_eq!(verified.web_session, Some(session.id));
+            let user = db
+                .lookup_login(&LoginKey::new("admin").unwrap())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .user;
+            assert_eq!(verified.actor, Actor::User { user: user.id });
             assert_eq!(user.role, InstanceRole::Admin);
             assert_eq!(user.username.as_str(), "admin");
             assert_eq!(user.email.unwrap().as_str(), "operator@example.net");
             assert_eq!(
-                granted.session().expires_at.as_unix_micros(),
+                session.expires_at.as_unix_micros(),
                 30 * 24 * 60 * 60 * 1_000_000 + rt.now().as_unix_micros()
             );
+            assert_eq!(session.client, Some(client(4)));
             assert!(db.setup_token_metadata().await.unwrap().is_none());
             assert!(matches!(require_open(&db).await, Err(SetupError::NotFound)));
             assert!(matches!(
@@ -155,6 +215,7 @@ fn dst_d48_unclaimed_restart_rotates_and_invalidates_old_token_before_hashing() 
                         &rt,
                         &NeverHash,
                         request(5),
+                        client(5),
                         claim_body(current.token(), "another")
                     )
                     .await,
@@ -194,24 +255,41 @@ fn dst_d48_two_verified_claims_grant_exactly_one_admin_and_session() {
                 // prepare work against the same authoritative storage snapshot.
                 async move {
                     FirstRunSetup::default()
-                        .claim(db.as_ref(), &rt, hasher.as_ref(), request(n), body)
+                        .claim(
+                            db.as_ref(),
+                            &rt,
+                            hasher.as_ref(),
+                            request(n),
+                            client(n),
+                            body,
+                        )
                         .await
                 }
             };
             let a = rt.spawn(claim(2, "alice"));
             let b = rt.spawn(claim(3, "bob"));
-            let (user, loser, granted) = match (a.join().await.unwrap(), b.join().await.unwrap()) {
-                (Ok(granted), Err(SetupError::NotFound)) => ("alice", "bob", granted),
-                (Err(SetupError::NotFound), Ok(granted)) => ("bob", "alice", granted),
-                _ => panic!("the writer did not grant exactly one claim"),
-            };
+            let (user, loser, source, granted) =
+                match (a.join().await.unwrap(), b.join().await.unwrap()) {
+                    (Ok(granted), Err(SetupError::NotFound)) => ("alice", "bob", 2, granted),
+                    (Err(SetupError::NotFound), Ok(granted)) => ("bob", "alice", 3, granted),
+                    _ => panic!("the writer did not grant exactly one claim"),
+                };
             assert_eq!(hasher.started.load(Ordering::Relaxed), 2);
-            let admin =
-                authenticate_web_session(db.as_ref(), granted.session().id, granted.bearer())
-                    .await
-                    .unwrap()
-                    .unwrap();
+            let session = granted.session().clone();
+            let cookie = browser_cookie(granted, rt.now(), "__Host-braid_session=");
+            let verified = verify_cookie(&db, SessionCookies::default(), &cookie)
+                .await
+                .unwrap();
+            assert_eq!(verified.web_session, Some(session.id));
+            let admin = db
+                .lookup_login(&LoginKey::new(user).unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+                .user;
+            assert_eq!(verified.actor, Actor::User { user: admin.id });
             assert_eq!(admin.username.as_str(), user);
+            assert_eq!(session.client, Some(client(source)));
             assert!(
                 db.lookup_login(&LoginKey::new(loser).unwrap())
                     .await
@@ -220,7 +298,7 @@ fn dst_d48_two_verified_claims_grant_exactly_one_admin_and_session() {
             );
             assert_eq!(
                 db.list_web_sessions(admin.id, page()).await.unwrap().items,
-                [granted.session()]
+                [session]
             );
             let audit = db.list_audit(page()).await.unwrap().items;
             assert_eq!(audit.len(), 2);
@@ -270,6 +348,7 @@ fn dst_d48_failed_rotation_and_claim_publish_no_credentials() {
                     &rt,
                     &hasher,
                     request(4),
+                    client(4),
                     claim_body(rotated.token(), "admin")
                 )
                 .await,
@@ -291,16 +370,78 @@ fn dst_d48_failed_rotation_and_claim_publish_no_credentials() {
                 &rt,
                 &hasher,
                 request(5),
+                client(5),
                 claim_body(rotated.token(), "admin"),
             )
             .await
             .unwrap();
-        assert!(
-            authenticate_web_session(&db, result.session().id, result.bearer())
+        let id = result.session().id;
+        let cookie = browser_cookie(result, rt.now(), "__Host-braid_session=");
+        assert_eq!(
+            verify_cookie(&db, SessionCookies::default(), &cookie)
                 .await
                 .unwrap()
-                .is_some()
+                .web_session,
+            Some(id),
         );
+    });
+}
+
+#[test]
+fn dst_d48_setup_cookie_requires_the_committed_selector_and_expires_at_the_deadline() {
+    simulate(42, async |rt| {
+        let db = MemDb::new(rt.clone());
+        let cookies = SessionCookies::localhost_http("127.0.0.1:7420".parse().unwrap()).unwrap();
+        let setup = FirstRunSetup::new(cookies);
+        let output = rotate_on_startup(&db, request(1), operator_origin(), &rt)
+            .await
+            .unwrap()
+            .unwrap();
+        let hasher = ScriptHasher {
+            runtime: rt.clone(),
+            started: AtomicUsize::new(0),
+        };
+        let granted = setup
+            .claim(
+                &db,
+                &rt,
+                &hasher,
+                request(2),
+                client(2),
+                claim_body(output.token(), "admin"),
+            )
+            .await
+            .unwrap();
+        let admin = db
+            .lookup_login(&LoginKey::new("admin").unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .user;
+        let session = granted.session().clone();
+        let wrong = FirstAdminGrant {
+            session: session.clone(),
+            prepared: cookies.prepare(admin.id, client(3), &rt).unwrap(),
+        };
+        assert!(matches!(wrong.issue(rt.now()), Err(ErrorCode::Internal)));
+
+        let cookie = browser_cookie(granted, rt.now(), "braid_session_dev=");
+        rt.sleep(Duration::from_secs(30 * 24 * 60 * 60) - Duration::from_micros(1))
+            .await;
+        assert_eq!(
+            rt.now().as_unix_micros() + 1,
+            session.expires_at.as_unix_micros()
+        );
+        let verified = verify_cookie(&db, cookies, &cookie).await.unwrap();
+        assert_eq!(verified.actor, Actor::User { user: admin.id });
+        assert_eq!(verified.web_session, Some(session.id));
+        assert!(verified.principal.unwrap().instance_admin);
+        rt.sleep(Duration::from_micros(1)).await;
+        assert_eq!(rt.now(), session.expires_at);
+        assert!(matches!(
+            verify_cookie(&db, cookies, &cookie).await,
+            Err(ErrorCode::Unauthenticated)
+        ));
     });
 }
 
@@ -322,7 +463,14 @@ fn dst_d48_rotation_during_hashing_blocks_the_stale_claim() {
             let body = claim_body(old.token(), "admin");
             async move {
                 setup
-                    .claim(db.as_ref(), &rt, hasher.as_ref(), request(2), body)
+                    .claim(
+                        db.as_ref(),
+                        &rt,
+                        hasher.as_ref(),
+                        request(2),
+                        client(2),
+                        body,
+                    )
                     .await
             }
         });
@@ -335,6 +483,7 @@ fn dst_d48_rotation_during_hashing_blocks_the_stale_claim() {
                     &rt,
                     &NeverHash,
                     request(3),
+                    client(3),
                     claim_body(old.token(), "other")
                 )
                 .await,
@@ -376,6 +525,7 @@ fn dst_d48_cancelled_request_keeps_the_hash_slot_until_worker_finishes() {
                     &rt,
                     &hasher,
                     request(2),
+                    client(2),
                     claim_body(output.token(), "admin"),
                 ),
             )
@@ -389,6 +539,7 @@ fn dst_d48_cancelled_request_keeps_the_hash_slot_until_worker_finishes() {
                     &rt,
                     &NeverHash,
                     request(3),
+                    client(3),
                     claim_body(output.token(), "admin")
                 )
                 .await,
@@ -403,6 +554,7 @@ fn dst_d48_cancelled_request_keeps_the_hash_slot_until_worker_finishes() {
                     &rt,
                     &hasher,
                     request(4),
+                    client(4),
                     claim_body(output.token(), "admin")
                 )
                 .await

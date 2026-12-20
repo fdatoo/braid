@@ -36,7 +36,7 @@ pub async fn wa_5_enrollment_session_recheck<D: Db>(
         );
     }
     let revoked = db
-        .revoke_web_session(admin_mutation(7), owner, session_id(4))
+        .revoke_web_session(admin_mutation(7), session_id(1), session_id(4))
         .await
         .unwrap();
     let session_expiry = NOW + 30 * 24 * 60 * 60;
@@ -150,11 +150,12 @@ pub async fn credential_lifecycle_with_checkpoint<D: Db>(
             display_hint: [1; 4],
             created_at: time(NOW + 1),
             expires_at: time(expiry),
+            last_used_at: Some(time(NOW + 1)),
+            client: Some(session(1).client),
         }
     );
-    clock.set_time(Timestamp::from_unix_micros(
-        time(expiry).as_unix_micros() - 1,
-    ));
+    let last_live = Timestamp::from_unix_micros(time(expiry).as_unix_micros() - 1);
+    clock.set_time(last_live);
     assert_eq!(
         db.lookup_web_session(session_id(1), &session_hash(1))
             .await
@@ -186,7 +187,10 @@ pub async fn credential_lifecycle_with_checkpoint<D: Db>(
             .await
             .unwrap()
             .items,
-        [grant.value]
+        [WebSession {
+            last_used_at: Some(last_live),
+            ..grant.value
+        }]
     );
     db.create_user(admin_mutation(5), new_user(2))
         .await

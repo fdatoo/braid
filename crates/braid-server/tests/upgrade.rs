@@ -34,7 +34,8 @@ fn upgrade_plan_lists_pending_without_creating_data() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        b"1: initialize M0 schema (estimated time: unknown)\n"
+        b"1: initialize M0 schema (estimated time: unknown)\n\
+          2: record web session metadata (estimated time: unknown)\n"
     );
     assert!(output.stderr.is_empty(), "{output:?}");
     assert!(
@@ -67,7 +68,7 @@ fn up_1_upgrade_plan_refuses_newer_schema_without_changing_files() {
     assert!(output.stdout.is_empty(), "{output:?}");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(
-        error.contains("schema version 2 is newer than this binary supports (1)"),
+        error.contains("schema version 3 is newer than this binary supports (2)"),
         "{error}"
     );
     assert_unchanged(&db, &before);
@@ -114,12 +115,12 @@ fn make_database(root: &Path, newer: bool) -> PathBuf {
              version INTEGER PRIMARY KEY CHECK (version > 0),
              applied_at INTEGER NOT NULL
          ) STRICT;
-         INSERT INTO schema_migrations VALUES (1, 0);",
+         INSERT INTO schema_migrations VALUES (1, 0), (2, 0);",
     )
     .unwrap();
     if newer {
         // Even without a lineage marker, a newer version takes precedence.
-        conn.execute("INSERT INTO schema_migrations VALUES (2, 0)", [])
+        conn.execute("INSERT INTO schema_migrations VALUES (3, 0)", [])
             .unwrap();
     } else {
         conn.pragma_update(None, "application_id", 0x4252_4149_i32)

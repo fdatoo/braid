@@ -6,7 +6,7 @@ use braid_api::identity::{Password, Protocol, hash_password};
 use braid_db::{
     AuditAction, IssuedCredential, LoginKey, NewUser, NewWebSession, PageLimit, PageRequest,
     PasswordAttempt, PasswordCompletion, PasswordFactor, PasswordStatus, Request, SetupTokenHash,
-    SignInAttempt, SignInOutcome, WebSession, WebSessionHash,
+    SignInAttempt, SignInOutcome, WebSession, WebSessionClient, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration};
@@ -82,9 +82,7 @@ fn live_service_checks_real_and_dummy_records() {
     .unwrap();
     let setup_hash = || SetupTokenHash::from_bytes(*setup.stored().digest().as_bytes());
     let session_id = WebSessionId::from_timestamp(now, [1; 10]).unwrap();
-    let expires_at = WebSession::for_grant(session_id, now, [0; 4])
-        .unwrap()
-        .expires_at;
+    let expires_at = WebSession::expiry_for_grant(now).unwrap();
     let cookie = mint(
         CredentialKind::WebSession,
         CredentialSubject::Account(user),
@@ -117,6 +115,7 @@ fn live_service_checks_real_and_dummy_records() {
                     id: session_id,
                     hash: WebSessionHash::from_bytes(*cookie.stored().digest().as_bytes()),
                     display_hint: cookie.stored().metadata().display_hint,
+                    client: WebSessionClient::new("Test browser", "192.0.2.10".parse().unwrap()),
                 },
             )
             .await
@@ -191,7 +190,7 @@ fn live_service_checks_real_and_dummy_records() {
             let issued = mint(
                 CredentialKind::WebSession,
                 CredentialSubject::Account(user),
-                Some(WebSession::for_grant(id, now, [0; 4]).unwrap().expires_at),
+                Some(WebSession::expiry_for_grant(now).unwrap()),
                 &rt,
             )
             .unwrap();
@@ -207,6 +206,7 @@ fn live_service_checks_real_and_dummy_records() {
                             id,
                             hash: WebSessionHash::from_bytes(*issued.stored().digest().as_bytes()),
                             display_hint: issued.stored().metadata().display_hint,
+                            client: WebSessionClient::new("Test browser", request().source),
                         },
                     },
                 )

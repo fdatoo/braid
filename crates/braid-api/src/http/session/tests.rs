@@ -42,13 +42,23 @@ fn mutation(user: UserId) -> Mutation {
     }
 }
 
+fn prepare(
+    cookies: SessionCookies,
+    user: UserId,
+    rt: &impl Runtime,
+    device: &str,
+) -> PreparedWebSession {
+    let client = WebSessionClient::new(device, "::ffff:127.0.0.1".parse().unwrap());
+    cookies.prepare(user, client, rt).unwrap()
+}
+
 async fn claim(
     db: &MemDb,
     rt: &impl Runtime,
     cookies: SessionCookies,
 ) -> (UserId, WebSession, PreparedWebSession) {
     let user = UserId::from_timestamp(rt.now(), [3; 10]).unwrap();
-    let prepared = cookies.prepare(user, rt).unwrap();
+    let prepared = prepare(cookies, user, rt, "Initial browser");
     let token = || SetupTokenHash::from_bytes([4; 32]);
     db.rotate_setup_token(
         request(),
@@ -131,7 +141,7 @@ async fn grant_again(
     .value
 }
 
-fn issue(prepared: PreparedWebSession, grant: WebSession, now: Timestamp) -> HeaderMap {
+fn issue(prepared: PreparedWebSession, grant: &WebSession, now: Timestamp) -> HeaderMap {
     let headers = prepared.issue(grant, now).unwrap();
     let reply = SessionResponse::with_session(serde_json::json!({}), headers);
     output::success(request().id, reply.encode().unwrap())
@@ -199,7 +209,7 @@ fn live_session_issuance_and_loss_of_access_on_next_request() {
             let db = MemDb::new(rt.clone());
             let cookies = SessionCookies::default();
             let (user, session, prepared) = claim(&db, &rt, cookies).await;
-            let headers = issue(prepared, session, session.created_at);
+            let headers = issue(prepared, &session, session.created_at);
             let cookie = &headers[header::SET_COOKIE];
             assert!(cookie.is_sensitive());
             assert!(headers[CSRF_HEADER].is_sensitive());
@@ -226,7 +236,14 @@ fn live_session_issuance_and_loss_of_access_on_next_request() {
                 .await
                 .unwrap()
                 .items;
-            assert_eq!(listed.pop(), Some(session));
+            assert_eq!(listed.pop().as_ref(), Some(&session));
+            let client = session.client.as_ref().unwrap();
+            assert_eq!(client.device_description(), "Initial browser");
+            assert_eq!(
+                client.ip_address(),
+                IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            );
+            assert_eq!(session.last_used_at, Some(session.created_at));
             assert!(listed.is_empty());
             assert_eq!(hex::encode(session.display_hint), &encoded[..8]);
             assert_eq!(csrf(&headers).len(), 64);
@@ -239,12 +256,17 @@ fn live_session_issuance_and_loss_of_access_on_next_request() {
             assert_eq!(cleared[header::CACHE_CONTROL], "no-store");
             assert!(!cleared.contains_key(CSRF_HEADER));
 
-            let prepared = cookies.prepare(user, &rt).unwrap();
+            let prepared = prepare(cookies, user, &rt, "Second browser");
             let proof = pending_login(&db, &rt, user).await;
             let SignInOutcome::Granted(second) = grant_again(&db, proof, &prepared).await else {
                 panic!("enabled account did not get a second session")
             };
-            let second = issue(prepared, second, rt.now());
+            assert_eq!(
+                second.client.as_ref().unwrap().device_description(),
+                "Second browser"
+            );
+            let current = second.id;
+            let second = issue(prepared, &second, rt.now());
             let server = Server::bind(rt.clone(), WEB_ADDR.parse().unwrap(), db.clone(), cookies)
                 .await
                 .unwrap();
@@ -254,7 +276,7 @@ fn live_session_issuance_and_loss_of_access_on_next_request() {
                 let accepted = exchange(&rt, addr, &wire).await;
                 assert!(accepted.starts_with("HTTP/1.1 200 OK\r\n"));
                 assert!(!accepted.contains(secret));
-                db.revoke_web_session(mutation(user), user, session.id)
+                db.revoke_web_session(mutation(user), current, session.id)
                     .await
                     .unwrap();
                 check_error(&exchange(&rt, addr, &wire).await, 401, REJECTED);
@@ -281,13 +303,13 @@ fn cannot_issue_headers_for_another_or_already_expired_grant() {
         let db = MemDb::new(rt.clone());
         let cookies = SessionCookies::default();
         let (user, committed, prepared) = claim(&db, &rt, cookies).await;
-        let unrelated = cookies.prepare(user, &rt).unwrap();
+        let unrelated = prepare(cookies, user, &rt, "Unrelated browser");
         assert_eq!(
-            unrelated.issue(committed, rt.now()).err(),
+            unrelated.issue(&committed, rt.now()).err(),
             Some(ErrorCode::Internal)
         );
         assert_eq!(
-            prepared.issue(committed, committed.expires_at).err(),
+            prepared.issue(&committed, committed.expires_at).err(),
             Some(REJECTED)
         );
     });
@@ -300,14 +322,14 @@ fn dst_session_wire_binds_csrf_and_passes_only_the_verified_selector() {
             let db = MemDb::new(rt.clone());
             let cookies = SessionCookies::default();
             let (user, session, prepared) = claim(&db, &rt, cookies).await;
-            let first = issue(prepared, session, rt.now());
-            let prepared = cookies.prepare(user, &rt).unwrap();
+            let first = issue(prepared, &session, rt.now());
+            let prepared = prepare(cookies, user, &rt, "Second browser");
             let SignInOutcome::Granted(other_session) =
                 grant_again(&db, pending_login(&db, &rt, user).await, &prepared).await
             else {
                 panic!("expected second session")
             };
-            let second = issue(prepared, other_session, rt.now());
+            let second = issue(prepared, &other_session, rt.now());
             let server = Server::bind(rt.clone(), WEB_ADDR.parse().unwrap(), db.clone(), cookies)
                 .await
                 .unwrap();
@@ -362,11 +384,16 @@ fn dst_session_wire_binds_csrf_and_passes_only_the_verified_selector() {
                     check_error(&send(invalid).await, 401, REJECTED);
                 }
                 assert_eq!(db.feature_flag("fixture").await.unwrap(), before);
-                let accepted = send(format!("{cookie}X-CSRF-Token: {}\r\n", csrf(&first))).await;
+                let accepted = send(format!(
+                    "{cookie}X-CSRF-Token: {}\r\nUser-Agent: Test browser/1\r\nX-Forwarded-For: 192.0.2.1\r\n",
+                    csrf(&first),
+                )).await;
                 let (head, body) = accepted.split_once("\r\n\r\n").unwrap();
                 assert!(head.starts_with("HTTP/1.1 200 "));
                 let body: serde_json::Value = serde_json::from_str(body).unwrap();
                 assert_eq!(body["session"], session.id.to_string());
+                assert_eq!(body["device"], "Test browser/1");
+                assert_eq!(body["address"], "127.0.0.1");
                 assert!(!head.contains(csrf(&first)));
                 assert!(db.feature_flag("fixture").await.unwrap().unwrap().value);
 
@@ -374,6 +401,23 @@ fn dst_session_wire_binds_csrf_and_passes_only_the_verified_selector() {
                 rt.sleep(Duration::from_secs(SESSION_SECONDS) - Duration::from_micros(1))
                     .await;
                 assert!(exchange(&rt, addr, &get).await.starts_with("HTTP/1.1 200 "));
+                let used = db
+                    .list_web_sessions(
+                        user,
+                        PageRequest {
+                            after: None,
+                            limit: PageLimit::new(10).unwrap(),
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .items
+                    .into_iter()
+                    .find(|row| row.id == session.id)
+                    .unwrap();
+                assert_eq!(used.last_used_at, Some(rt.now()));
+                assert_eq!(used.client, session.client);
+                assert_eq!(used.expires_at, session.expires_at);
                 rt.sleep(Duration::from_micros(1)).await;
                 check_error(&exchange(&rt, addr, &get).await, 401, REJECTED);
             };
@@ -392,7 +436,7 @@ fn dst_session_wire_charges_rejected_cookies_to_the_peer() {
             let db = MemDb::new(rt.clone());
             let cookies = SessionCookies::default();
             let (_, session, prepared) = claim(&db, &rt, cookies).await;
-            let issued = issue(prepared, session, rt.now());
+            let issued = issue(prepared, &session, rt.now());
             let server = Server::bind_with_rate_limits(
                 rt.clone(),
                 WEB_ADDR.parse().unwrap(),
@@ -460,7 +504,7 @@ fn only_explicit_loopback_development_omits_secure() {
         let db = MemDb::new(rt.clone());
         let (_, session, prepared) = claim(&db, &rt, cookies).await;
         let later = Timestamp::from_unix_micros(session.created_at.as_unix_micros() + 2_000_000);
-        let headers = issue(prepared, session, later);
+        let headers = issue(prepared, &session, later);
         assert!(pair(&headers).starts_with("braid_session_dev="));
         assert_eq!(
             headers[header::SET_COOKIE]
@@ -518,7 +562,7 @@ proptest! {
             let db = MemDb::new(rt.clone());
             let cookies = SessionCookies::default();
             let (user, session, prepared) = claim(&db, &rt, cookies).await;
-            let issued = issue(prepared, session, rt.now());
+            let issued = issue(prepared, &session, rt.now());
             let proof = pending_login(&db, &rt, user).await;
             if disabled {
                 db.disable_user(mutation(user), user).await.unwrap();
@@ -532,7 +576,7 @@ proptest! {
                 uri: &"/healthz".parse().unwrap(),
                 headers: &headers,
             }).await;
-            let prepared = cookies.prepare(user, &rt).unwrap();
+            let prepared = prepare(cookies, user, &rt, "Second browser");
             let grant = grant_again(&db, proof, &prepared).await;
             let account = db.lookup_login(&login()).await.unwrap().unwrap().user;
             if disabled {

@@ -24,6 +24,15 @@ pub(crate) fn timestamp(row: &Row<'_>, column: usize) -> rusqlite::Result<Timest
     row.get(column).map(Timestamp::from_unix_micros)
 }
 
+pub(crate) fn optional_timestamp(
+    row: &Row<'_>,
+    column: usize,
+) -> rusqlite::Result<Option<Timestamp>> {
+    Ok(row
+        .get::<_, Option<i64>>(column)?
+        .map(Timestamp::from_unix_micros))
+}
+
 pub(crate) fn seq(row: &Row<'_>, column: usize) -> rusqlite::Result<OutboxSeq> {
     OutboxSeq::new(row.get(column)?)
         .ok_or_else(|| invalid_column(column, Type::Integer, "invalid outbox sequence"))

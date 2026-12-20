@@ -739,16 +739,45 @@ impl Db for MemDb {
         id: WebSessionId,
         hash: &WebSessionHash,
     ) -> Result<Option<User>, DbError> {
-        self.read(|state| {
+        let found = self.read(|state| {
             let now = self.clock.now();
-            Ok(state
+            let Some(session) = state
                 .sessions
                 .get(&id)
                 .filter(|session| session.live_at(now) && session.hash.ct_eq(hash))
-                .and_then(|session| state.accounts.get(&session.user))
+            else {
+                return Ok(None);
+            };
+            let last = session.meta.last_used_at;
+            let activity =
+                WebSession::activity_due(session.meta.created_at, last, now).then_some((last, now));
+            Ok(state
+                .accounts
+                .get(&session.user)
                 .filter(|account| account.enabled())
-                .map(|account| account.user.clone()))
-        })
+                .map(|account| (account.user.clone(), activity)))
+        })?;
+        let Some((user, activity)) = found else {
+            return Ok(None);
+        };
+        if let Some((last, observed)) = activity {
+            self.transaction(|state, now| {
+                if observed <= now
+                    && state
+                        .accounts
+                        .get(&user.id)
+                        .is_some_and(|account| account.enabled())
+                    && let Some(session) = state
+                        .sessions
+                        .get_mut(&id)
+                        .filter(|session| session.live_at(now) && session.meta.last_used_at == last)
+                {
+                    session.meta.last_used_at = Some(observed);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Some(user))
     }
 
     async fn list_web_sessions(
@@ -763,7 +792,7 @@ impl Db for MemDb {
             let now = self.clock.now();
             let entries = after(&state.sessions, request.after)
                 .filter(|(_, session)| session.user == user && session.live_at(now))
-                .map(|(id, session)| (id, session.meta));
+                .map(|(id, session)| (id, session.meta.clone()));
             Ok(page(entries, request.limit))
         })
     }
@@ -771,10 +800,14 @@ impl Db for MemDb {
     async fn revoke_web_session(
         &self,
         mutation: Mutation,
-        user: UserId,
+        current: WebSessionId,
         id: WebSessionId,
     ) -> Result<Committed<()>, DbError> {
-        self.change(mutation, |state, _| {
+        let Actor::User { user } = mutation.actor else {
+            return Err(DbError::NotFound);
+        };
+        self.change(mutation, |state, now| {
+            state.require_live_session(user, current, now)?;
             let session = state
                 .sessions
                 .get_mut(&id)
@@ -782,6 +815,30 @@ impl Db for MemDb {
                 .ok_or(DbError::NotFound)?;
             session.revoked = true;
             Ok(((), AuditAction::WebSessionRevoked(user, id)))
+        })
+    }
+
+    async fn revoke_other_web_sessions(
+        &self,
+        mutation: Mutation,
+        current: WebSessionId,
+    ) -> Result<Committed<u64>, DbError> {
+        let Actor::User { user } = mutation.actor else {
+            return Err(DbError::NotFound);
+        };
+        self.change(mutation, |state, now| {
+            state.require_live_session(user, current, now)?;
+            let mut revoked = 0;
+            for (id, session) in &mut state.sessions {
+                if *id != current && session.user == user && !session.revoked {
+                    session.revoked = true;
+                    revoked += 1;
+                }
+            }
+            Ok((
+                revoked,
+                AuditAction::OtherWebSessionsRevoked(user, current, revoked),
+            ))
         })
     }
 

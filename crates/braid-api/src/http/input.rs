@@ -1,12 +1,20 @@
 use crate::request_meta::{
     DEFAULT_PAGE_SIZE, IdempotencyKey, MAX_CURSOR_BYTES, PageRequest, Version,
 };
-use braid_db::PageLimit;
+use braid_db::{PageLimit, WebSessionClient};
 use braid_types::ErrorCode;
 use http::{HeaderMap, HeaderValue, header};
 use std::borrow::Cow;
 
 const INVALID: ErrorCode = ErrorCode::InvalidRequest;
+
+pub(super) fn device_description(headers: &HeaderMap) -> Option<&str> {
+    // This is display text, not a requirement for authentication. Ignore
+    // ambiguous or non-UTF-8 values rather than rejecting sign-in.
+    let value = unique_header(headers, &header::USER_AGENT).ok()??;
+    let description = str::from_utf8(value.as_bytes()).ok()?;
+    Some(&description[..description.floor_char_boundary(WebSessionClient::MAX_DEVICE_BYTES)])
+}
 
 pub(super) fn idempotency_key(
     headers: &HeaderMap,
@@ -139,5 +147,32 @@ fn hex_digit(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ad_4_device_description_bounds_utf8_and_ignores_ambiguous_values() {
+        let mut headers = HeaderMap::new();
+        let prefix = "x".repeat(WebSessionClient::MAX_DEVICE_BYTES - 1);
+        let long = format!("{prefix}界");
+        headers.insert(
+            header::USER_AGENT,
+            HeaderValue::from_bytes(long.as_bytes()).unwrap(),
+        );
+        assert_eq!(device_description(&headers), Some(prefix.as_str()));
+        headers.append(
+            header::USER_AGENT,
+            HeaderValue::from_static("Other browser"),
+        );
+        assert_eq!(device_description(&headers), None);
+        headers.insert(
+            header::USER_AGENT,
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        assert_eq!(device_description(&headers), None);
     }
 }

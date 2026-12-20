@@ -362,6 +362,11 @@ fn admin_session(user: u64) -> WebSession {
         display_hint: [user as u8; 4],
         created_at: time(NOW),
         expires_at: time(NOW + 30 * 24 * 60 * 60),
+        last_used_at: Some(time(NOW)),
+        client: Some(WebSessionClient::new(
+            &format!("Device {user}"),
+            Ipv4Addr::new(192, 0, 2, user as u8).into(),
+        )),
     }
 }
 

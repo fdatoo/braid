@@ -1,6 +1,7 @@
 //! Bounded generated write groups shared by differential and crash tests.
 
 use super::*;
+use std::net::{IpAddr, Ipv6Addr};
 
 /// One domain write in a generated durability group.
 #[derive(Debug, Clone, Copy)]
@@ -66,6 +67,21 @@ fn slot(user: u8, offset: u64) -> u64 {
     2_000 + u64::from(user) * 100 + offset
 }
 
+fn source(user: u8) -> IpAddr {
+    if user.is_multiple_of(2) {
+        Ipv4Addr::new(198, 51, 100, user).into()
+    } else {
+        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, u16::from(user)).into()
+    }
+}
+
+fn presentation(user: u8) -> PendingPasswordPresentation {
+    PendingPasswordPresentation {
+        source: source(user),
+        ..pending_presentation(slot(user, 5), user)
+    }
+}
+
 impl Write {
     /// Submits exactly one write through the database port and returns its
     /// acknowledged outbox position.
@@ -80,10 +96,13 @@ impl Write {
             Self::Claim => {
                 let session = session(1);
                 let hint = session.display_hint;
+                let client = session.client.clone();
                 let claim = db
                     .create_first_admin(request(2), setup_token(1), new_user(1), session)
                     .await?;
                 assert_eq!(claim.value.display_hint, hint);
+                assert_eq!(claim.value.client, Some(client));
+                assert_eq!(claim.value.last_used_at, Some(timestamp()));
                 claim.seq
             }
             Self::Invite(user) => {
@@ -107,18 +126,21 @@ impl Write {
                 .seq
             }
             Self::Begin(user) => {
-                let started =
-                    start_password(db, slot(user, 5), proof(user.into(), 1, 4, NOW + 30)).await?;
+                let mut password = proof(user.into(), 1, user, NOW + 30);
+                password.attempt = PasswordAttempt::new(login(user.into()), source(user));
+                let started = start_password(db, slot(user, 5), password).await?;
                 assert_eq!(started.value, PasswordStart::Pending);
                 started.seq
             }
             Self::Grant(user) => {
-                let session = session(user.into());
+                let mut session = session(user.into());
                 let hint = session.display_hint;
+                let device = format!("Member {user} browser");
+                session.client = WebSessionClient::new(&device, session.client.ip_address());
                 let grant = complete_password(
                     db,
                     request(slot(user, 2)),
-                    pending_presentation(slot(user, 5), 4),
+                    presentation(user),
                     PasswordFactor::PasswordOnly,
                     session,
                 )
@@ -130,6 +152,11 @@ impl Write {
                     );
                 };
                 assert_eq!(session.display_hint, hint);
+                assert_eq!(
+                    session.client,
+                    Some(WebSessionClient::new(&device, source(user)))
+                );
+                assert_eq!(session.last_used_at, Some(timestamp()));
                 grant.seq
             }
             Self::Disable(user) => {
@@ -190,7 +217,7 @@ pub async fn assert_state(actual: &impl Db, model: &impl Db) {
                 .unwrap(),
             "session {id}"
         );
-        let pending = pending_presentation(slot(id as u8, 5), 4);
+        let pending = presentation(id as u8);
         let context =
             |proof: PendingPasswordContext| (proof.user, proof.auth_version, proof.totp.is_some());
         assert_eq!(

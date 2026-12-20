@@ -3,7 +3,7 @@ use braid_db::{
     AuditAction, Db, DbError, InstanceRole, LoginKey, Mutation, NewPendingPassword, NewUser,
     NewWebSession, PageLimit, PageRequest, PasswordAttempt, PasswordCompletion, PasswordHash,
     PasswordProof, PasswordStart, PendingPasswordHash, PendingPasswordPresentation, Request,
-    SetupTokenHash, SignInAttempt, SignInOutcome, WebSessionHash,
+    SetupTokenHash, SignInAttempt, SignInOutcome, WebSessionClient, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Runtime};
@@ -43,6 +43,7 @@ fn new_session(n: u8) -> NewWebSession {
         id: session_id(n),
         hash: WebSessionHash::from_bytes([n; 32]),
         display_hint: [n; 4],
+        client: WebSessionClient::new("Test browser", Ipv4Addr::LOCALHOST.into()),
     }
 }
 
@@ -436,7 +437,7 @@ fn wa_5_revocation_during_confirmation_prevents_enrollment_and_plaintext() {
                         actor: Actor::User { user: self.user },
                         request: request(),
                     },
-                    self.user,
+                    session_id(1),
                     session_id(1),
                 );
                 assert!(matches!(

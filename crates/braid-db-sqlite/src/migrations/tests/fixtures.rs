@@ -7,6 +7,7 @@ use rusqlite::{params_from_iter, types::Value};
 use std::{collections::BTreeMap, sync::Mutex};
 
 mod v1;
+mod v2;
 
 const REGENERATE: &str = "scripts/schema-fixture.sh";
 const EPOCH: Timestamp = Timestamp::from_unix_micros(0);
@@ -15,7 +16,7 @@ const EPOCH: Timestamp = Timestamp::from_unix_micros(0);
 // Each hook maps the pre-migration rows to their expected post-migration form.
 // An intentional no-op hook asserts all rows are unchanged.
 type Expectation = fn(&mut Payload);
-const EXPECTATIONS: &[Expectation] = &[];
+const EXPECTATIONS: &[Expectation] = &[v2::expect_unknown_metadata];
 
 fn read_fixture(version: u32) -> [Vec<u8>; FILES.len()] {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -139,7 +140,21 @@ fn up_2_old_schema_rows_survive_to_head() {
                 .map_err(|error| TestCaseError::fail(causes(&error)))
         };
         match version {
-            1 => runner.run(&v1::cases(), |input| run(&|tx| v1::populate(tx, &input))),
+            1 => runner
+                .run(&v1::cases(), |input| run(&|tx| v1::populate(tx, &input)))
+                .map_err(|error| error.to_string()),
+            2 => runner
+                .run(
+                    &(
+                        v1::cases(),
+                        any::<bool>(),
+                        prop_oneof![Just(""), Just("Mobile browser")],
+                    ),
+                    |(input, historical_activity, device)| {
+                        run(&|tx| v2::populate(tx, &input, historical_activity, device))
+                    },
+                )
+                .map_err(|error| error.to_string()),
             _ => panic!("v{version} needs an old-schema row generator"),
         }
         .unwrap_or_else(|error| panic!("v{version} to head: {error}"));
@@ -191,6 +206,129 @@ async fn verify_upgrade(
         )));
     }
     compare_payload(&payload(&open_files(&directory)?, latest)?, &state.1)
+}
+
+fn seed_historical_sessions(
+    conn: &Connection,
+) -> (braid_types::UserId, [braid_types::WebSessionId; 3]) {
+    use braid_types::{UserId, WebSessionId};
+
+    let owner = UserId::from_timestamp(EPOCH, [1; 10]).unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, admin) VALUES (?1, 'historical', 1)",
+        [owner.as_bytes()],
+    )
+    .unwrap();
+    let ids = [1, 2, 3].map(|n| WebSessionId::from_timestamp(EPOCH, [n; 10]).unwrap());
+    for (id, expiry, revoked) in [
+        (ids[0], i64::MAX, None),
+        (ids[1], i64::MAX, Some(0)),
+        (ids[2], 1, None),
+    ] {
+        conn.execute(
+            "INSERT INTO web_sessions (id, user_id, digest, display_hint, created_at, expires_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+            (id.as_bytes(), owner.as_bytes(), [7_u8; 32], [1_u8; 4], expiry, revoked),
+        )
+        .unwrap();
+    }
+    (owner, ids)
+}
+
+#[test]
+fn up_1_session_metadata_upgrade_recovers_schema_one_on_either_side_of_commit() {
+    let (executor, rt, _) = fixture();
+    executor.block_on(async {
+        for boundary in 0..=1 {
+            let dir = tempfile::tempdir().unwrap();
+            copy_fixture(&rt, dir.path(), &read_fixture(1))
+                .await
+                .unwrap();
+            let db_dir = dir.path().join("db");
+            let before = {
+                let old = open_files(&db_dir).unwrap();
+                seed_historical_sessions(&old);
+                payload(&old, 1).unwrap()
+            };
+            run_child(dir.path(), "crash-session-metadata", boundary, 91);
+            start(&rt, dir.path(), SCHEMA_ONE).await.unwrap();
+            let restored = open_files(&db_dir).unwrap();
+            assert_eq!(payload(&restored, 1).unwrap(), before);
+            assert!(
+                restored
+                    .prepare("SELECT last_used_at FROM web_sessions")
+                    .is_err()
+            );
+            drop(restored);
+            verify_upgrade(&rt, dir.path(), 1, REGISTRY, EXPECTATIONS)
+                .await
+                .unwrap();
+        }
+    });
+}
+
+#[test]
+fn up_3_historical_sessions_keep_their_authority_and_report_unknown_metadata() {
+    use braid_db::{PageLimit, PageRequest, WebSessionHash};
+
+    let (executor, rt, dir) = fixture();
+    executor.block_on(async {
+        copy_fixture(&rt, dir.path(), &read_fixture(1))
+            .await
+            .unwrap();
+        let (owner, [active, revoked, expired]) =
+            seed_historical_sessions(&open_files(&dir.path().join("db")).unwrap());
+        let db = crate::SqliteDb::open(&rt, dir.path()).await.unwrap();
+        let list = async || {
+            db.list_web_sessions(
+                owner,
+                PageRequest {
+                    after: None,
+                    limit: PageLimit::new(10).unwrap(),
+                },
+            )
+            .await
+            .unwrap()
+            .items
+        };
+        let rows = list().await;
+        assert_eq!(rows.len(), 1);
+        let session = &rows[0];
+        assert_eq!(session.id, active);
+        assert_eq!(session.display_hint, [1; 4]);
+        assert_eq!(session.created_at, EPOCH);
+        assert_eq!(session.expires_at.as_unix_micros(), i64::MAX);
+        assert_eq!(session.client, None);
+        assert_eq!(session.last_used_at, None);
+        let hash = WebSessionHash::from_bytes([7; 32]);
+        for id in [revoked, expired] {
+            assert!(db.lookup_web_session(id, &hash).await.unwrap().is_none());
+        }
+        let bad_hash = WebSessionHash::from_bytes([9; 32]);
+        assert!(
+            db.lookup_web_session(active, &bad_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(list().await, rows);
+        assert_eq!(
+            db.lookup_web_session(active, &hash)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            owner
+        );
+        let updated = &list().await[0];
+        assert!(
+            updated
+                .last_used_at
+                .is_some_and(|observed| observed > EPOCH)
+        );
+        assert_eq!(updated.client, None);
+        assert_eq!(updated.expires_at, session.expires_at);
+    });
 }
 
 fn open_files(db: &Path) -> Result<Connection, DbError> {

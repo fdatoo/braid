@@ -177,7 +177,7 @@ fn shared_conformance_recovers_vfs_cut() {
     let executor = Executor::new().unwrap();
     let rt = executor.handle();
     let seed = std::env::var("BRAID_SEED").unwrap_or_else(|_| "42".into());
-    for family in ["sequential", "concurrent", "lifecycle"] {
+    for family in ["sequential", "concurrent", "lifecycle", "sessions"] {
         let invoke = |destination: Option<&Path>| -> Output {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child
@@ -217,7 +217,7 @@ fn shared_conformance_recovers_vfs_cut() {
             let db = SqliteDb::open_with_clock(&rt, recovered.path(), clock)
                 .await
                 .unwrap();
-            assert_eq!(db.schema_version().await.unwrap(), 1);
+            assert_eq!(db.schema_version().await.unwrap(), 2);
             assert_eq!(
                 conformance::crash_checkpoint_view(&db).await,
                 String::from_utf8(expected).unwrap(),
@@ -240,7 +240,7 @@ fn conformance_child() {
     let destination = std::env::var_os("BRAID_VFS_CUT").map(PathBuf::from);
     let fault = match family.as_str() {
         "sequential" => Fault::WriteError,
-        "concurrent" | "lifecycle" => Fault::LoseUnsynced,
+        "concurrent" | "lifecycle" | "sessions" => Fault::LoseUnsynced,
         _ => panic!("unknown conformance family {family}"),
     };
     let plan = destination
@@ -289,31 +289,44 @@ fn conformance_child() {
                 )
                 .await
             }
-            "lifecycle" => {
-                let model = RefCell::new(None);
-                if plan.is_some() {
-                    conformance::credential_lifecycle_with_checkpoint(
-                        rt,
-                        async |clock| MemDb::new(clock),
-                        async |db, _| {
-                            let state = conformance::crash_checkpoint_view(db).await;
-                            model.replace(Some(state));
-                        },
-                    )
-                    .await;
-                }
-                conformance::credential_lifecycle_with_checkpoint(
-                    rt,
-                    async |clock| fixture.open(clock).await,
-                    async |db, time| {
-                        if let Some(plan) = &plan {
-                            let expected = model.take().unwrap();
-                            assert_eq!(conformance::crash_checkpoint_view(db).await, expected);
-                            plan.arm(&fixture, time, expected).await;
+            "lifecycle" | "sessions" => {
+                macro_rules! run_lifecycle {
+                    ($test:ident) => {{
+                        let model = RefCell::new(None);
+                        if plan.is_some() {
+                            conformance::$test(
+                                rt,
+                                async |clock| MemDb::new(clock),
+                                async |db, _| {
+                                    model.replace(Some(
+                                        conformance::crash_checkpoint_view(db).await,
+                                    ));
+                                },
+                            )
+                            .await;
                         }
-                    },
-                )
-                .await;
+                        conformance::$test(
+                            rt,
+                            async |clock| fixture.open(clock).await,
+                            async |db, time| {
+                                if let Some(plan) = &plan {
+                                    let expected = model.take().unwrap();
+                                    assert_eq!(
+                                        conformance::crash_checkpoint_view(db).await,
+                                        expected
+                                    );
+                                    plan.arm(&fixture, time, expected).await;
+                                }
+                            },
+                        )
+                        .await;
+                    }};
+                }
+                if family == "lifecycle" {
+                    run_lifecycle!(credential_lifecycle_with_checkpoint);
+                } else {
+                    run_lifecycle!(web_session_lifecycle_with_checkpoint);
+                }
             }
             _ => unreachable!(),
         }

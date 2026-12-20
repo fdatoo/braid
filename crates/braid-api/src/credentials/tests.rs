@@ -1,7 +1,7 @@
 use super::*;
 use braid_db::{
     IssuedCredential, Mutation, NewUser, NewWebSession, PageLimit, PageRequest, PasswordHash,
-    Request, SetupTokenHash, WebSession,
+    Request, SetupTokenHash, WebSession, WebSessionClient,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration, Runtime};
@@ -277,7 +277,8 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
                 &client,
             )
             .unwrap();
-            let expires_at = WebSession::for_grant(id, now, [0; 4]).unwrap().expires_at;
+            let expires_at = WebSession::expiry_for_grant(now).unwrap();
+            let device = WebSessionClient::new("Test browser", "192.0.2.10".parse().unwrap());
             let cookie = mint(
                 CredentialKind::WebSession,
                 CredentialSubject::Account(user),
@@ -308,6 +309,7 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
                     id,
                     hash: WebSessionHash::from_bytes(*cookie.stored().digest().as_bytes()),
                     display_hint: cookie.stored().metadata().display_hint,
+                    client: device.clone(),
                 },
             )
             .await
@@ -317,10 +319,15 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
                 limit: PageLimit::new(10).unwrap(),
             };
             let listed = db.list_web_sessions(user, page()).await.unwrap();
+            let debug = format!("{listed:?}");
+            let digest = cookie.stored().digest().as_bytes();
+            assert!(!debug.contains(cookie.bearer()));
+            assert!(!debug.contains(&hex::encode(digest)));
+            assert!(!debug.contains(&format!("{digest:?}")));
             assert_eq!(
                 listed.items,
                 [
-                    WebSession::for_grant(id, now, cookie.stored().metadata().display_hint)
+                    WebSession::for_grant(id, now, cookie.stored().metadata().display_hint, device)
                         .unwrap()
                 ]
             );
@@ -341,7 +348,7 @@ fn check_web_session_after_authority_loss(loss: AuthorityLoss) {
                     };
                     match loss {
                         AuthorityLoss::SessionRevoked => {
-                            writer.revoke_web_session(mutation, user, id).await
+                            writer.revoke_web_session(mutation, id, id).await
                         }
                         AuthorityLoss::AccountDisabled => writer.disable_user(mutation, user).await,
                     }

@@ -85,6 +85,14 @@ pub(super) fn cases() -> impl Strategy<Value = Case> {
 }
 
 pub(super) fn populate(tx: &Transaction<'_>, case: &Case) -> Result<(), DbError> {
+    populate_with_session_columns(tx, case, |_, _, _| None)
+}
+
+pub(super) fn populate_with_session_columns(
+    tx: &Transaction<'_>,
+    case: &Case,
+    session_column: impl Fn(&str, bool, i64) -> Option<Value>,
+) -> Result<(), DbError> {
     let mut covered: Vec<_> = TABLES.iter().map(|name| format!("main.{name}")).collect();
     covered.sort();
     if user_tables(tx).map_err(storage)? != covered {
@@ -113,6 +121,11 @@ pub(super) fn populate(tx: &Transaction<'_>, case: &Case) -> Result<(), DbError>
             // can vary independently of those constraints.
             for (filled, sample) in [(false, &case.sparse), (true, &case.populated)] {
                 write_row(tx, "main", table, singleton, |column| {
+                    if table == "web_sessions"
+                        && let Some(value) = session_column(&column.name, filled, sample.number)
+                    {
+                        return value;
+                    }
                     if (table, column.name.as_str()) == ("passkeys", "id") {
                         let len = if case.empty_passkey == Some(filled) {
                             0

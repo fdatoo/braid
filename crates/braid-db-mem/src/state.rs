@@ -128,12 +128,12 @@ impl State {
         if self.sessions.contains_key(&session.id) {
             return Err(DbError::Conflict);
         }
-        let meta = WebSession::for_grant(session.id, now, session.display_hint)?;
+        let meta = WebSession::for_grant(session.id, now, session.display_hint, session.client)?;
         self.sessions.insert(
             session.id,
             Session {
                 user,
-                meta,
+                meta: meta.clone(),
                 hash: session.hash.into(),
                 revoked: false,
             },
@@ -179,10 +179,28 @@ impl State {
         }))
     }
 
+    pub fn require_live_session(
+        &self,
+        user: UserId,
+        current: WebSessionId,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        if self
+            .sessions
+            .get(&current)
+            .is_some_and(|session| session.user == user && session.live_at(now))
+            && self.accounts.get(&user).is_some_and(Account::enabled)
+        {
+            Ok(())
+        } else {
+            Err(DbError::NotFound)
+        }
+    }
+
     pub fn grant_password(
         &mut self,
         completion: PasswordCompletion,
-        session: NewWebSession,
+        mut session: NewWebSession,
         now: Timestamp,
     ) -> Result<(UserId, WebSession), DbError> {
         let PasswordCompletion { pending, factor } = completion;
@@ -204,6 +222,7 @@ impl State {
             (PasswordFactor::RecoveryCode(code), Some(totp)) => totp.spend_recovery(&code)?,
             _ => return Err(DbError::AuthenticationRejected),
         }
+        session.client = session.client.with_verified_source(attempt.source());
         let granted = self.grant_session(user, session, now)?;
         // Preserve the reservation until expiry, as for an explicit revoke.
         self.pending_passwords

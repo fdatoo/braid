@@ -6,7 +6,7 @@ use crate::{
     http::{Verified, Verifier, VerifyRequest},
 };
 use braid_authz::Principal;
-use braid_db::{Db, InstanceRole, NewWebSession, WebSession, WebSessionHash};
+use braid_db::{Db, InstanceRole, NewWebSession, WebSession, WebSessionClient, WebSessionHash};
 use braid_rt::{Clock, Rng};
 use braid_types::{Actor, ErrorCode, Timestamp, UserId, WebSessionId};
 use hmac::{Hmac, KeyInit, Mac};
@@ -50,17 +50,20 @@ impl SessionCookies {
     }
 
     /// Prepares an opaque bearer and separate selector before a domain write.
-    /// Pass only [`PreparedWebSession::grant`] to that write.
-    pub fn prepare(self, user: UserId, rt: &(impl Clock + Rng)) -> io::Result<PreparedWebSession> {
+    /// Supply client metadata from trusted ingress, such as
+    /// [`crate::RequestMetadata::web_session_client`]. Pass only
+    /// [`PreparedWebSession::grant`] to the domain write.
+    pub fn prepare(
+        self,
+        user: UserId,
+        client: WebSessionClient,
+        rt: &(impl Clock + Rng),
+    ) -> io::Result<PreparedWebSession> {
         let now = rt.now();
         let mut entropy = [0; 10];
         rt.fill_bytes(&mut entropy)?;
         let id = WebSessionId::from_timestamp(now, entropy).map_err(io::Error::other)?;
-        // Only the expiry is needed before minting. The grant takes its
-        // display hint from the minted credential.
-        let expiry = WebSession::for_grant(id, now, [0; 4])
-            .map_err(io::Error::other)?
-            .expires_at;
+        let expiry = WebSession::expiry_for_grant(now).map_err(io::Error::other)?;
         let secret = mint(
             CredentialKind::WebSession,
             CredentialSubject::Account(user),
@@ -71,6 +74,7 @@ impl SessionCookies {
             id,
             secret,
             cookies: self,
+            client,
         })
     }
 
@@ -107,22 +111,28 @@ pub struct PreparedWebSession {
     id: WebSessionId,
     secret: MintedCredential,
     cookies: SessionCookies,
+    client: WebSessionClient,
 }
 
 impl PreparedWebSession {
-    /// Selector and digest for the existing atomic grant operation.
+    /// Selector, digest and client metadata for the atomic grant operation.
     pub fn grant(&self) -> NewWebSession {
         NewWebSession {
             id: self.id,
             hash: WebSessionHash::from_bytes(*self.secret.stored().digest().as_bytes()),
             display_hint: self.secret.stored().metadata().display_hint,
+            client: self.client.clone(),
         }
     }
 
     /// Publishes the cookie and the browser-readable CSRF token. Call only
     /// with the session returned by a successful commit of this grant.
     /// The committed expiry is authoritative, and `now` samples response time.
-    pub fn issue(self, committed: WebSession, now: Timestamp) -> Result<SessionHeaders, ErrorCode> {
+    pub fn issue(
+        self,
+        committed: &WebSession,
+        now: Timestamp,
+    ) -> Result<SessionHeaders, ErrorCode> {
         if committed.id != self.id {
             return Err(ErrorCode::Internal);
         }
@@ -155,7 +165,7 @@ pub struct SessionHeaders {
 
 impl SessionHeaders {
     /// Writes a session issue or clear response, which must not be cached.
-    pub(super) fn apply(self, headers: &mut HeaderMap) {
+    pub(crate) fn apply(self, headers: &mut HeaderMap) {
         headers.append(header::SET_COOKIE, self.cookie);
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if let Some(csrf) = self.csrf {

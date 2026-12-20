@@ -5,14 +5,15 @@ mod wire;
 
 use crate::{
     credentials::{self, CredentialKind, CredentialSubject, MintedCredential},
+    http::{PreparedWebSession, SessionCookies, SessionHeaders},
     identity::{PASSWORD_SALT_BYTES, Password, hash_with_salt},
 };
 use braid_db::{
-    Db, DbError, IssuedCredential, NewUser, NewWebSession, PasswordHash, Request, SetupTokenHash,
-    WebSession, WebSessionHash,
+    Db, DbError, IssuedCredential, NewUser, PasswordHash, Request, SetupTokenHash, WebSession,
+    WebSessionClient,
 };
 use braid_rt::{Clock, Rng};
-use braid_types::{InvalidId, UserId, WebSessionId};
+use braid_types::{ErrorCode, InvalidId, Timestamp, UserId};
 use http::{Uri, uri::PathAndQuery};
 use std::{
     error::Error,
@@ -158,18 +159,29 @@ impl Drop for HashLease {
 #[derive(Default)]
 pub struct FirstRunSetup {
     hashing: Arc<AtomicBool>,
+    cookies: SessionCookies,
 }
 
 impl FirstRunSetup {
+    /// Uses the instance's browser cookie policy. The default requires HTTPS.
+    pub fn new(cookies: SessionCookies) -> Self {
+        Self {
+            cookies,
+            ..Self::default()
+        }
+    }
+
     /// Handles an already-authorized `SetupComplete` action. Hashing starts
     /// only after a live token check. The writer rejects rotations or other
-    /// claims that won the race. The session bearer is returned only on commit.
+    /// claims that won the race. Supply client metadata from trusted ingress.
+    /// Only a successful claim can be used to issue session headers.
     pub async fn claim(
         &self,
         db: &impl Db,
         runtime: &(impl Clock + Rng),
         hasher: &impl SetupPasswordHasher,
         request: Request,
+        client: WebSessionClient,
         body: SetupClaimBody,
     ) -> Result<FirstAdminGrant, SetupError> {
         let SetupClaimBody {
@@ -197,37 +209,23 @@ impl FirstRunSetup {
             .fill_bytes(&mut entropy)
             .map_err(SetupError::Entropy)?;
         let user = UserId::from_timestamp(now, entropy).map_err(SetupError::Identifier)?;
-        runtime
-            .fill_bytes(&mut entropy)
-            .map_err(SetupError::Entropy)?;
-        let selector =
-            WebSessionId::from_timestamp(now, entropy).map_err(SetupError::Identifier)?;
-        let expected_expiry = WebSession::for_grant(selector, now, [0; 4])?.expires_at;
-        let credential = credentials::mint(
-            CredentialKind::WebSession,
-            CredentialSubject::Account(user),
-            Some(expected_expiry),
-            runtime,
-        )
-        .map_err(SetupError::Entropy)?;
+        let prepared = self
+            .cookies
+            .prepare(user, client, runtime)
+            .map_err(SetupError::SessionPreparation)?;
         let account = NewUser {
             id: user,
             username,
             email,
             password,
         };
-        let session = NewWebSession {
-            id: selector,
-            hash: WebSessionHash::from_bytes(*credential.stored().digest().as_bytes()),
-            display_hint: credential.stored().metadata().display_hint,
-        };
         match db
-            .create_first_admin(request, token.0, account, session)
+            .create_first_admin(request, token.0, account, prepared.grant())
             .await
         {
             Ok(committed) => Ok(FirstAdminGrant {
                 session: committed.value,
-                credential,
+                prepared,
             }),
             Err(DbError::AuthenticationRejected) => {
                 // The first claim is irreversible; distinguish a stale token
@@ -240,22 +238,22 @@ impl FirstRunSetup {
     }
 }
 
-/// A committed first-admin session. The bearer is for trusted cookie wiring
-/// only, not a serializable response body or log value.
+/// A committed first-admin session and its sealed browser credential.
 pub struct FirstAdminGrant {
     session: WebSession,
-    credential: MintedCredential,
+    prepared: PreparedWebSession,
 }
 
 impl FirstAdminGrant {
     /// Selector and lifetime committed by the Db writer.
-    pub fn session(&self) -> WebSession {
-        self.session
+    pub fn session(&self) -> &WebSession {
+        &self.session
     }
 
-    /// Secret half of the committed session credential.
-    pub fn bearer(&self) -> &str {
-        self.credential.bearer()
+    /// Issues opaque headers for the matching committed session. Pass the
+    /// response time, not the time when the hash or claim was prepared.
+    pub fn issue(self, now: Timestamp) -> Result<SessionHeaders, ErrorCode> {
+        self.prepared.issue(&self.session, now)
     }
 }
 
@@ -279,6 +277,8 @@ pub enum SetupError {
     PasswordWorker(io::Error),
     /// The wall time cannot be encoded in a UUIDv7.
     Identifier(InvalidId),
+    /// Cookie preparation failed before the claim was submitted.
+    SessionPreparation(io::Error),
 }
 
 impl fmt::Display for SetupError {
@@ -292,6 +292,7 @@ impl fmt::Display for SetupError {
             Self::Entropy(_) => "setup entropy unavailable",
             Self::PasswordWorker(_) => "setup password worker failed",
             Self::Identifier(_) => "setup identifier time out of range",
+            Self::SessionPreparation(_) => "setup session could not be prepared",
         })
     }
 }
@@ -300,7 +301,9 @@ impl Error for SetupError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Database(source) => Some(source),
-            Self::Entropy(source) | Self::PasswordWorker(source) => Some(source),
+            Self::Entropy(source)
+            | Self::PasswordWorker(source)
+            | Self::SessionPreparation(source) => Some(source),
             Self::Identifier(source) => Some(source),
             Self::NotFound | Self::TokenRejected | Self::Busy | Self::InvalidOrigin => None,
         }

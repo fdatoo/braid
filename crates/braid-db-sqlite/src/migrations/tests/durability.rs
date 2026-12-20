@@ -242,7 +242,7 @@ fn up_1_filesystem_cuts_recover_both_registries() {
         for scenario in ["bootstrap", "upgrade", "rearm", "recovery", "recovery-resumed"] {
             let dir = tempfile::tempdir().unwrap();
             if scenario != "bootstrap" {
-                start(&rt, dir.path(), REGISTRY).await.unwrap();
+                start(&rt, dir.path(), SCHEMA_ONE).await.unwrap();
                 seed(&dir.path().join(DB));
             }
             if scenario.starts_with("recovery") {
@@ -256,7 +256,7 @@ fn up_1_filesystem_cuts_recover_both_registries() {
             let model = Arc::new(Mutex::new(Model::at(dir.path())));
             let tapped = Arc::clone(&model);
             let registry = if scenario == "bootstrap" || scenario.starts_with("recovery") {
-                REGISTRY
+                SCHEMA_ONE
             } else {
                 TEST_REGISTRY
             };
@@ -319,7 +319,7 @@ fn up_1_filesystem_cuts_recover_both_registries() {
 }
 
 async fn replay_bootstrap(rt: &TokioRuntime, image: &Image, cut: &str) {
-    for registry in [REGISTRY, BOOTSTRAP_REGISTRY] {
+    for registry in [SCHEMA_ONE, BOOTSTRAP_REGISTRY] {
         let dir = tempfile::tempdir().unwrap();
         image.materialize(rt, dir.path()).await;
         start(rt, dir.path(), registry)
@@ -340,7 +340,7 @@ async fn replay_bootstrap(rt: &TokioRuntime, image: &Image, cut: &str) {
 async fn replay_both(rt: &TokioRuntime, image: &Image, cut: &str) {
     let old = tempfile::tempdir().unwrap();
     image.materialize(rt, old.path()).await;
-    let old_version = match start(rt, old.path(), REGISTRY).await {
+    let old_version = match start(rt, old.path(), SCHEMA_ONE).await {
         Ok(()) => 1,
         Err(error) => {
             let error = causes(&error);

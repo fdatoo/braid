@@ -2,7 +2,7 @@
 
 use braid_db::{
     AuditAction, AuditEntry, AuditResult, DbError, LoginKey, OutboxSeq, PageLimit, PasswordAttempt,
-    PasswordStatus, PasswordThrottle, Request, VerifiedTotpStep, WebSession,
+    PasswordStatus, PasswordThrottle, Request, VerifiedTotpStep, WebSession, WebSessionClient,
 };
 use braid_types::{Actor, BraidComponent, RequestId, Timestamp, UserId, WebSessionId};
 
@@ -71,14 +71,23 @@ fn storage_keys_and_page_sizes_have_checked_bounds() {
 fn web_session_grants_share_one_thirty_day_expiry() {
     let now = time(100);
     let id = WebSessionId::from_timestamp(now, [0; 10]).unwrap();
-    let session = WebSession::for_grant(id, now, [4; 4]).unwrap();
+    let client = WebSessionClient::new("Test browser", "192.0.2.10".parse().unwrap());
+    let session = WebSession::for_grant(id, now, [4; 4], client).unwrap();
     assert_eq!(session.display_hint, [4; 4]);
     assert_eq!(session.created_at, now);
     assert_eq!(session.expires_at, time(2_592_100));
     assert!(matches!(
-        WebSession::for_grant(id, Timestamp::from_unix_micros(i64::MAX), [4; 4]),
+        WebSession::expiry_for_grant(Timestamp::from_unix_micros(i64::MAX)),
         Err(DbError::InvalidInput),
     ));
+}
+
+#[test]
+fn web_session_device_description_is_bounded_utf8() {
+    let input = format!("\u{001b}{}🦀extra", "x".repeat(254));
+    let client = WebSessionClient::new(&input, "::ffff:192.0.2.1".parse().unwrap());
+    assert_eq!(client.device_description(), "x".repeat(254));
+    assert_eq!(client.ip_address(), std::net::Ipv4Addr::new(192, 0, 2, 1));
 }
 
 #[test]

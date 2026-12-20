@@ -219,6 +219,7 @@ async fn health(process: &Process, credentials: &Credentials, probe: Health) -> 
                 metadata: RequestMetadata {
                     id,
                     peer_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+                    device_description: None,
                     web_session: None,
                     idempotency_key: None,
                     if_match: None,

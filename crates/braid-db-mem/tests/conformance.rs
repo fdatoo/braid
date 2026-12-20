@@ -166,6 +166,15 @@ fn wa_5_enrollment_session_recheck() {
 }
 
 #[test]
+fn wa_5_web_session_lifecycle() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::wa_5_web_session_lifecycle(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
 fn ad_5_revoke_races_with_redemption() {
     let executor = Executor::new().unwrap();
     executor.block_on(conformance::ad_5_revoke_races_with_redemption(

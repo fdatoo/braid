@@ -7,7 +7,7 @@ use braid_authz::{Repository, RepositoryRole, RepositoryTarget, Target};
 use braid_db::{
     DbError, IssuedCredential, LoginKey, Mutation, NewUser, NewWebSession, PageLimit,
     PageRequest as DbPageRequest, PasswordHash, Request as DbRequest, SetupTokenHash,
-    WebSessionHash,
+    WebSessionClient, WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Runtime};
@@ -245,6 +245,7 @@ pub(super) fn request<'a>(
         metadata: RequestMetadata {
             id: db_request().id,
             peer_ip: "127.0.0.1".parse().unwrap(),
+            device_description: None,
             web_session: None,
             idempotency_key: None,
             if_match: None,
@@ -760,6 +761,7 @@ impl DatabaseFixture {
                     id: WebSessionId::from_timestamp(rt.now(), [2; 10]).unwrap(),
                     hash: WebSessionHash::from_bytes([3; 32]),
                     display_hint: [3; 4],
+                    client: WebSessionClient::new("Test browser", "192.0.2.10".parse().unwrap()),
                 },
             )
             .await
@@ -802,6 +804,8 @@ pub(super) struct ClaimedInstance;
 pub(super) struct InstanceEdit {
     seq: i64,
     session: Option<WebSessionId>,
+    device: String,
+    address: std::net::IpAddr,
 }
 
 // MemDb itself completes immediately. Yield at both I/O boundaries so the
@@ -871,9 +875,12 @@ pub(super) async fn invalidate_instance(
             DbError::Conflict => ErrorCode::Conflict,
             _ => ErrorCode::Internal,
         })?;
+    let client = request.metadata.web_session_client();
     Ok(InstanceEdit {
         seq: commit.seq.get(),
         session: request.metadata.web_session,
+        device: client.device_description().into(),
+        address: client.ip_address(),
     })
 }
 
@@ -916,7 +923,7 @@ fn wa_3_suspending_db_load_and_handler_share_the_injected_store() {
         assert_eq!(committed.actor, actor);
         assert_eq!(
             serde_json::from_slice::<Value>(response.json()).unwrap(),
-            json!({"seq": committed.seq.get(), "session": null})
+            json!({"seq": committed.seq.get(), "session": null, "device": "", "address": "127.0.0.1"})
         );
     });
     assert!(

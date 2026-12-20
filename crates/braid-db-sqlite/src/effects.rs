@@ -164,6 +164,7 @@ enum ActionRecord {
     SignedIn(UserId, WebSessionId),
     SignInDenied(#[serde(with = "MethodRecord")] SignInMethod),
     WebSessionRevoked(UserId, WebSessionId),
+    OtherWebSessionsRevoked(UserId, WebSessionId, u64),
     InstanceSettingsSet,
     FeatureFlagSet(String),
 }

@@ -8,7 +8,8 @@ use braid_db::{
     AccountStatus, Db, DbError, InstanceRole, IssuedCredential, LoginKey, Mutation,
     NewPendingPassword, NewUser, NewWebSession, PageLimit, PasswordAttempt, PasswordCompletion,
     PasswordFactor, PasswordHash, PasswordProof, PasswordStart, PendingPasswordHash, Request,
-    SetupTokenHash, SignInAttempt, SignInOutcome, SubscriberId, User, WebSession, WebSessionHash,
+    SetupTokenHash, SignInAttempt, SignInOutcome, SubscriberId, User, WebSession, WebSessionClient,
+    WebSessionHash,
 };
 use braid_outbox::Wake;
 use braid_rt::Clock;
@@ -79,9 +80,7 @@ impl Cookie {
     fn mint(process: &Process, account: Account) -> Result<Self, Violation> {
         let now = process.runtime.now();
         let id = WebSessionId::from_timestamp(now, [account.number(); 10]).unwrap();
-        let expires_at = WebSession::for_grant(id, now, [0; 4])
-            .map_err(fixture_error)?
-            .expires_at;
+        let expires_at = WebSession::expiry_for_grant(now).map_err(fixture_error)?;
         let secret = mint(
             CredentialKind::WebSession,
             CredentialSubject::Account(account.id()),
@@ -98,6 +97,7 @@ impl Cookie {
             id: self.id,
             hash: WebSessionHash::from_bytes(*stored.digest().as_bytes()),
             display_hint: stored.metadata().display_hint,
+            client: WebSessionClient::new("Simulated browser", "192.0.2.10".parse().unwrap()),
         }
     }
 }

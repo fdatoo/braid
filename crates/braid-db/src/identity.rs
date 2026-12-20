@@ -2,7 +2,7 @@
 
 use crate::DbError;
 use braid_types::{PendingPasswordId, RecoveryCodeId, Timestamp, UserId, WebSessionId};
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::Arc};
 use subtle::ConstantTimeEq;
 
 /// A login identifier keyed the same way for account lookup and throttling.
@@ -537,6 +537,48 @@ pub struct NewWebSession {
     pub hash: WebSessionHash,
     /// Non-unique display hint.
     pub display_hint: CredentialHint,
+    /// Client metadata captured by the authentication edge.
+    pub client: WebSessionClient,
+}
+
+/// Display-only client metadata recorded when a web session is granted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSessionClient {
+    device_description: Arc<str>,
+    ip_address: IpAddr,
+}
+
+impl WebSessionClient {
+    /// Maximum stored UTF-8 size of the device description.
+    pub const MAX_DEVICE_BYTES: usize = 256;
+
+    /// Bounds the untrusted device description and removes control characters.
+    /// Pass the trusted client IP resolved by the edge, not a header value.
+    pub fn new(device_description: &str, ip_address: IpAddr) -> Self {
+        let prefix =
+            &device_description[..device_description.floor_char_boundary(Self::MAX_DEVICE_BYTES)];
+        let description: String = prefix.chars().filter(|ch| !ch.is_control()).collect();
+        Self {
+            device_description: description.trim().into(),
+            ip_address: ip_address.to_canonical(),
+        }
+    }
+
+    /// Untrusted display text, possibly empty when no description was supplied.
+    pub fn device_description(&self) -> &str {
+        &self.device_description
+    }
+
+    /// Canonical client IP at creation, without a port.
+    pub fn ip_address(&self) -> IpAddr {
+        self.ip_address
+    }
+
+    /// Use the canonical source verified by the pending password grant.
+    pub fn with_verified_source(mut self, source: IpAddr) -> Self {
+        self.ip_address = source.to_canonical();
+        self
+    }
 }
 
 /// Input to an audited password completion or passkey sign-in. Neither
@@ -556,7 +598,7 @@ pub enum SignInAttempt<P> {
 
 /// Committed result of a sign-in. Only `Granted` is an
 /// authentication success, even when a denial's audit commit returned `Ok`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInOutcome {
     /// Credentials were accepted and a web session was granted.
     Granted(WebSession),
@@ -570,7 +612,7 @@ pub enum SignInOutcome {
 }
 
 /// Session metadata safe to list without returning credentials.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebSession {
     /// Public session identifier.
     pub id: WebSessionId,
@@ -580,25 +622,52 @@ pub struct WebSession {
     pub created_at: Timestamp,
     /// Exclusive expiry, 30 days from creation.
     pub expires_at: Timestamp,
+    /// Creation or the most recent persisted observation of successful use.
+    /// `None` means the session predates activity recording and has not been seen since.
+    pub last_used_at: Option<Timestamp>,
+    /// Client at creation. Historical sessions have no recorded client.
+    pub client: Option<WebSessionClient>,
 }
 
 impl WebSession {
-    /// Prepares session metadata for any M0 grant. Returns
-    /// [`DbError::InvalidInput`] if the 30-day expiry is unrepresentable.
+    /// Prepares session metadata for any M0 grant.
     pub fn for_grant(
         id: WebSessionId,
         now: Timestamp,
         display_hint: CredentialHint,
+        client: WebSessionClient,
     ) -> Result<Self, DbError> {
-        let expiry = now
-            .as_unix_micros()
-            .checked_add(30 * 24 * 60 * 60 * 1_000_000)
-            .ok_or(DbError::InvalidInput)?;
         Ok(Self {
             id,
             display_hint,
             created_at: now,
-            expires_at: Timestamp::from_unix_micros(expiry),
+            expires_at: Self::expiry_for_grant(now)?,
+            last_used_at: Some(now),
+            client: Some(client),
         })
+    }
+
+    /// Computes the exclusive grant expiry. Returns [`DbError::InvalidInput`]
+    /// if the 30-day expiry cannot be represented.
+    pub fn expiry_for_grant(now: Timestamp) -> Result<Timestamp, DbError> {
+        now.as_unix_micros()
+            .checked_add(30 * 24 * 60 * 60 * 1_000_000)
+            .map(Timestamp::from_unix_micros)
+            .ok_or(DbError::InvalidInput)
+    }
+
+    /// Record a first observation or refresh after five minutes. A backward
+    /// clock step cannot backdate activity before creation or the last use.
+    pub fn activity_due(
+        created_at: Timestamp,
+        last_used_at: Option<Timestamp>,
+        observed_at: Timestamp,
+    ) -> bool {
+        observed_at >= created_at
+            && last_used_at.is_none_or(|last| {
+                last.as_unix_micros()
+                    .checked_add(5 * 60 * 1_000_000)
+                    .is_some_and(|due| observed_at.as_unix_micros() >= due)
+            })
     }
 }

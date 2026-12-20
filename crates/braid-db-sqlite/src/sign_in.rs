@@ -4,8 +4,8 @@ use braid_db::{
     NewPendingPassword, NewWebSession, Page, PageRequest, PasswordAttempt, PasswordCompletion,
     PasswordFactor, PasswordProof, PasswordStart, PasswordStatus, PasswordThrottle,
     PendingPasswordContext, PendingPasswordHash, PendingPasswordMetadata,
-    PendingPasswordPresentation, Request, SignInAttempt, SignInMethod, SignInOutcome, WebSession,
-    WebSessionHash,
+    PendingPasswordPresentation, Request, SignInAttempt, SignInMethod, SignInOutcome, User,
+    WebSession, WebSessionClient, WebSessionHash,
 };
 use braid_types::{Actor, PendingPasswordId, Timestamp, UserId, WebSessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Type};
@@ -367,7 +367,7 @@ fn password_grant(
     now: Timestamp,
     request: Request,
     completion: PasswordCompletion,
-    session: NewWebSession,
+    mut session: NewWebSession,
 ) -> Result<Committed<WebSession>, DbError> {
     let PasswordCompletion { pending, factor } = completion;
     let (proof, last_step) = checked_pending_password(tx, now, &pending)?;
@@ -399,6 +399,7 @@ fn password_grant(
         }
         _ => return Err(DbError::AuthenticationRejected),
     }
+    session.client = session.client.with_verified_source(proof.attempt.source());
     let session = insert_session(tx, now, proof.user, session)?;
     // Keep both pending keys reserved through expiry, just as on revocation.
     let consumed = tx
@@ -483,25 +484,37 @@ pub(crate) fn insert_session(
     user: UserId,
     session: NewWebSession,
 ) -> Result<WebSession, DbError> {
-    let grant = WebSession::for_grant(session.id, now, session.display_hint)?;
+    let expires_at = WebSession::expiry_for_grant(now)?;
     let inserted = tx
         .execute(
-            "INSERT INTO web_sessions (id, user_id, digest, created_at, expires_at, display_hint)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO web_sessions (
+                 id, user_id, digest, created_at, expires_at, display_hint,
+                 last_used_at, device_description, ip_address
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?4, ?7, ?8) ON CONFLICT (id) DO NOTHING",
             params![
-                grant.id.as_bytes(),
+                session.id.as_bytes(),
                 user.as_bytes(),
                 session.hash.as_bytes(),
-                grant.created_at.as_unix_micros(),
-                grant.expires_at.as_unix_micros(),
-                grant.display_hint,
+                now.as_unix_micros(),
+                expires_at.as_unix_micros(),
+                session.display_hint,
+                session.client.device_description(),
+                session.client.ip_address().to_string(),
             ],
         )
         .map_err(storage)?;
     if inserted == 0 {
         return Err(DbError::Conflict);
     }
-    Ok(grant)
+    Ok(WebSession {
+        id: session.id,
+        display_hint: session.display_hint,
+        created_at: now,
+        expires_at,
+        last_used_at: Some(now),
+        client: Some(session.client),
+    })
 }
 
 pub(crate) fn lookup_session(
@@ -509,27 +522,61 @@ pub(crate) fn lookup_session(
     now: Timestamp,
     id: WebSessionId,
     hash: WebSessionHash,
-) -> Result<Option<braid_db::User>, DbError> {
+) -> Result<Option<(User, Timestamp, Option<Timestamp>)>, DbError> {
     let stored = tx
         .query_row(
-            "SELECT user_id, digest FROM web_sessions
+            "SELECT user_id, digest, created_at, last_used_at FROM web_sessions
              WHERE id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
             (id.as_bytes(), now.as_unix_micros()),
             |row| {
                 Ok((
                     sql::id(row, 0, UserId::from_bytes)?,
                     row.get::<_, [u8; 32]>(1)?,
+                    sql::timestamp(row, 2)?,
+                    sql::optional_timestamp(row, 3)?,
                 ))
             },
         )
         .optional()
         .map_err(storage)?;
     match stored {
-        Some((user, digest)) if hash.ct_eq(&WebSessionHash::from_bytes(digest)) => {
-            Ok(accounts::find_user(tx, user)?.filter(|user| user.status == AccountStatus::Enabled))
+        Some((user, digest, created_at, last_used_at))
+            if hash.ct_eq(&WebSessionHash::from_bytes(digest)) =>
+        {
+            Ok(accounts::find_user(tx, user)?
+                .filter(|user| user.status == AccountStatus::Enabled)
+                .map(|user| (user, created_at, last_used_at)))
         }
         _ => Ok(None),
     }
+}
+
+pub(crate) fn touch_session(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    id: WebSessionId,
+    last_used_at: Option<Timestamp>,
+    observed_at: Timestamp,
+) -> Result<(), DbError> {
+    if observed_at > now {
+        return Ok(());
+    }
+    // Compare with the lookup snapshot so a queued touch cannot overwrite a
+    // newer observation or apply after the credential has lost authority.
+    tx.execute(
+        "UPDATE web_sessions SET last_used_at = ?3
+         WHERE id = ?1 AND last_used_at IS ?2 AND revoked_at IS NULL
+         AND created_at <= ?3 AND expires_at > ?4
+         AND EXISTS (SELECT 1 FROM users WHERE users.id = web_sessions.user_id AND disabled = 0)",
+        (
+            id.as_bytes(),
+            last_used_at.map(Timestamp::as_unix_micros),
+            observed_at.as_unix_micros(),
+            now.as_unix_micros(),
+        ),
+    )
+    .map_err(storage)?;
+    Ok(())
 }
 
 pub(crate) fn list_sessions(
@@ -541,7 +588,8 @@ pub(crate) fn list_sessions(
     accounts::require_user(tx, user)?;
     let mut stmt = tx
         .prepare(
-            "SELECT id, created_at, expires_at, display_hint FROM web_sessions
+            "SELECT id, created_at, expires_at, display_hint, last_used_at,
+                    device_description, ip_address FROM web_sessions
              WHERE user_id = ?1 AND id > ?2 AND revoked_at IS NULL AND expires_at > ?3
              ORDER BY id LIMIT ?4",
         )
@@ -556,11 +604,32 @@ pub(crate) fn list_sessions(
                 sql::limit_plus_one(page.limit),
             ),
             |row| {
+                let client = match (
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ) {
+                    (None, None) => None,
+                    (Some(description), Some(ip)) => {
+                        let ip = ip.parse().map_err(|_| {
+                            sql::invalid_column(6, Type::Text, "invalid web session IP address")
+                        })?;
+                        Some(WebSessionClient::new(&description, ip))
+                    }
+                    _ => {
+                        return Err(sql::invalid_column(
+                            6,
+                            Type::Null,
+                            "incomplete web session client",
+                        ));
+                    }
+                };
                 Ok(WebSession {
                     id: sql::id(row, 0, WebSessionId::from_bytes)?,
                     created_at: sql::timestamp(row, 1)?,
                     expires_at: sql::timestamp(row, 2)?,
                     display_hint: row.get(3)?,
+                    last_used_at: sql::optional_timestamp(row, 4)?,
+                    client,
                 })
             },
         )
@@ -574,9 +643,10 @@ pub(crate) fn revoke_session(
     tx: &Transaction<'_>,
     now: Timestamp,
     mutation: Mutation,
-    user: UserId,
+    current: WebSessionId,
     id: WebSessionId,
 ) -> Result<Committed<()>, DbError> {
+    let user = session_owner(tx, now, &mutation.actor, current)?;
     let revoked = tx
         .execute(
             "UPDATE web_sessions SET revoked_at = ?3
@@ -594,4 +664,50 @@ pub(crate) fn revoke_session(
         AuditAction::WebSessionRevoked(user, id),
         (),
     )
+}
+
+pub(crate) fn revoke_other_sessions(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    mutation: Mutation,
+    current: WebSessionId,
+) -> Result<Committed<u64>, DbError> {
+    let user = session_owner(tx, now, &mutation.actor, current)?;
+    let revoked = tx
+        .execute(
+            "UPDATE web_sessions SET revoked_at = ?3
+             WHERE user_id = ?1 AND id != ?2 AND revoked_at IS NULL",
+            (user.as_bytes(), current.as_bytes(), now.as_unix_micros()),
+        )
+        .map_err(storage)? as u64;
+    effects::applied(
+        tx,
+        mutation,
+        now,
+        AuditAction::OtherWebSessionsRevoked(user, current, revoked),
+        revoked,
+    )
+}
+
+fn session_owner(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    actor: &Actor,
+    current: WebSessionId,
+) -> Result<UserId, DbError> {
+    let Actor::User { user } = *actor else {
+        return Err(DbError::NotFound);
+    };
+    let live: bool = tx
+        .query_row(
+            "SELECT EXISTS (
+             SELECT 1 FROM web_sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.id = ?1 AND u.id = ?2 AND s.revoked_at IS NULL AND s.expires_at > ?3
+             AND u.disabled = 0
+         )",
+            (current.as_bytes(), user.as_bytes(), now.as_unix_micros()),
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    live.then_some(user).ok_or(DbError::NotFound)
 }

@@ -107,6 +107,7 @@ fn session(id: u8) -> NewWebSession {
         id: session_id(id),
         hash: session_hash(id),
         display_hint: [id; 4],
+        client: WebSessionClient::new("Test browser", "192.0.2.10".parse().unwrap()),
     }
 }
 
@@ -197,6 +198,35 @@ fn step(step: u64, start: i64, end: i64) -> VerifiedTotpStep {
 
 fn authenticated(db: &MemDb, id: u8) -> Option<User> {
     run(db.lookup_web_session(session_id(id), &session_hash(id))).unwrap()
+}
+
+#[test]
+fn wa_5_bulk_web_session_revoke_rolls_back_at_commit() {
+    let (db, _) = claimed();
+    let proof = proof(&db, attempt("admin", "192.0.2.1"));
+    let source = proof.attempt.source();
+    assert_eq!(
+        run(db.begin_password_sign_in(request(), proof, pending(2)))
+            .unwrap()
+            .value,
+        PasswordStart::Pending
+    );
+    let grant = run(db.complete_password_sign_in(
+        request(),
+        completion(2, source, PasswordFactor::PasswordOnly, 2),
+    ))
+    .unwrap();
+    assert!(matches!(grant.value, SignInOutcome::Granted(_)));
+    let before = (audit(&db), log(&db));
+    db.fail_next_transaction().unwrap();
+    // A recent lookup must not consume the pending writer fault.
+    assert!(authenticated(&db, 1).is_some());
+    assert!(matches!(
+        run(db.revoke_other_web_sessions(mutation(), session_id(1))),
+        Err(DbError::Storage(_))
+    ));
+    assert_eq!((audit(&db), log(&db)), before);
+    assert!(authenticated(&db, 2).is_some());
 }
 
 fn check_denial(db: &MemDb, method: SignInMethod, position: i64, recorded_at: Timestamp) {
@@ -1047,7 +1077,7 @@ fn ad_6_disable_revokes_sessions_and_refuses_every_grant() {
         .unwrap()
         .value,
     ];
-    assert_eq!(denied, [SignInOutcome::Rejected; 4]);
+    assert_eq!(denied, [const { SignInOutcome::Rejected }; 4]);
     for id in [1, 2, 3] {
         assert!(authenticated(&db, id).is_none());
     }

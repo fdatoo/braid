@@ -4,7 +4,8 @@ use braid_db::{
     AccountStatus, AuditAction, AuditResult, Db, DbError, IssuedCredential, LoginKey, Mutation,
     NewPendingPassword, NewUser, NewWebSession, OutboxKind, PageLimit, PageRequest,
     PasswordAttempt, PasswordHash, PasswordProof, PasswordStatus, PendingPasswordHash,
-    PendingPasswordMetadata, Request, SetupTokenHash, SignInMethod, WebSessionHash,
+    PendingPasswordMetadata, Request, SetupTokenHash, SignInMethod, WebSessionClient,
+    WebSessionHash,
 };
 use braid_db_mem::MemDb;
 use braid_rt::{Clock, Duration, Runtime};
@@ -136,6 +137,7 @@ async fn provision(db: &MemDb) {
             id: WebSessionId::from_timestamp(Timestamp::from_unix_micros(0), [1; 10]).unwrap(),
             hash: WebSessionHash::from_bytes([1; 32]),
             display_hint: [1; 4],
+            client: WebSessionClient::new("Test browser", SOURCE),
         },
     )
     .await

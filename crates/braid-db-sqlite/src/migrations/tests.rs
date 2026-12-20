@@ -7,8 +7,9 @@ use std::process::Command;
 mod durability;
 mod fixtures;
 
-// M0 ships only version 1. These two future versions exercise ordered
-// upgrades across files without publishing artificial production migrations.
+static SCHEMA_ONE: &[Migration] = &[REGISTRY[0]];
+
+// These test-only steps exercise ordered upgrades across files.
 static TEST_REGISTRY: &[Migration] = &[
     REGISTRY[0],
     Migration {
@@ -112,7 +113,7 @@ fn up_3_each_schema_version_goes_directly_to_head() {
 
         for version in 1..=head(TEST_REGISTRY) {
             let dir = tempfile::tempdir().unwrap();
-            start(&rt, dir.path(), REGISTRY).await.unwrap();
+            start(&rt, dir.path(), SCHEMA_ONE).await.unwrap();
             seed(&dir.path().join("db"));
             start(&rt, dir.path(), &TEST_REGISTRY[..version as usize])
                 .await
@@ -134,7 +135,7 @@ fn up_1_restart_after_each_durable_boundary() {
                     continue;
                 }
                 let dir = tempfile::tempdir().unwrap();
-                start(&rt, dir.path(), REGISTRY).await.unwrap();
+                start(&rt, dir.path(), SCHEMA_ONE).await.unwrap();
                 let database_dir = dir.path().join("db");
                 seed(&database_dir);
                 run_child(dir.path(), "crash", boundary, 91);
@@ -173,7 +174,7 @@ const CRASH_BOUNDARIES: &[Stage<'static>] = &[
 fn up_1_failure_restores_all_files_and_reports_original_cause() {
     let (executor, rt, dir) = fixture();
     executor.block_on(async {
-        start(&rt, dir.path(), REGISTRY).await.unwrap();
+        start(&rt, dir.path(), SCHEMA_ONE).await.unwrap();
         let database_dir = dir.path().join("db");
         run_child(dir.path(), "seed-old-wal", 0, 91);
         for schema in FILES {
@@ -206,7 +207,7 @@ fn up_1_failure_restores_all_files_and_reports_original_cause() {
 fn up_1_corrupt_search_snapshot_never_authorizes_migration() {
     let (executor, rt, dir) = fixture();
     executor.block_on(async {
-        start(&rt, dir.path(), REGISTRY).await.unwrap();
+        start(&rt, dir.path(), SCHEMA_ONE).await.unwrap();
         let database_dir = dir.path().join("db");
         let meta = database_dir.join("meta.db");
         let contents = file_bytes(&rt, &meta).await;
@@ -288,7 +289,7 @@ fn up_1_bootstrap_recovers_before_and_after_initial_commit() {
             let dir = tempfile::tempdir().unwrap();
             run_child(dir.path(), "crash-bootstrap", boundary, 91);
             run_child(dir.path(), "old", 0, 0);
-            assert!(plan(&rt, dir.path()).await.unwrap().is_empty());
+            assert_eq!(plan(&rt, dir.path()).await.unwrap()[0].version, 2);
         }
     });
 }
@@ -297,7 +298,7 @@ fn up_1_bootstrap_recovers_before_and_after_initial_commit() {
 fn up_3_rejects_non_contiguous_history_without_mutating_database() {
     let (executor, rt, dir) = fixture();
     executor.block_on(async {
-        start(&rt, dir.path(), REGISTRY).await.unwrap();
+        start(&rt, dir.path(), SCHEMA_ONE).await.unwrap();
         let meta = dir.path().join("db/meta.db");
         Connection::open(&meta)
             .unwrap()
@@ -358,12 +359,12 @@ fn up_1_unmarked_development_version_one_is_refused_without_writes() {
 }
 
 #[test]
-fn up_1_supported_version_one_reopens_without_pending_migrations() {
+fn up_1_supported_head_reopens_without_pending_migrations() {
     let (executor, rt, dir) = fixture();
     executor.block_on(async {
         start(&rt, dir.path(), REGISTRY).await.unwrap();
         let db = crate::SqliteDb::open(&rt, dir.path()).await.unwrap();
-        assert_eq!(db.schema_version().await.unwrap(), 1);
+        assert_eq!(db.schema_version().await.unwrap(), head(REGISTRY));
         assert!(plan(&rt, dir.path()).await.unwrap().is_empty());
         assert!(!db.is_claimed().await.unwrap());
     });
@@ -419,12 +420,13 @@ fn migration_child() {
     executor.block_on(async {
         match action.as_str() {
             "old" => {
-                let db = crate::SqliteDb::open(&rt, path).await.unwrap();
-                assert_eq!(db.schema_version().await.unwrap(), 1);
-                assert!(!db.is_claimed().await.unwrap());
+                start(&rt, path, SCHEMA_ONE).await.unwrap();
+                let conn = Connection::open(path.join("db/meta.db")).unwrap();
+                assert_eq!(schema_version(&conn).unwrap(), 1);
+                assert!(!crate::accounts::is_claimed(&conn).unwrap());
             }
             "old-refuses-completed" => {
-                let result = crate::SqliteDb::open(&rt, path).await;
+                let result = start(&rt, path, SCHEMA_ONE).await;
                 let Err(error) = result else {
                     panic!("old binary accepted completed newer schema");
                 };
@@ -452,18 +454,22 @@ fn migration_child() {
                 conn.execute_batch(
                     "PRAGMA journal_mode = WAL;
                      PRAGMA wal_autocheckpoint = 0;
-                     INSERT INTO schema_migrations VALUES (2, 0);",
+                     INSERT INTO schema_migrations VALUES (3, 0);",
                 )
                 .unwrap();
                 std::process::exit(91);
             }
-            "crash" => {
+            "crash" | "crash-session-metadata" => {
                 let boundary: usize = std::env::var("BRAID_MIGRATION_BOUNDARY")
                     .unwrap()
                     .parse()
                     .unwrap();
-                let target = CRASH_BOUNDARIES[boundary];
-                let result = prepare(&rt, path, rt.now(), TEST_REGISTRY, move |stage| {
+                let (target, registry) = if action == "crash" {
+                    (CRASH_BOUNDARIES[boundary], TEST_REGISTRY)
+                } else {
+                    ([Stage::Applied(2), Stage::Committed(2)][boundary], REGISTRY)
+                };
+                let result = prepare(&rt, path, rt.now(), registry, move |stage| {
                     if matches!(target, Stage::Restored(_)) && stage == Stage::Verified {
                         return Err(problem("force restore before crash"));
                     }
@@ -481,7 +487,7 @@ fn migration_child() {
                     "1" => Stage::Committed(1),
                     _ => unreachable!(),
                 };
-                let result = prepare(&rt, path, rt.now(), REGISTRY, move |stage| {
+                let result = prepare(&rt, path, rt.now(), SCHEMA_ONE, move |stage| {
                     if stage == target {
                         std::process::exit(91);
                     }
@@ -491,7 +497,7 @@ fn migration_child() {
                 panic!("bootstrap did not reach crash boundary: {result:?}");
             }
             "crash-recovery" => {
-                let result = prepare(&rt, path, rt.now(), REGISTRY, |stage| {
+                let result = prepare(&rt, path, rt.now(), SCHEMA_ONE, |stage| {
                     if matches!(stage, Stage::Filesystem(FsEdge::Renamed { .. })) {
                         std::process::exit(91);
                     }
