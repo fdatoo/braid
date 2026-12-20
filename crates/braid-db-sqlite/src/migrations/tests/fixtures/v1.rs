@@ -26,8 +26,9 @@ const TABLES: &[&str] = &[
 #[derive(Clone, Debug)]
 pub(super) struct Sample {
     bytes: [u8; 32],
-    text: String,
+    text: [String; 11],
     number: i64,
+    expiry: i64,
     nullable: [bool; 4],
 }
 
@@ -38,14 +39,20 @@ fn sample() -> impl Strategy<Value = Sample> {
         prop::collection::vec(any::<char>(), 0..16).prop_map(|chars| chars.into_iter().collect()),
     ];
     let integer = prop_oneof![Just(i64::MIN), Just(i64::MAX), any::<i64>()];
-    (any::<[u8; 32]>(), text, integer, any::<[bool; 4]>()).prop_map(
-        |(bytes, text, number, nullable)| Sample {
+    (
+        any::<[u8; 32]>(),
+        prop::array::uniform11(text),
+        integer.clone(),
+        integer,
+        any::<[bool; 4]>(),
+    )
+        .prop_map(|(bytes, text, number, expiry, nullable)| Sample {
             bytes,
             text,
             number,
+            expiry,
             nullable,
-        },
-    )
+        })
 }
 
 #[derive(Debug)]
@@ -118,7 +125,16 @@ pub(super) fn populate(tx: &Transaction<'_>, case: &Case) -> Result<(), DbError>
                         }
                         return Value::Blob(id);
                     }
-                    sample.value(table, column, filled)
+                    let mut value = sample.value(table, column, filled);
+                    // Only disambiguate an actual collision on a text primary key.
+                    if filled
+                        && matches!(table, "login_keys" | "feature_flags" | "outbox_subscribers")
+                        && let Value::Text(text) = &mut value
+                        && case.sparse.value(table, column, false) == Value::Text(text.clone())
+                    {
+                        text.push('!');
+                    }
+                    value
                 })?;
             }
         }
@@ -156,9 +172,6 @@ impl Sample {
             ("settings_instance", "ssh_port") => {
                 optional(filled, Value::Integer(1 + n.rem_euclid(65535)))
             }
-            ("pending_password_sign_ins", "auth_version") => {
-                Value::Integer(n.max(1).saturating_add(1))
-            }
             (_, "version" | "auth_version") => {
                 optional(filled || !column.nullable, Value::Integer(n.max(1)))
             }
@@ -169,14 +182,13 @@ impl Sample {
             }
             ("password_throttles", "paused_until") => optional(!filled, Value::Integer(n)),
             ("web_sessions", "created_at") => Value::Integer(n.min(i64::MAX - 1)),
-            ("web_sessions", "expires_at") => Value::Integer(n.saturating_add(1)),
+            ("web_sessions", "expires_at") => Value::Integer(self.expiry.max(n.saturating_add(1))),
             ("outbox_retention", "pruned_through") => Value::Integer(n.max(0)),
             (_, "seq") => Value::Integer(1 + i64::from(slot)),
             // Old SQLite admits blanks and opaque bytes, even where current
             // domain constructors or serializers could not produce them.
-            ("users", "username") if !filled => Value::Text(String::new()),
             ("users", "email") if !self.nullable[0] => Value::Null,
-            ("users", "email") => Value::Text(self.text.clone()),
+            ("users", "email") => Value::Text(self.text[0].clone()),
             ("pending_password_sign_ins", "revoked_at") => {
                 optional(self.nullable[1], Value::Integer(n))
             }
@@ -185,7 +197,22 @@ impl Sample {
             _ if !filled && column.nullable => Value::Null,
             _ => match column.kind.as_str() {
                 "INTEGER" => Value::Integer(n),
-                "TEXT" => Value::Text(format!("{slot}:{}:{name}", self.text)),
+                "TEXT" => {
+                    let index = match (table, name) {
+                        ("users", "username") => 1,
+                        ("login_keys", "login") => 2,
+                        ("credentials", "password_phc") => 3,
+                        ("password_throttles", "login") => 4,
+                        ("pending_password_sign_ins", "login") => 5,
+                        ("settings_instance", "public_url") => 6,
+                        ("settings_instance", "ssh_host") => 7,
+                        ("settings_instance", "content_origin") => 8,
+                        ("feature_flags", "name") => 9,
+                        ("outbox_subscribers", "subscriber") => 10,
+                        _ => panic!("unhandled schema 1 text column {table}.{name}"),
+                    };
+                    Value::Text(self.text[index].clone())
+                }
                 "BLOB" => Value::Blob(self.bytes[..usize::from(self.bytes[31] % 33)].to_vec()),
                 kind => panic!("unsupported schema 1 column {table}.{name} ({kind})"),
             },
@@ -207,8 +234,9 @@ fn up_2_schema_one_generator_exercises_uncoupled_historical_values() {
     let tx = db.transaction().unwrap();
     let sample = Sample {
         bytes: [0; 32],
-        text: "historical".into(),
+        text: Default::default(),
         number: 0,
+        expiry: 99,
         nullable: [true, false, true, false],
     };
     populate(
@@ -227,6 +255,15 @@ fn up_2_schema_one_generator_exercises_uncoupled_historical_values() {
         tx.query_row(
             "SELECT version IS NOT NULL AND public_url IS NOT NULL AND content_origin IS NULL
          FROM settings_instance",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    );
+    assert!(
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM login_keys WHERE login = '')
+         AND EXISTS(SELECT 1 FROM web_sessions WHERE expires_at - created_at = 99)",
             [],
             |row| row.get::<_, bool>(0),
         )
@@ -327,8 +364,9 @@ fn up_2_required_email_backfill_detects_old_nulls_and_preserves_existing_values(
             copy_fixture(&rt, data.path(), &files).await.unwrap();
             let sparse = Sample {
                 bytes: [0; 32],
-                text: "old email".into(),
+                text: std::array::from_fn(|_| "old email".into()),
                 number: 0,
+                expiry: 1,
                 nullable: [false; 4],
             };
             let populated = Sample {
