@@ -34,12 +34,20 @@ pub fn groups(seed: u64) -> Vec<Vec<Write>> {
     let mut random = Seed(seed);
     let mut groups = vec![vec![Write::RotateSetup, Write::Claim, Write::Invite(2)]];
     for user in 2..=5 {
-        let mut writes = vec![Write::Redeem(user), Write::Begin(user), Write::Grant(user)];
+        let mut writes = vec![Write::Redeem(user), Write::Begin(user)];
+        if user != 2 {
+            writes.push(Write::Grant(user));
+        }
         if user < 5 {
             writes.insert(random.pick(writes.len() + 1), Write::Invite(user + 1));
         }
         if user > 2 && (user == 3 || random.pick(2) == 0) {
             writes.insert(random.pick(writes.len() + 1), Write::Disable(user - 1));
+        }
+        // Leave one live continuation across a commit boundary. Complete it
+        // before the next group can disable the account.
+        if user == 3 {
+            writes.insert(0, Write::Grant(2));
         }
         groups.push(writes);
     }
@@ -54,11 +62,14 @@ pub fn flag_name(group: u8) -> String {
     format!("durability-group-{group}")
 }
 
+fn slot(user: u8, offset: u64) -> u64 {
+    2_000 + u64::from(user) * 100 + offset
+}
+
 impl Write {
     /// Submits exactly one write through the database port and returns its
     /// acknowledged outbox position.
     pub async fn run(self, db: &impl Db) -> Result<OutboxSeq, DbError> {
-        let slot = |user: u8, offset| 2_000 + u64::from(user) * 100 + offset;
         let selector = |user| InviteSelector([user; 16]);
         Ok(match self {
             Self::RotateSetup => {
@@ -179,6 +190,34 @@ pub async fn assert_state(actual: &impl Db, model: &impl Db) {
                 .unwrap(),
             "session {id}"
         );
+        let pending = pending_presentation(slot(id as u8, 5), 4);
+        let context =
+            |proof: PendingPasswordContext| (proof.user, proof.auth_version, proof.totp.is_some());
+        assert_eq!(
+            actual
+                .lookup_pending_password(&pending)
+                .await
+                .unwrap()
+                .map(context),
+            model
+                .lookup_pending_password(&pending)
+                .await
+                .unwrap()
+                .map(context),
+            "pending credential for user {id}"
+        );
+        match (
+            actual
+                .list_pending_passwords(user_id(id), page(None, 10))
+                .await,
+            model
+                .list_pending_passwords(user_id(id), page(None, 10))
+                .await,
+        ) {
+            (Ok(actual), Ok(model)) => assert_eq!(actual, model, "continuations for user {id}"),
+            (Err(DbError::NotFound), Err(DbError::NotFound)) => {}
+            (actual, model) => panic!("continuations for user {id}: {actual:?} vs {model:?}"),
+        }
         match (
             actual.list_web_sessions(user_id(id), page(None, 10)).await,
             model.list_web_sessions(user_id(id), page(None, 10)).await,
