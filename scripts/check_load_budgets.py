@@ -167,9 +167,14 @@ def _extract_base(repo, base_sha):
 
 def check_git(repo, event_ref, event_before, head, current_path):
     """Compare the working tree budget file with its base in git history."""
+    checked_out = _run_git(repo, ["rev-parse", "--verify", "HEAD"])
+    if checked_out.returncode or checked_out.stdout.strip() != head:
+        raise BudgetError("checkout does not match the pushed revision")
     current = load_budgets(current_path)
     if event_ref == MAIN_REF:
-        if not event_before or set(event_before) == {"0"}:
+        if not event_before:
+            raise BudgetError("missing previous main revision")
+        if event_before == "0" * 40:
             print("load budgets: first introduction, current file validated")
             return 0
         base_sha = event_before

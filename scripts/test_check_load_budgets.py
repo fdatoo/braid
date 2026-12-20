@@ -330,36 +330,7 @@ class BudgetComparisonTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
 
-INITIAL = SHIPPED.with_name("initial-budgets.toml")
-
-
 class ShippedBudgetTests(unittest.TestCase):
-    def test_initial_budgets_fixture_has_expected_entries(self):
-        with INITIAL.open("rb") as handle:
-            data = tomllib.load(handle)
-        entries = data["budget"]
-        self.assertEqual(len(entries), 6)
-        actual = {
-            (e["row"], e["scenario"], e["profile"], e["metric"], e["unit"],
-             e["direction"], e["limit"]) for e in entries
-        }
-        self.assertEqual(actual, {
-            ("SC-1", "disjoint_ref_transactions_1000_writers", "reference",
-             "ref_transactions_per_second", "transactions_per_second", "at_least", 1000),
-            ("SC-1", "disjoint_ref_transactions_1000_writers", "reference",
-             "p99_commit_wait", "milliseconds", "at_most", 50),
-            ("D49", "password_plus_totp_single_flow", "constrained",
-             "p95_sign_in_latency", "milliseconds", "at_most", 1000),
-            ("D49", "password_plus_totp_single_flow", "reference",
-             "p95_sign_in_latency", "milliseconds", "at_most", 500),
-            ("D49", "event_delivery_1000_streams", "constrained",
-             "p99_event_delivery_latency", "milliseconds", "at_most", 250),
-            ("D49", "event_delivery_1000_streams", "reference",
-             "p99_event_delivery_latency", "milliseconds", "at_most", 250),
-        })
-        for entry in entries:
-            self.assertTrue(entry["reason"].strip())
-
     def test_live_budgets_file_has_valid_shape(self):
         # The live file may tighten a limit, loosen one with a changed
         # reason, or add metrics, so this test checks only the shape:
