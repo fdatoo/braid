@@ -209,14 +209,13 @@ class BudgetComparisonTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing budget", result.stderr)
 
-    def test_added_budget_fails(self):
+    def test_new_metric_passes_without_dropping_old_ones(self):
         current = canonical_entries()
         extra = copy.deepcopy(current[0])
         extra["profile"] = "constrained"
         current.append(extra)
         result = run_checker(canonical_entries(), current)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("unexpected budget", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_renamed_metric_fails(self):
         current = copy.deepcopy(canonical_entries())
@@ -224,7 +223,6 @@ class BudgetComparisonTests(unittest.TestCase):
         result = run_checker(canonical_entries(), current)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing budget", result.stderr)
-        self.assertIn("unexpected budget", result.stderr)
 
     def test_direction_flip_fails(self):
         current = copy.deepcopy(canonical_entries())
@@ -363,6 +361,252 @@ class ShippedBudgetTests(unittest.TestCase):
         ))
         for entry in entries:
             self.assertTrue(entry["reason"].strip())
+
+
+def _git(repo, *arguments, check=True):
+    return subprocess.run(
+        ["git", *arguments], cwd=str(repo), capture_output=True, text=True, check=check
+    )
+
+
+def _init_repo(directory):
+    repo = Path(directory) / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Load Budget Tests")
+    _git(repo, "config", "user.email", "load-budgets@example.invalid")
+    return repo
+
+
+def _write_budgets(repo, entries):
+    budget_path = Path(repo) / "tests" / "load" / "budgets.toml"
+    budget_path.parent.mkdir(parents=True, exist_ok=True)
+    budget_path.write_text(render(entries), encoding="utf-8")
+
+
+def _commit_budgets(repo, entries, message):
+    _write_budgets(repo, entries)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _run_checker_git(repo, event_ref, event_before, head):
+    return subprocess.run(
+        [sys.executable, str(CHECKER),
+         "--current", str(Path(repo) / "tests" / "load" / "budgets.toml"),
+         "--repo", str(repo), "--event-ref", event_ref,
+         "--event-before", event_before, "--head", head],
+        capture_output=True, text=True,
+    )
+
+
+class GitHistoryTests(unittest.TestCase):
+    def _repo_with_base(self, directory):
+        repo = _init_repo(directory)
+        base_sha = _commit_budgets(repo, canonical_entries(), "Add load budgets")
+        return repo, base_sha
+
+    def _feature_with(self, repo, base_sha, entries):
+        _git(repo, "checkout", "-b", "feature")
+        feature_sha = _commit_budgets(repo, entries, "Change load budgets")
+        _git(repo, "update-ref", "refs/remotes/origin/main", base_sha)
+        return feature_sha
+
+    def test_branch_tightening_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            current = copy.deepcopy(canonical_entries())
+            find_entry(current, "reference", "p99_commit_wait")["limit"] = 40
+            feature_sha = self._feature_with(repo, base_sha, current)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_branch_loosening_without_changed_reason_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            current = copy.deepcopy(canonical_entries())
+            find_entry(current, "reference", "p99_commit_wait")["limit"] = 60
+            feature_sha = self._feature_with(repo, base_sha, current)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("p99_commit_wait", result.stderr)
+
+    def test_branch_loosening_with_changed_reason_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            current = copy.deepcopy(canonical_entries())
+            entry = find_entry(current, "reference", "p99_commit_wait")
+            entry["limit"] = 60
+            entry["reason"] = "Measured headroom on the reference profile allows 60 ms."
+            feature_sha = self._feature_with(repo, base_sha, current)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_branch_new_metric_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            current = canonical_entries()
+            extra = copy.deepcopy(current[0])
+            extra["profile"] = "constrained"
+            current.append(extra)
+            feature_sha = self._feature_with(repo, base_sha, current)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_branch_deletion_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            feature_sha = self._feature_with(repo, base_sha, canonical_entries()[:-1])
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing budget", result.stderr)
+
+    def test_branch_compares_against_merge_base_not_main_tip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            _git(repo, "checkout", "-b", "feature")
+            feature_entries = copy.deepcopy(canonical_entries())
+            find_entry(feature_entries, "reference", "p99_commit_wait")["limit"] = 45
+            feature_sha = _commit_budgets(repo, feature_entries, "Loosen from base")
+            _git(repo, "checkout", "main")
+            main_entries = copy.deepcopy(canonical_entries())
+            find_entry(main_entries, "reference", "p99_commit_wait")["limit"] = 40
+            main_sha = _commit_budgets(repo, main_entries, "Tighten on main")
+            _git(repo, "checkout", "feature")
+            _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
+            result = _run_checker_git(repo, "refs/heads/feature", "", feature_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_main_push_compares_against_event_before(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            current = copy.deepcopy(canonical_entries())
+            find_entry(current, "reference", "p99_commit_wait")["limit"] = 60
+            head_sha = _commit_budgets(repo, current, "Loosen on main")
+            result = _run_checker_git(repo, "refs/heads/main", base_sha, head_sha)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_main_push_loosening_with_changed_reason_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            current = copy.deepcopy(canonical_entries())
+            entry = find_entry(current, "reference", "p99_commit_wait")
+            entry["limit"] = 60
+            entry["reason"] = "Measured headroom on the reference profile allows 60 ms."
+            head_sha = _commit_budgets(repo, current, "Loosen on main")
+            result = _run_checker_git(repo, "refs/heads/main", base_sha, head_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_first_introduction_validates_current_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = _init_repo(directory)
+            (repo / "README.md").write_text("Braid\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "Initial commit")
+            base_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            head_sha = _commit_budgets(repo, canonical_entries(), "Add load budgets")
+            result = _run_checker_git(repo, "refs/heads/main", base_sha, head_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_first_introduction_with_zero_before_validates_current_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = _init_repo(directory)
+            head_sha = _commit_budgets(repo, canonical_entries(), "Add load budgets")
+            result = _run_checker_git(repo, "refs/heads/main", "0" * 40, head_sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unavailable_base_revision_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, _base_sha = self._repo_with_base(directory)
+            head_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            result = _run_checker_git(repo, "refs/heads/main", "1" * 40, head_sha)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_deleted_current_file_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha = self._repo_with_base(directory)
+            current = copy.deepcopy(canonical_entries())
+            find_entry(current, "reference", "p99_commit_wait")["limit"] = 40
+            head_sha = _commit_budgets(repo, current, "Tighten on main")
+            (Path(repo) / "tests" / "load" / "budgets.toml").unlink()
+            result = _run_checker_git(repo, "refs/heads/main", base_sha, head_sha)
+            self.assertNotEqual(result.returncode, 0)
+
+
+WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+JUSTFILE = Path(__file__).resolve().parent.parent / "Justfile"
+
+
+def _step_block(text, name):
+    start = text.index(f"- name: {name}")
+    following = text.find("\n      - ", start + 1)
+    return text[start:] if following == -1 else text[start:following]
+
+
+def _run_blocks(text):
+    lines = text.splitlines()
+    blocks = []
+    index = 0
+    while index < len(lines):
+        if lines[index].strip() == "run: |":
+            indent = len(lines[index]) - len(lines[index].lstrip())
+            block = []
+            index += 1
+            while index < len(lines) and (
+                not lines[index].strip()
+                or len(lines[index]) - len(lines[index].lstrip()) > indent
+            ):
+                block.append(lines[index])
+                index += 1
+            blocks.append(block)
+        else:
+            index += 1
+    return blocks
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_suites_matrix_has_load_constrained(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("- suite: LOAD-constrained", workflow)
+        self.assertIn("recipe: load-constrained", workflow)
+
+    def test_just_step_and_pending_warning_preserved(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn('run: just "$RECIPE"', workflow)
+        justfile = JUSTFILE.read_text(encoding="utf-8")
+        self.assertIn(
+            '_pending-suite "LOAD-constrained" "No constrained load suite is wired (BRA-52, BRA-59)."',
+            justfile,
+        )
+
+    def test_comparison_step_guarded_and_env_based(self):
+        block = _step_block(WORKFLOW.read_text(encoding="utf-8"), "Compare load budgets")
+        self.assertIn("if: matrix.suite == 'LOAD-constrained'", block)
+        self.assertIn("EVENT_BEFORE: ${{ github.event.before }}", block)
+        self.assertIn("EVENT_REF: ${{ github.ref }}", block)
+        self.assertIn("HEAD_SHA: ${{ github.sha }}", block)
+        self.assertIn("--event-ref \"$EVENT_REF\"", block)
+        self.assertIn("--event-before \"$EVENT_BEFORE\"", block)
+        self.assertIn("--head \"$HEAD_SHA\"", block)
+
+    def test_full_history_checkout_only_for_load_constrained(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("fetch-depth: 0"), 1)
+        block = _step_block(
+            workflow, "Checkout full history for load budget comparison"
+        )
+        self.assertIn("if: matrix.suite == 'LOAD-constrained'", block)
+        self.assertIn("fetch-depth: 0", block)
+
+    def test_run_blocks_do_not_interpolate_untrusted_refs(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        for block in _run_blocks(workflow):
+            for line in block:
+                self.assertNotIn("${{", line)
+        for line in workflow.splitlines():
+            if line.strip().startswith("run:") and not line.strip().startswith("run: |"):
+                self.assertNotIn("${{", line)
 
 
 if __name__ == "__main__":
