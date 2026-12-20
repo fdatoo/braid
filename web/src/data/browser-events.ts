@@ -70,15 +70,18 @@ export function createBrowserEventTransport(
   return {
     open(stream: EventStream<BrowserEvent>) {
       let streamId: string | undefined;
-      let handshakeId: string | undefined;
       let seen: bigint | undefined;
       let pending: Array<"account"> | undefined = accountTopics(stream.topics);
       let sent: Array<"account"> | undefined;
       let posting = false;
       let finished = false;
       let connectedSignaled = false;
-      // Frames that arrive before the initial topics POST is accepted. The
-      // server holds its cursor until then, but a chunk can still carry them.
+      // While the initial topics POST is in flight the reader pauses after
+      // the greeting chunk, so queued frames only ever come from that one
+      // chunk instead of accumulating without bound.
+      let initialPending = false;
+      let initialDone: Promise<void> | undefined;
+      let resolveInitial: (() => void) | undefined;
       let queued: Array<{ id: string; numeric: bigint; event: "change" | "refetch"; payload: Record<string, unknown> }> = [];
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
@@ -106,6 +109,7 @@ export function createBrowserEventTransport(
         const topics = pending;
         pending = undefined;
         posting = true;
+        const isInitial = sent === undefined;
         let delivered = false;
         try {
           const token = options.csrfToken();
@@ -129,11 +133,11 @@ export function createBrowserEventTransport(
           delivered = true;
           // Signal connected only once the initial topics POST is accepted, so
           // repeated POST failures keep the backoff instead of resetting it.
-          if (!connectedSignaled && handshakeId !== undefined) {
+          if (!connectedSignaled) {
             connectedSignaled = true;
             const frames = queued;
             queued = [];
-            stream.connected(handshakeId);
+            stream.connected();
             for (const queuedFrame of frames) {
               if (queuedFrame.event === "change") {
                 handleChange(queuedFrame.id, queuedFrame.numeric, queuedFrame.payload);
@@ -147,6 +151,10 @@ export function createBrowserEventTransport(
           if (!stream.signal.aborted) fail();
         } finally {
           posting = false;
+          if (isInitial && initialPending) {
+            initialPending = false;
+            resolveInitial?.();
+          }
         }
         if (delivered && pending !== undefined && sent !== undefined && !sameTopics(pending, sent)) void flush();
       }
@@ -157,13 +165,18 @@ export function createBrowserEventTransport(
           return fail();
         }
         streamId = payload.stream_id;
-        handshakeId = id;
         seen = numeric;
+        // Adopt the handshake baseline now, before the initial topics POST:
+        // if the connection closes or the POST fails, the reconnect still
+        // resumes from this position instead of starting at the head.
+        stream.baseline(id);
         // A resume that starts anywhere other than the requested cursor has
         // lost continuity: drop the cached state and continue from the head.
         if (stream.lastEventId !== undefined && stream.lastEventId !== id) stream.gap(id);
-        // Connected is signaled from flush, after the initial topics POST
-        // is accepted; the handshake ID becomes the tab cursor there.
+        initialPending = true;
+        initialDone = new Promise<void>((resolve) => {
+          resolveInitial = resolve;
+        });
         void flush();
       }
 
@@ -269,6 +282,11 @@ export function createBrowserEventTransport(
               buffer = taken.rest;
               processFrame(taken.frame);
               if (finished || stream.signal.aborted) break;
+            }
+            // Do not read further chunks until the initial topics POST
+            // settles, so frames cannot pile up behind a pending POST.
+            if (!finished && !stream.signal.aborted && initialPending && initialDone) {
+              await initialDone;
             }
           }
         } catch {

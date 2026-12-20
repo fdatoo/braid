@@ -333,7 +333,8 @@ test("scoped topic registration shares the tab connection and resumes only the l
   const first = streams[0];
   expect(streams).toHaveLength(1);
   await vi.waitFor(() => expect(setTopics.mock.calls).toEqual([[["pull"]]]));
-  first.connected("11");
+  first.baseline("11");
+  first.connected();
   flush();
   expect(data.connectionState()).toBe("connected");
   first.event("12", ["pull"], 12);
@@ -413,6 +414,66 @@ test("browser transport keeps the handshake baseline across a disconnect and del
   expect(getHeaders).toEqual([undefined, "41"]);
 });
 
+test("a topics POST failure after the greeting still reconnects from the original handshake ID", async () => {
+  const streamId = "0194504a-0000-7000-8000-000000000001";
+  const account = "account:0194504a-0000-7000-8000-000000000002";
+  const frame = (id: number, event: string, data: unknown) =>
+    `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const streamFrame = (id: number) => frame(id, "stream", { stream_id: streamId });
+  const changeFrame = (id: number) =>
+    frame(id, "change", { resource_key: account, kind: "account_changed", sequence: String(id) });
+  const sseResponse = (chunks: string[]) => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      },
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream" } });
+  };
+  let firstControl!: ReadableStreamDefaultController<Uint8Array>;
+  const firstBody = new ReadableStream<Uint8Array>({ start(c) { firstControl = c; } });
+  let resolveFirstPost!: (value: Response) => void;
+  const firstPost = new Promise<Response>((resolve) => {
+    resolveFirstPost = resolve;
+  });
+  const getHeaders: Array<string | undefined> = [];
+  let gets = 0;
+  let posts = 0;
+  const eventFetch = async (request: Request) => {
+    if (request.method === "GET") {
+      gets++;
+      getHeaders.push(request.headers.get("Last-Event-ID") ?? undefined);
+      if (gets === 1) return new Response(firstBody, { headers: { "content-type": "text/event-stream" } });
+      return sseResponse([streamFrame(41), changeFrame(42)]);
+    }
+    posts++;
+    const body = JSON.parse(await request.text());
+    if (posts === 1) return firstPost;
+    return Response.json(body);
+  };
+  const transport = createBrowserEventTransport({ baseUrl: url, fetch: eventFetch, csrfToken: () => "token" });
+  const data = createDataLayer({
+    accountId: "alice", baseUrl: url, fetch: async () => Response.json({ ok: true }), transport,
+  });
+  onTestFinished(data.dispose);
+  const received: string[] = [];
+  function View() {
+    data.useTopic(() => "account", (event) => received.push(event.sequence));
+    return <div />;
+  }
+  renderInDom(() => <View />);
+  firstControl.enqueue(new TextEncoder().encode(streamFrame(41)));
+  await vi.waitFor(() => expect(posts).toBe(1));
+  expect(data.connectionState()).not.toBe("connected");
+  resolveFirstPost(Response.json(
+    { code: "unavailable", message: "Unavailable.", request_id: streamId },
+    { status: 500 },
+  ));
+  await vi.waitFor(() => expect(received).toEqual(["42"]), { timeout: 5000 });
+  expect(getHeaders).toEqual([undefined, "41"]);
+});
+
 test("browser transport does not signal connected when the initial topics POST fails, so repeated failures back off", async () => {
   const streamId = "0194504a-0000-7000-8000-000000000001";
   const sseResponse = (chunks: string[]) => {
@@ -476,7 +537,7 @@ test("browser offline stops the stream, and online resumes without adding a seco
   const data = createDataLayer({ accountId: "alice", transport: { open } });
   onTestFinished(() => { data.dispose(); online.mockRestore(); });
   const [first] = open.mock.calls[0];
-  first.connected("0");
+  first.connected();
   flush();
   expect(data.connectionState()).toBe("connected");
   online.mockReturnValue(false);

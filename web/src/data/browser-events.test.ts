@@ -65,6 +65,7 @@ function makeStream(topics: readonly string[], lastEventId?: string) {
     signal: controller.signal,
     lastEventId,
     topics,
+    baseline: vi.fn(),
     connected: vi.fn(),
     event: vi.fn(),
     gap: vi.fn(),
@@ -121,6 +122,28 @@ test("sends Last-Event-ID verbatim, posts initial topics after the stream frame,
   expect(post.url).toBe(`${BASE}/api/v1/events/${STREAM_ID}/topics`);
   expect(post.headers.get("X-CSRF-Token")).toBe("token-1");
   expect(postBodies).toEqual([{ topics: ["account"] }]);
+});
+
+test("the handshake baseline is reported immediately, before the initial topics POST resolves", async () => {
+  let resolvePost!: (value: Response) => void;
+  const pendingPost = new Promise<Response>((resolve) => {
+    resolvePost = resolve;
+  });
+  const { fetch } = capture(async (request) => {
+    if (request.method === "GET") return sseResponse([streamFrame(41), changeFrame(42)], false);
+    await readBody(request);
+    return pendingPost;
+  });
+  const transport = createBrowserEventTransport({ baseUrl: BASE, fetch, csrfToken: () => "token" });
+  const { stream } = makeStream(["account"]);
+  transport.open(stream);
+  await vi.waitFor(() => expect(stream.baseline).toHaveBeenCalledWith("41"));
+  expect(stream.connected).not.toHaveBeenCalled();
+  expect(stream.event).not.toHaveBeenCalled();
+  resolvePost(Response.json({ topics: ["account"] }));
+  await vi.waitFor(() => expect(stream.connected).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(stream.event).toHaveBeenCalledOnce());
+  expect(stream.event).toHaveBeenCalledWith("42", ["account"], expect.objectContaining({ sequence: "42" }));
 });
 
 test("a fresh open sends no Last-Event-ID and posts the account topic only when subscribed", async () => {
@@ -265,7 +288,8 @@ test("EOF after the initial topics POST disconnects", async () => {
   await vi.waitFor(() => expect(first.stream.connected).toHaveBeenCalledOnce());
   control.close();
   await vi.waitFor(() => expect(first.stream.disconnected).toHaveBeenCalledOnce());
-  expect(first.stream.connected).toHaveBeenCalledWith("2");
+  expect(first.stream.baseline).toHaveBeenCalledWith("2");
+  expect(first.stream.connected).toHaveBeenCalledOnce();
 });
 
 test("aborting mid-stream reports neither disconnected nor unauthorized", async () => {

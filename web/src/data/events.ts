@@ -6,9 +6,12 @@ export interface EventStream<Event> {
   signal: AbortSignal;
   lastEventId: string | undefined;
   topics: readonly string[];
-  /** The handshake SSE ID. It becomes the tab cursor, so a disconnect
-      before any event still reconnects from the handshake baseline. */
-  connected(id: string): void;
+  /** The handshake SSE ID. Adopt it as the tab cursor immediately, so a
+      disconnect or POST failure before any event still reconnects from the
+      handshake baseline. Does not change connection state or backoff. */
+  baseline(id: string): void;
+  /** The initial topics POST was accepted on this connection. */
+  connected(): void;
   event(id: string, topics: readonly string[], event: Event): void;
   gap(resumeFrom?: string): void;
   disconnected(): void;
@@ -106,9 +109,12 @@ export function createEvents<Event>(
         signal: attempt.controller.signal,
         lastEventId: cursor,
         topics: attempt.topics,
-        connected(id) {
+        baseline(id) {
           if (!current()) return;
           cursor = id;
+        },
+        connected() {
+          if (!current()) return;
           failures = 0;
           setConnectionState("connected");
           syncTopics();
