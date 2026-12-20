@@ -28,6 +28,7 @@ pub(super) struct Sample {
     bytes: [u8; 32],
     text: String,
     number: i64,
+    nullable: [bool; 4],
 }
 
 fn sample() -> impl Strategy<Value = Sample> {
@@ -37,30 +38,43 @@ fn sample() -> impl Strategy<Value = Sample> {
         prop::collection::vec(any::<char>(), 0..16).prop_map(|chars| chars.into_iter().collect()),
     ];
     let integer = prop_oneof![Just(i64::MIN), Just(i64::MAX), any::<i64>()];
-    (any::<[u8; 32]>(), text, integer).prop_map(|(bytes, text, number)| Sample {
-        bytes,
-        text,
-        number,
-    })
+    (any::<[u8; 32]>(), text, integer, any::<[bool; 4]>()).prop_map(
+        |(bytes, text, number, nullable)| Sample {
+            bytes,
+            text,
+            number,
+            nullable,
+        },
+    )
 }
 
 #[derive(Debug)]
 pub(super) struct Case {
     setup_token: bool,
     configured: bool,
+    content_origin: bool,
+    empty_passkey: Option<bool>,
     sparse: Sample,
     populated: Sample,
 }
 
 pub(super) fn cases() -> impl Strategy<Value = Case> {
-    (any::<bool>(), any::<bool>(), sample(), sample()).prop_map(
-        |(setup_token, configured, sparse, populated)| Case {
-            setup_token,
-            configured,
-            sparse,
-            populated,
-        },
+    (
+        any::<[bool; 3]>(),
+        any::<Option<bool>>(),
+        sample(),
+        sample(),
     )
+        .prop_map(
+            |([setup_token, configured, content_origin], empty_passkey, sparse, populated)| Case {
+                setup_token,
+                configured,
+                content_origin,
+                empty_passkey,
+                sparse,
+                populated,
+            },
+        )
 }
 
 pub(super) fn populate(tx: &Transaction<'_>, case: &Case) -> Result<(), DbError> {
@@ -71,14 +85,14 @@ pub(super) fn populate(tx: &Transaction<'_>, case: &Case) -> Result<(), DbError>
             "schema 1 fixture tables do not match the row generator",
         ));
     }
-    for table in TABLES {
-        let singleton = matches!(*table, "settings_instance" | "outbox_retention");
+    for &table in TABLES {
+        let singleton = matches!(table, "settings_instance" | "outbox_retention");
         if singleton {
             write_row(tx, "main", table, singleton, |column| {
-                let filled = if column.name.starts_with("setup_") {
-                    case.setup_token
-                } else {
-                    case.configured
+                let filled = match column.name.as_str() {
+                    "content_origin" => case.configured && case.content_origin,
+                    name if name.starts_with("setup_") => case.setup_token,
+                    _ => case.configured,
                 };
                 let sample = if filled {
                     &case.populated
@@ -88,9 +102,22 @@ pub(super) fn populate(tx: &Transaction<'_>, case: &Case) -> Result<(), DbError>
                 sample.value(table, column, filled)
             })?;
         } else {
-            // Every case has both sides of the old nullable relationships.
+            // Exercise both sides of coupled constraints. Uncoupled columns
+            // can vary independently of those constraints.
             for (filled, sample) in [(false, &case.sparse), (true, &case.populated)] {
                 write_row(tx, "main", table, singleton, |column| {
+                    if (table, column.name.as_str()) == ("passkeys", "id") {
+                        let len = if case.empty_passkey == Some(filled) {
+                            0
+                        } else {
+                            1 + usize::from(sample.bytes[0] % 32)
+                        };
+                        let mut id = sample.bytes[..len].to_vec();
+                        if let Some(first) = id.first_mut() {
+                            *first = u8::from(filled);
+                        }
+                        return Value::Blob(id);
+                    }
                     sample.value(table, column, filled)
                 })?;
             }
@@ -113,7 +140,6 @@ impl Sample {
         match (table, name) {
             ("users", "id") => blob(16, 0),
             ("passkeys", "user_id") if !filled => Value::Null,
-            ("passkeys", "id") => blob(2 + usize::from(self.bytes[0] % 31), 8),
             (_, "user_id") => blob(16, 0),
             ("spent_passkey_challenges", "id") => blob(32, 1),
             ("recovery_codes" | "pending_password_sign_ins" | "web_sessions", "id") => blob(16, 1),
@@ -149,6 +175,13 @@ impl Sample {
             // Old SQLite admits blanks and opaque bytes, even where current
             // domain constructors or serializers could not produce them.
             ("users", "username") if !filled => Value::Text(String::new()),
+            ("users", "email") if !self.nullable[0] => Value::Null,
+            ("users", "email") => Value::Text(self.text.clone()),
+            ("pending_password_sign_ins", "revoked_at") => {
+                optional(self.nullable[1], Value::Integer(n))
+            }
+            ("web_sessions", "revoked_at") => optional(self.nullable[2], Value::Integer(n)),
+            ("outbox", "action") => optional(self.nullable[3], Value::Blob(self.bytes.to_vec())),
             _ if !filled && column.nullable => Value::Null,
             _ => match column.kind.as_str() {
                 "INTEGER" => Value::Integer(n),
@@ -162,6 +195,58 @@ impl Sample {
 
 fn optional(present: bool, value: Value) -> Value {
     if present { value } else { Value::Null }
+}
+
+#[test]
+fn up_2_schema_one_generator_exercises_uncoupled_historical_values() {
+    let (executor, rt, dir) = fixture();
+    executor
+        .block_on(copy_fixture(&rt, dir.path(), &read_fixture(1)))
+        .unwrap();
+    let mut db = open_files(&dir.path().join("db")).unwrap();
+    let tx = db.transaction().unwrap();
+    let sample = Sample {
+        bytes: [0; 32],
+        text: "historical".into(),
+        number: 0,
+        nullable: [true, false, true, false],
+    };
+    populate(
+        &tx,
+        &Case {
+            setup_token: false,
+            configured: true,
+            content_origin: false,
+            empty_passkey: Some(true),
+            sparse: sample.clone(),
+            populated: sample,
+        },
+    )
+    .unwrap();
+    assert!(
+        tx.query_row(
+            "SELECT version IS NOT NULL AND public_url IS NOT NULL AND content_origin IS NULL
+         FROM settings_instance",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    );
+    let owner: Option<Vec<u8>> = tx
+        .query_row("SELECT user_id FROM passkeys WHERE id = x''", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(owner.is_some());
+    assert_eq!(
+        tx.query_row(
+            "SELECT count(*) FROM web_sessions WHERE revoked_at IS NOT NULL",
+            [],
+            |row| { row.get::<_, u32>(0) }
+        )
+        .unwrap(),
+        2
+    );
 }
 
 #[test]
@@ -240,10 +325,15 @@ fn up_2_required_email_backfill_detects_old_nulls_and_preserves_existing_values(
         ] {
             let data = tempfile::tempdir().unwrap();
             copy_fixture(&rt, data.path(), &files).await.unwrap();
-            let sample = Sample {
+            let sparse = Sample {
                 bytes: [0; 32],
                 text: "old email".into(),
                 number: 0,
+                nullable: [false; 4],
+            };
+            let populated = Sample {
+                nullable: [true; 4],
+                ..sparse.clone()
             };
             {
                 let mut db = open_files(&data.path().join("db")).unwrap();
@@ -253,8 +343,10 @@ fn up_2_required_email_backfill_detects_old_nulls_and_preserves_existing_values(
                     &Case {
                         setup_token: false,
                         configured: false,
-                        sparse: sample.clone(),
-                        populated: sample,
+                        content_origin: false,
+                        empty_passkey: None,
+                        sparse,
+                        populated,
                     },
                 )
                 .unwrap();
