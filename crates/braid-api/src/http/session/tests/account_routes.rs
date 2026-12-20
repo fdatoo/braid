@@ -338,6 +338,61 @@ async fn browser_routes(rt: &impl Runtime) {
 }
 
 #[test]
+fn ad_6_expiry_between_cookie_verification_and_revoke_returns_401() {
+    struct ExpireAfterVerification(TestWall, Timestamp);
+
+    impl Verifier for ExpireAfterVerification {
+        async fn verify(
+            &self,
+            db: &impl Db,
+            request: VerifyRequest<'_>,
+        ) -> Result<Verified, ErrorCode> {
+            let verified = SessionCookies::default().verify(db, request).await?;
+            self.0.set(self.1);
+            Ok(verified)
+        }
+    }
+
+    for seed in crate::simulation_seeds() {
+        simulate(seed, |rt| async move {
+            let wall = TestWall(Arc::new(AtomicI64::new(rt.now().as_unix_micros())));
+            let db = MemDb::new(wall.clone());
+            let (admin, current, prepared) = claim(&db, &rt, SessionCookies::default()).await;
+            let issued = issue(prepared, &current, wall.now());
+            let target = browser(&db, &rt, &wall, admin, login(), 10, "Other browser").await;
+            let before = (
+                db.list_audit(page()).await.unwrap(),
+                db.read_outbox(page()).await.unwrap(),
+            );
+            let server = Server::bind(
+                rt.clone(),
+                WEB_ADDR.parse().unwrap(),
+                db.clone(),
+                ExpireAfterVerification(wall, current.expires_at),
+            )
+            .await
+            .unwrap();
+            let addr = server.local_addr().unwrap();
+            let path = format!("{LIST}/{}", target.id);
+            let revoke = send(
+                &rt,
+                addr,
+                "DELETE",
+                &path,
+                Some(pair(&issued)),
+                Some(csrf(&issued)),
+            );
+            let Either::Right((reply, _)) = select(pin!(server.serve()), pin!(revoke)).await else {
+                panic!("server stopped before revocation");
+            };
+            reply.error(401, ErrorCode::Unauthenticated);
+            assert_eq!(db.list_audit(page()).await.unwrap(), before.0);
+            assert_eq!(db.read_outbox(page()).await.unwrap(), before.1);
+        });
+    }
+}
+
+#[test]
 fn dst_session_wire_owner_routes_and_ad_6_disabled_cookie() {
     for seed in crate::simulation_seeds() {
         simulate(seed, |rt| async move { browser_routes(&rt).await });

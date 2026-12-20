@@ -194,7 +194,7 @@ impl State {
         {
             Ok(())
         } else {
-            Err(DbError::NotFound)
+            Err(DbError::AuthenticationRejected)
         }
     }
 

@@ -709,5 +709,5 @@ fn session_owner(
             |row| row.get(0),
         )
         .map_err(storage)?;
-    live.then_some(user).ok_or(DbError::NotFound)
+    live.then_some(user).ok_or(DbError::AuthenticationRejected)
 }

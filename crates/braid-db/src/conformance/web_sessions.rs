@@ -157,7 +157,7 @@ pub async fn web_session_lifecycle_with_checkpoint<D: Db>(
     assert!(matches!(
         db.revoke_other_web_sessions(owner_action(8), admin.id)
             .await,
-        Err(DbError::NotFound)
+        Err(DbError::AuthenticationRejected)
     ));
     assert!(matches!(
         db.revoke_other_web_sessions(mutation(9), current).await,
@@ -172,11 +172,11 @@ pub async fn web_session_lifecycle_with_checkpoint<D: Db>(
         .unwrap();
     assert!(matches!(
         db.revoke_other_web_sessions(owner_action(11), first).await,
-        Err(DbError::NotFound)
+        Err(DbError::AuthenticationRejected)
     ));
     assert!(matches!(
         db.revoke_web_session(owner_action(12), first, other).await,
-        Err(DbError::NotFound)
+        Err(DbError::AuthenticationRejected)
     ));
     let bulk = db
         .revoke_other_web_sessions(owner_action(13), current)
@@ -235,7 +235,7 @@ pub async fn web_session_lifecycle_with_checkpoint<D: Db>(
     assert!(matches!(
         db.revoke_other_web_sessions(owner_action(14), current)
             .await,
-        Err(DbError::NotFound)
+        Err(DbError::AuthenticationRejected)
     ));
     assert!(outbox_since(&db, Some(bulk.seq)).await.is_empty());
 }

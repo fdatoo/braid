@@ -498,8 +498,8 @@ pub trait Db: Send + Sync {
     /// `current` is the authenticated cookie selector, not request input.
     /// Rechecks that it is live and belongs to the enabled actor when
     /// committing the revocation, audit and outbox rows. Missing, already
-    /// revoked and wrong-user targets, or an invalid current session, return
-    /// `NotFound`.
+    /// revoked and wrong-user targets return `NotFound`. An invalid current
+    /// session returns `AuthenticationRejected` before any target lookup.
     fn revoke_web_session(
         &self,
         mutation: Mutation,

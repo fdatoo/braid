@@ -146,7 +146,7 @@ pub(super) async fn revoke_other_web_sessions(
         .db
         .revoke_other_web_sessions(mutation(request), current_session(request)?)
         .await
-        .map_err(current_session_error)?;
+        .map_err(session_error)?;
     Ok(WebSessionRevocation {
         revoked: committed.value,
     })
@@ -163,7 +163,7 @@ pub(super) async fn sign_out(
         .db
         .revoke_web_session(mutation(request), current, current)
         .await
-        .map_err(current_session_error)?;
+        .map_err(session_error)?;
     Ok(WebSessionRevocation { revoked: 1 })
 }
 
@@ -196,16 +196,10 @@ fn mutation(request: &AuthorizedRequest<'_>) -> Mutation {
 
 fn session_error(error: DbError) -> ErrorCode {
     match error {
+        DbError::AuthenticationRejected => ErrorCode::Unauthenticated,
         DbError::NotFound => ErrorCode::NotFound,
         DbError::Storage(_) | DbError::CommitUnknown(_) => ErrorCode::Unavailable,
         _ => ErrorCode::Internal,
-    }
-}
-
-fn current_session_error(error: DbError) -> ErrorCode {
-    match error {
-        DbError::NotFound => ErrorCode::Unauthenticated,
-        other => session_error(other),
     }
 }
 
