@@ -21,17 +21,23 @@ The command runs two workloads independently on `rt-sim` with `MemDb` and
   cookie. Accepted snapshots supply the actor and principal to the
   production `GET /healthz` entry in `ROUTES`, using injected `Services`.
   Rejected cookies stop before dispatch, even though health is public.
+  Each phase also dispatches `GET /api/v1/account/sessions` for both
+  accounts with their own verified cookies, a `web_session` selector and a
+  page request. The checker decodes each response and requires exactly the
+  requester's own session, marked current, with no foreign session ID or
+  cookie secret in the body.
 
 The shell workload derives private account canaries from the verifier's
-actual `User` snapshots after checking their fixture owners. Each request
-checks any later snapshot and the actual health JSON against the client
-fixture's independently known viewer. Health is public and does not
-return account data. This checks the available credential and dispatch
-boundaries, not a private account route or an HTTP transport adapter.
-The account and session grants are fixtures at the DB boundary, and the
-subscriber's handler forwards their committed events to the simulator
-sink. Password and two-factor sign-in with crashes (BRA-58) still needs
-a separate workload.
+actual `User` snapshots after checking their fixture owners, and registers
+each session ID as a canary for its owner. Each request checks any later
+snapshot and the actual response JSON against the client fixture's
+independently known viewer. Health is public and does not return account
+data, while the session list is a private account route. This checks the
+available credential and dispatch boundaries, not an HTTP transport
+adapter. The account and session grants are fixtures at the DB boundary,
+and the subscriber's handler forwards their committed events to the
+simulator sink. Password and two-factor sign-in with crashes (BRA-58)
+still needs a separate workload.
 
 ## Write a workload
 

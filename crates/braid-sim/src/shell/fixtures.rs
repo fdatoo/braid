@@ -229,6 +229,7 @@ pub(super) async fn provision(process: &Process) -> Result<Credentials, Violatio
                 Violation::new("shell-fixture-authentication", format!("{account:?}"))
             })?;
         process.private_canary(account.id(), "account id", user.id.to_string().as_bytes());
+        process.private_canary(account.id(), "session id", cookie.id.to_string().as_bytes());
         process.private_canary(
             account.id(),
             "account login",

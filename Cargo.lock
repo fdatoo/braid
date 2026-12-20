@@ -378,6 +378,7 @@ dependencies = [
  "braid-types",
  "futures-util",
  "rt-sim",
+ "serde_json",
 ]
 
 [[package]]
