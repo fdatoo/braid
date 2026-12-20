@@ -334,6 +334,51 @@ fn replay(routes: &'static [Route]) {
                     cookies: crate::http::SessionCookies::default(),
                     allow_second_factor: true,
                 });
+                let account;
+                let enrollment_body;
+                let enrollment = if spec.secure_browser_write {
+                    account = db
+                        .lookup_login(&LoginKey::new("admin").unwrap())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .user;
+                    let session = crate::identity::totp::EnrollmentSession {
+                        account: &account,
+                        id: request.metadata.web_session.unwrap(),
+                    };
+                    let issuer = "Braid";
+                    if spec.request_type.is_some() {
+                        let (draft, provisioning) = totp
+                            .begin_enrollment(session, issuer, &rt)
+                            .unwrap()
+                            .unwrap();
+                        let app = totp_rs::Builder::new()
+                            .with_secret(
+                                totp_rs::Secret::try_from_base32(provisioning.manual_key())
+                                    .unwrap(),
+                            )
+                            .build()
+                            .unwrap();
+                        let seconds = u64::try_from(braid_rt::Clock::now(&rt).as_unix_micros())
+                            .unwrap()
+                            / 1_000_000;
+                        enrollment_body = serde_json::to_vec(&json!({
+                            "draft_id": hex::encode(draft.as_bytes()),
+                            "code": app.generate(seconds).to_string(),
+                        }))
+                        .unwrap();
+                        request.body = &enrollment_body;
+                    }
+                    Some(EnrollmentCall {
+                        service: &totp,
+                        session,
+                        issuer,
+                        rt: &rt,
+                    })
+                } else {
+                    None
+                };
                 let live = Live::new(Wake::default());
                 let _stream = if let Some(id) = request.context.param("stream_id") {
                     let id: RequestId = id.parse().unwrap();
@@ -354,7 +399,7 @@ fn replay(routes: &'static [Route]) {
                 services.setup = Some(&setup);
                 let actual = route
                     .dispatch_reply(
-                        &services.for_request(password),
+                        &services.for_request(password, enrollment),
                         request,
                         Some(crate::events::Call {
                             live: &live,

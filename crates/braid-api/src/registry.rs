@@ -25,6 +25,10 @@ use password_routes::*;
 #[path = "registry/instance_settings.rs"]
 mod instance_settings;
 
+#[path = "registry/totp_routes.rs"]
+pub(crate) mod totp_routes;
+use totp_routes::*;
+
 /// HTTP methods supported by the route table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -195,6 +199,7 @@ pub struct Services<'a, D: Db> {
     pub db: &'a D,
     readiness: Option<&'a dyn ReadinessProbe<D>>,
     pub(crate) password: Option<PasswordCall<'a>>,
+    pub(crate) enrollment: Option<EnrollmentCall<'a>>,
     pub(crate) setup: Option<&'a dyn crate::setup::routes::ClaimService<D>>,
 }
 
@@ -212,6 +217,7 @@ impl<'a, D: Db> Services<'a, D> {
             db,
             readiness: None,
             password: None,
+            enrollment: None,
             setup: None,
         }
     }
@@ -222,8 +228,16 @@ impl<'a, D: Db> Services<'a, D> {
         self
     }
 
-    pub(crate) fn for_request(&self, password: Option<PasswordCall<'a>>) -> Self {
-        Self { password, ..*self }
+    pub(crate) fn for_request<'r>(
+        &'r self,
+        password: Option<PasswordCall<'r>>,
+        enrollment: Option<EnrollmentCall<'r>>,
+    ) -> Services<'r, D> {
+        Services {
+            password,
+            enrollment,
+            ..*self
+        }
     }
 }
 
@@ -287,6 +301,7 @@ impl RouteResponse {
 pub struct RouteSpec {
     pub(crate) operation_id: &'static str,
     pub(crate) browser_reply: BrowserReply,
+    pub(crate) secure_browser_write: bool,
     /// The exact method matched by the transport.
     pub method: Method,
     /// The full route template, including the `/api/v1` prefix for API routes.
@@ -534,6 +549,34 @@ route_macro::routes! {
         csrf_exempt: "No web session yet. Requires the configured HTTPS Origin, the Strict continuation cookie and an exact JSON body.",
         handle: complete_password,
         replay: factor_fixture,
+    }
+    StartTotpEnrollment {
+        Post "/api/v1/account/totp/start";
+        action: Action::SecondFactorWrite,
+        auth: Authentication::WebSession,
+        load: enrollment = load_totp_owner,
+        body: empty,
+        response: TotpStartReply,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(3),
+        body_cap: 0,
+        secure_browser_write: true,
+        handle: start_totp,
+        replay: browser_session_fixture,
+    }
+    ConfirmTotpEnrollment {
+        Post "/api/v1/account/totp/confirm";
+        action: Action::SecondFactorWrite,
+        auth: Authentication::WebSession,
+        load: enrollment = load_totp_owner,
+        body: json(TotpConfirmBody),
+        response: TotpConfirmReply,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(3),
+        body_cap: 128,
+        secure_browser_write: true,
+        handle: confirm_totp,
+        replay: totp_confirm_fixture,
     }
     ListWebSessions {
         Get "/api/v1/account/sessions";

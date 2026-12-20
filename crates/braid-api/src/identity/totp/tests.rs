@@ -646,7 +646,10 @@ fn rfc_6238_appendix_b_sha1_with_six_digits() {
 
 #[test]
 fn ad_5_proof_window_follows_matched_step_not_verification_time() {
-    let totp = profile(Secret::new_stack(RFC_SEED)).build().unwrap();
+    let totp = profile(Secret::new_stack(RFC_SEED))
+        .with_skew(1)
+        .build()
+        .unwrap();
     // The RFC's first vector is for step 1. It can be presented at step
     // 0, 1 or 2, but a proof prepared in any of them expires at second 90.
     let last_micros = Timestamp::from_unix_micros(at(90).as_unix_micros() - 1);
@@ -671,6 +674,27 @@ fn ad_5_proof_window_follows_matched_step_not_verification_time() {
         verified_step(&totp, "287082", at(-1)),
         Err(TotpError::Clock)
     ));
+
+    let enrollment = profile(Secret::new_stack(RFC_SEED))
+        .with_skew(0)
+        .build()
+        .unwrap();
+    assert!(
+        verified_step(&enrollment, "287082", at(29))
+            .unwrap()
+            .is_none()
+    );
+    let proof = verified_step(&enrollment, "287082", at(59))
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof.valid_from, at(30));
+    assert_eq!(proof.expires_at, at(60));
+    assert!(!proof.is_valid_at(at(60)));
+    assert!(
+        verified_step(&enrollment, "287082", at(60))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

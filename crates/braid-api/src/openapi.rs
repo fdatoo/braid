@@ -147,6 +147,11 @@ fn operation(
         CsrfPolicy::Required => operation["x-braid-csrf-required"] = json!(true),
         CsrfPolicy::Exempt(reason) => operation["x-braid-csrf-exemption"] = json!(reason),
     }
+    if spec.secure_browser_write {
+        operation["description"] = json!(
+            "Requires HTTPS ingress, the trusted startup Origin and CSRF proof for the current browser session. Query parameters are not accepted."
+        );
+    }
     let password = matches!(
         spec.authentication,
         Authentication::PasswordSignIn | Authentication::PasswordContinuation

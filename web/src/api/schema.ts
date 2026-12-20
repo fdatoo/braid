@@ -52,6 +52,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/account/totp/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Requires HTTPS ingress, the trusted startup Origin and CSRF proof for the current browser session. Query parameters are not accepted. */
+        post: operations["ConfirmTotpEnrollment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/totp/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Requires HTTPS ingress, the trusted startup Origin and CSRF proof for the current browser session. Query parameters are not accepted. */
+        post: operations["StartTotpEnrollment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/audit": {
         parameters: {
             query?: never;
@@ -449,6 +483,10 @@ export interface components {
         };
         /** @enum {string} */
         "Input.Topic": "account";
+        "Input.TotpConfirmBody": {
+            code: string;
+            draft_id: string;
+        };
         InstanceAddresses: {
             /** @description A different hostname for user content, or null for the sandbox fallback. */
             content_origin: string | null;
@@ -526,6 +564,18 @@ export interface components {
         TokenId: components["schemas"]["V7"];
         /** @enum {string} */
         Topic: "account";
+        TotpConfirmReply: {
+            /** @description These codes are shown only in this response, after enrollment commits. */
+            recovery_codes: string[];
+        };
+        TotpStartReply: {
+            /** @description Selector for this session's five-minute draft. */
+            draft_id: string;
+            /** @description Base32 secret for manual entry: SHA-1, six digits, 30 seconds. */
+            manual_key: string;
+            /** @description Secret QR image. Load directly as an image source, not as HTML. */
+            qr_image_url: string;
+        };
         /** @description A person with an instance account. */
         UserId: components["schemas"]["V7"];
         /** Format: uuid */
@@ -680,6 +730,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebSessionRevocation"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    ConfirmTotpEnrollment: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Accepted as a request option. Browser session mutations do not persist retry outcomes. */
+                "Idempotency-Key"?: string;
+                /** @description The proof issued for the current browser session. */
+                "X-CSRF-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Input.TotpConfirmBody"];
+            };
+        };
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpConfirmReply"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    StartTotpEnrollment: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Accepted as a request option. Browser session mutations do not persist retry outcomes. */
+                "Idempotency-Key"?: string;
+                /** @description The proof issued for the current browser session. */
+                "X-CSRF-Token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpStartReply"];
                 };
             };
             429: components["responses"]["RateLimited"];

@@ -44,6 +44,8 @@ dst-seed:
     cargo test --locked -p braid-api --lib dst_session_wire_
     cargo test --locked -p braid-api --lib ad_6_expiry_between_cookie_verification_and_revoke_returns_401
     cargo test --locked -p braid-api --lib dst_password_http_
+    cargo test --locked -p braid-api --lib dst_totp_http_
+    cargo test --locked -p braid-api --lib ad_5_enrollment_confirmation_race_returns_one_committed_recovery_set
     cargo test --locked -p braid-api --lib setup::tests::dst_d48_
     cargo test --locked -p braid-api --test live_events dst_live_events_over_simulated_http
     cargo test --locked -p braid-sim --test live_events

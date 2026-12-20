@@ -1,4 +1,7 @@
-use super::{RecoveryCodes, TotpError, TotpProvisioning, TotpService, mint_recovery_codes};
+use super::{
+    RecoveryCodes, TotpError, TotpProvisioning, TotpService, mint_recovery_codes, profile,
+    verified_step,
+};
 use braid_db::{
     AccountStatus, Db, DbError, EncryptedTotpSecret, Mutation, Request, TotpEnrollment, User,
 };
@@ -68,7 +71,7 @@ impl TotpService {
         &self,
         session: EnrollmentSession<'_>,
         issuer: &str,
-        runtime: &(impl Clock + Rng),
+        runtime: &(impl Clock + Rng + ?Sized),
     ) -> Result<Option<(TotpDraftId, TotpProvisioning)>, TotpError> {
         if session.account.status != AccountStatus::Enabled {
             return Ok(None);
@@ -106,7 +109,8 @@ impl TotpService {
         Ok(Some((id, provisioning)))
     }
 
-    /// Takes the matching draft before verifying or writing, so simultaneous
+    /// Takes the matching draft before checking its code in the current
+    /// 30-second step or writing, so simultaneous
     /// confirmations cannot prepare separate issuances. Any attempt that takes
     /// a draft invalidates it, even on a bad code, cancellation or write error.
     /// Only a committed enrollment can return recovery plaintext.
@@ -122,7 +126,7 @@ impl TotpService {
         session: EnrollmentSession<'_>,
         id: TotpDraftId,
         code: &str,
-        runtime: &(impl Clock + Rng),
+        runtime: &(impl Clock + Rng + ?Sized),
     ) -> Result<Option<RecoveryCodes>, TotpError> {
         let draft = {
             let mut drafts = self.drafts.0.lock().map_err(|_| TotpError::DraftStore)?;
@@ -139,10 +143,16 @@ impl TotpService {
             entry.remove()
         };
         let now = runtime.now();
-        if !draft.is_live(now, runtime.monotonic_micros()) {
+        if !draft.is_live(now, runtime.monotonic_micros())
+            || session.account.status != AccountStatus::Enabled
+        {
             return Ok(None);
         }
-        let Some(mut step) = self.verify(session.account, &draft.secret, code, now)? else {
+        let totp = profile(self.open(draft.owner, &draft.secret)?)
+            .with_skew(0)
+            .build()
+            .expect("fixed TOTP profile with a 20-byte seed");
+        let Some(mut step) = verified_step(&totp, code, now)? else {
             return Ok(None);
         };
         step.expires_at = step.expires_at.min(draft.wall_expiry);

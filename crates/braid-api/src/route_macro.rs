@@ -21,6 +21,7 @@ macro_rules! routes {
             $(filters: $filters:expr,)?
             $(precondition: $precondition:ident,)?
             $(browser_reply: $browser_reply:ident,)?
+            $(secure_browser_write: $secure:literal,)?
             handle: $handle:path,
             $(event_service: $events:ident,)?
             replay: $replay:path,
@@ -48,6 +49,15 @@ macro_rules! routes {
                         operation_id: stringify!($id),
                         browser_reply: $crate::route_macro::routes!(@browser_reply $($browser_reply)?)
                             .checked($auth, $crate::registry::Method::$method),
+                        secure_browser_write: const {
+                            let secure = $crate::route_macro::routes!(@secure_browser_write $($secure)?);
+                            if secure {
+                                assert!(matches!($auth, $crate::registry::Authentication::WebSession));
+                                assert!(!$crate::registry::Method::$method.is_safe());
+                                assert!($crate::route_macro::routes!(@exemption $($reason)?).is_none());
+                            }
+                            secure
+                        },
                         method: $crate::registry::Method::$method,
                         path: $path,
                         action: $action,
@@ -171,11 +181,13 @@ macro_rules! routes {
         $response.encode().map($crate::registry::Reply::Json)
     };
     (@reply $response:ident, $stream:ty) => { Ok($crate::registry::Reply::Events($response)) };
-    (@exemption) => { None };
+    (@exemption) => { None::<&'static str> };
     (@exemption $reason:literal) => { Some($reason) };
     (@pagination) => { false };
     (@browser_reply) => { $crate::registry::BrowserReply::None };
     (@browser_reply $reply:ident) => { $crate::registry::BrowserReply::$reply };
+    (@secure_browser_write) => { false };
+    (@secure_browser_write $secure:literal) => { $secure };
     (@pagination cursor) => { true };
     (@filters $($pagination:ident)?) => { &[] };
     (@filters cursor, $filters:expr) => { $filters };

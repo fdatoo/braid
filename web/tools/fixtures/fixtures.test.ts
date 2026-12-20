@@ -316,6 +316,39 @@ test("instance address saves use the generated client, CSRF proof and version", 
   expect((await client.GET(path)).data).toEqual(saved.data);
 });
 
+test("the generated enrollment contract requires CSRF and returns recovery codes only once", async () => {
+  const fetchFixture = await listen(generated, createOperations());
+  const client = createApiClient({
+    baseUrl: "http://fixture.invalid",
+    async fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      return fetchFixture(`${pathname}${search}`, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body ? await request.text() : undefined,
+      });
+    },
+  });
+  const csrf = await client.GET("/api/v1/auth/csrf");
+  const params = { header: { "X-CSRF-Token": csrf.response.headers.get("x-csrf-token") ?? "" } };
+  const denied = await client.POST("/api/v1/account/totp/start", {
+    params: { header: { "X-CSRF-Token": "b".repeat(64) } },
+  });
+  expect(denied.response.status).toBe(403);
+  const draft = await client.POST("/api/v1/account/totp/start", { params });
+  expect(draft.response.headers.get("cache-control")).toBe("no-store");
+  expect(draft.data?.manual_key).toMatch(/^[A-Z2-7]{32}$/);
+  expect(draft.data?.qr_image_url).toMatch(/^data:image\/svg\+xml,/);
+  const finish = { params, body: { draft_id: draft.data!.draft_id, code: "012345" } };
+  const enrolled = await client.POST("/api/v1/account/totp/confirm", finish);
+  expect(enrolled.response.headers.get("cache-control")).toBe("no-store");
+  expect(enrolled.response.headers.get("set-cookie")).toBeNull();
+  expect(new Set(enrolled.data?.recovery_codes).size).toBe(10);
+  const replay = await client.POST("/api/v1/account/totp/confirm", finish);
+  expect(replay.response.status).toBe(409);
+  expect(replay.data).toBeUndefined();
+});
+
 test("static paths beat templates and decoded query values must satisfy the schema", async () => {
   const fetchFixture = await listen(document, handlers());
   const recent = await fetchFixture(`${repos}/recent?limit=1`);

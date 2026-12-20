@@ -52,6 +52,7 @@ impl Verifier for TestAuth {
                 instance_admin: user == OWNER.parse().unwrap(),
             }),
             web_session: None,
+            web_session_account: None,
             csrf: CsrfProof::Verified,
             session_headers: None,
         })
@@ -452,8 +453,9 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
             if matches!(
                 route.authentication,
                 crate::Authentication::PasswordSignIn | crate::Authentication::PasswordContinuation
-            ) {
-                check_password_form(&rt, route).await;
+            ) || route.path == "/api/v1/account/totp/confirm"
+            {
+                check_identity_form(&rt, route).await;
                 exercised += 1;
                 continue;
             }
@@ -509,14 +511,39 @@ fn wa_7_registered_forms_reject_non_exact_shapes() {
     });
 }
 
-async fn check_password_form(rt: &SimRuntime, route: &crate::RouteSpec) {
+async fn check_identity_form(rt: &SimRuntime, route: &crate::RouteSpec) {
     use crate::registry::tests::{DatabaseFixture, DenyPassword};
     use crate::{
         Authentication,
         http::{PasswordOrigin, password::PasswordHttp},
         identity::totp::TotpService,
     };
+    use braid_db::{LoginKey, User};
+
+    struct FormBrowser(Option<User>);
+    impl Verifier for FormBrowser {
+        async fn verify(
+            &self,
+            db: &impl Db,
+            request: VerifyRequest<'_>,
+        ) -> Result<Verified, ErrorCode> {
+            let mut result = TestAuth(self.0.as_ref().map(|user| user.id))
+                .verify(db, request)
+                .await?;
+            if let Some(user) = &self.0 {
+                result.web_session = Some(FIXTURE_ID.parse().unwrap());
+                result.web_session_account = Some(user.clone());
+            }
+            Ok(result)
+        }
+    }
     let db = DatabaseFixture::Claimed.open(rt.clone()).await;
+    let browser = FormBrowser(
+        db.lookup_login(&LoginKey::new("admin").unwrap())
+            .await
+            .unwrap()
+            .map(|login| login.user),
+    );
     let password = PasswordHttp {
         origin: PasswordOrigin::from_uri(&"https://forge.example".parse().unwrap()).unwrap(),
         starter: Box::new(DenyPassword),
@@ -531,11 +558,12 @@ async fn check_password_form(rt: &SimRuntime, route: &crate::RouteSpec) {
             .unwrap();
         let db = &db;
         let password = &password;
+        let verifier = &browser;
         async move {
             let app = App {
                 rt,
                 services: Services::new(db),
-                verifier: &TestAuth(None),
+                verifier,
                 limiter: Limiter::new(RateLimits::default()),
                 live: &Live::new(Wake::default()),
                 web: None,
@@ -569,7 +597,7 @@ async fn check_password_form(rt: &SimRuntime, route: &crate::RouteSpec) {
                 r#"{"login":"admin","login":"again","password":"fixture"}"#,
             ],
         )
-    } else {
+    } else if route.authentication == Authentication::PasswordContinuation {
         (
             r#"{"method":"totp","code":"000000"}"#,
             StatusCode::UNAUTHORIZED,
@@ -578,6 +606,17 @@ async fn check_password_form(rt: &SimRuntime, route: &crate::RouteSpec) {
                 r#"{"method":"totp","code":["000000"]}"#,
                 r#"{"method":"totp","code":"000000","selector":"hidden"}"#,
                 r#"{"method":"totp","code":"000000","code":"111111"}"#,
+            ],
+        )
+    } else {
+        (
+            r#"{"draft_id":"11111111111111111111111111111111","code":"012345"}"#,
+            StatusCode::CONFLICT,
+            [
+                r#"["11111111111111111111111111111111","012345"]"#,
+                r#"{"draft_id":"11111111111111111111111111111111","code":["012345"]}"#,
+                r#"{"draft_id":"11111111111111111111111111111111","code":"012345","user":"other"}"#,
+                r#"{"draft_id":"11111111111111111111111111111111","code":"012345","code":"654321"}"#,
             ],
         )
     };

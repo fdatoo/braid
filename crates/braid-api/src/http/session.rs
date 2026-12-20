@@ -281,6 +281,7 @@ impl Verifier for SessionCookies {
                 instance_admin: user.role == InstanceRole::Admin,
             }),
             web_session: Some(id),
+            web_session_account: Some(user),
             csrf,
             session_headers: match request.route.browser_reply {
                 BrowserReply::None => None,

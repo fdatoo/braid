@@ -849,6 +849,24 @@
         ],
         "type": "string"
       },
+      "Input.TotpConfirmBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "pattern": "^[0-9]{6}$",
+            "type": "string"
+          },
+          "draft_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft_id",
+          "code"
+        ],
+        "type": "object"
+      },
       "InstanceAddresses": {
         "additionalProperties": false,
         "properties": {
@@ -1118,6 +1136,45 @@
           "account"
         ],
         "type": "string"
+      },
+      "TotpConfirmReply": {
+        "properties": {
+          "recovery_codes": {
+            "description": "These codes are shown only in this response, after enrollment commits.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 10,
+            "type": "array"
+          }
+        },
+        "required": [
+          "recovery_codes"
+        ],
+        "type": "object"
+      },
+      "TotpStartReply": {
+        "properties": {
+          "draft_id": {
+            "description": "Selector for this session's five-minute draft.",
+            "type": "string"
+          },
+          "manual_key": {
+            "description": "Base32 secret for manual entry: SHA-1, six digits, 30 seconds.",
+            "type": "string"
+          },
+          "qr_image_url": {
+            "description": "Secret QR image. Load directly as an image source, not as HTML.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft_id",
+          "manual_key",
+          "qr_image_url"
+        ],
+        "type": "object"
       },
       "UserId": {
         "$ref": "#/components/schemas/V7",
@@ -1442,6 +1499,154 @@
           }
         ],
         "x-braid-action": "WebSessionRevoke",
+        "x-braid-body-cap": 0,
+        "x-braid-csrf-required": true,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/account/totp/confirm": {
+      "post": {
+        "description": "Requires HTTPS ingress, the trusted startup Origin and CSRF proof for the current browser session. Query parameters are not accepted.",
+        "operationId": "ConfirmTotpEnrollment",
+        "parameters": [
+          {
+            "description": "Accepted as a request option. Browser session mutations do not persist retry outcomes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The proof issued for the current browser session.",
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input.TotpConfirmBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpConfirmReply"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "SecondFactorWrite",
+        "x-braid-body-cap": 128,
+        "x-braid-csrf-required": true,
+        "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/account/totp/start": {
+      "post": {
+        "description": "Requires HTTPS ingress, the trusted startup Origin and CSRF proof for the current browser session. Query parameters are not accepted.",
+        "operationId": "StartTotpEnrollment",
+        "parameters": [
+          {
+            "description": "Accepted as a request option. Browser session mutations do not persist retry outcomes.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-+\\x2d-~]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The proof issued for the current browser session.",
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpStartReply"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "SecondFactorWrite",
         "x-braid-body-cap": 0,
         "x-braid-csrf-required": true,
         "x-braid-deadline-ms": 3000,

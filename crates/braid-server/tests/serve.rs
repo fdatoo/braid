@@ -6,7 +6,7 @@ use base64ct::{Base64, Base64Unpadded, Base64Url, Base64UrlUnpadded, Encoding};
 use braid_api::credentials::{CredentialKind, CredentialSubject, MintedCredential, mint};
 use braid_api::identity::{
     Password, hash_password,
-    totp::{EnrollmentSession, TotpService},
+    totp::{EnrollmentSession, TotpService, recovery_code_hash},
 };
 use braid_db::{
     Db, IssuedCredential, LoginKey, NewUser, NewWebSession, PasswordHash, Request, SetupTokenHash,
@@ -32,6 +32,8 @@ use zeroize::Zeroizing;
 const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: braid\r\n\r\n";
 const READY: &str = "GET /readyz HTTP/1.1\r\nHost: braid\r\n\r\n";
 const EVENTS: &str = "/api/v1/events";
+const TOTP_START: &str = "/api/v1/account/totp/start";
+const TOTP_CONFIRM: &str = "/api/v1/account/totp/confirm";
 const HTTPS_CONFIG: &str = "https_ingress = true\nsetup_origin = 'https://forge.example'\n";
 const FIXTURE_SESSION: &str = "0194504a-0000-7000-8000-000000000003";
 // HMAC-SHA256 for the fixture selector and brd_web_ bearer with 32 bytes of 0x42.
@@ -290,6 +292,17 @@ fn ad_10_d48_live_setup_closes_then_sign_out_and_password_login_work() {
             let proof = format!("X-CSRF-Token: {csrf}\r\n");
             let subscribed = request(&rt, addr, &topics(&proof)).await;
             assert_eq!(subscribed.lines().next(), Some("HTTP/1.1 200 OK"));
+            if ingress.is_empty() {
+                let origin = setup_url.strip_suffix("/setup").unwrap();
+                for (path, body) in [
+                    (TOTP_START, ""),
+                    (TOTP_CONFIRM, r#"{"draft_id":"11111111111111111111111111111111","code":"123456"}"#),
+                ] {
+                    let denied = request(&rt, addr, &totp_post(path, origin, cookie, csrf, body)).await;
+                    assert_eq!(denied.lines().next(), Some("HTTP/1.1 404 Not Found"));
+                    assert!(!denied.contains("manual_key") && !denied.contains("recovery_codes"));
+                }
+            }
 
             // The open-phase rate budget has been spent. Closed endpoints
             // still return the same 404 envelope without polling the body.
@@ -353,6 +366,15 @@ fn ad_10_d48_live_setup_closes_then_sign_out_and_password_login_work() {
             }
 
             let db = Connection::open(root.join("var/db/meta.db")).unwrap();
+            if ingress.is_empty() {
+                let factors = db.query_row(
+                    "SELECT (SELECT count(*) FROM credentials WHERE totp_secret IS NOT NULL),
+                            (SELECT count(*) FROM recovery_codes)",
+                    [],
+                    |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)),
+                ).unwrap();
+                assert_eq!(factors, (0, 0));
+            }
             let stored = db.query_row(
                 "SELECT (SELECT count(*) FROM users WHERE admin = 1),
                         (SELECT count(*) FROM web_sessions), ip_address, device_description
@@ -755,6 +777,124 @@ fn issued_cookie<'a>(response: &'a str, name: &str) -> &'a str {
             (key == name && !value.is_empty()).then_some(pair)
         })
         .expect("missing issued cookie")
+}
+
+fn totp_post(path: &str, origin: &str, cookie: &str, csrf: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nCookie: {cookie}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[test]
+fn ad_5_live_setup_totp_enrollment_sign_out_and_totp_sign_in() {
+    const ORIGIN: &str = "https://forge.example";
+    const SESSION: &str = "__Host-braid_session";
+    const PENDING: &str = "__Host-braid_pending_password";
+    const PASSWORD: &str = "hidden-setup-totp-password";
+    let _serial = isolate_listener_fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let executor = Executor::new().unwrap();
+    let rt = executor.handle();
+    executor.block_on(async {
+        let root = temp.path();
+        let addr = configure_with(root, &rt, HTTPS_CONFIG).await;
+        let (mut server, mut operator) = ServerProcess::spawn_capturing_operator(root);
+        wait_listening(&rt, addr, &mut server.0).await;
+        let instructions = read_operator_output(&mut operator);
+        let token = setup_token(&instructions, "https://forge.example/setup");
+        let claim = serde_json::json!({"token":token,"username":"admin","password":PASSWORD});
+        let setup = request(&rt, addr, &setup_post("claim", &claim.to_string())).await;
+        assert_eq!(setup.lines().next(), Some("HTTP/1.1 200 OK"));
+        let cookie = issued_cookie(&setup, SESSION);
+        let csrf = field(&setup, "x-csrf-token").unwrap();
+        let send = |path, body| totp_post(path, ORIGIN, cookie, csrf, body);
+        let start = request(&rt, addr, &send(TOTP_START, "")).await;
+        assert_eq!(start.lines().next(), Some("HTTP/1.1 200 OK"));
+        assert_eq!(field(&start, "cache-control"), Some("no-store"));
+        assert!(field(&start, "set-cookie").is_none());
+        let started: Value = serde_json::from_str(start.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let draft = started["draft_id"].as_str().unwrap();
+        let manual = started["manual_key"].as_str().unwrap();
+        assert!(started["qr_image_url"].as_str().unwrap().starts_with("data:image/svg+xml,"));
+        let app = totp_rs::Builder::new()
+            .with_secret(totp_rs::Secret::try_from_base32(manual).unwrap())
+            .build().unwrap();
+        let now = || u64::try_from(rt.now().as_unix_micros() / 1_000_000).unwrap();
+        // Avoid starting the confirmation in the final seconds of a step.
+        let elapsed = now() % 30;
+        if elapsed >= 27 {
+            rt.sleep(Duration::from_secs(30 - elapsed)).await;
+        }
+        let seconds = now();
+        let code = Zeroizing::new(app.generate(seconds).to_string());
+        let body = serde_json::json!({"draft_id":draft,"code":code.as_str()}).to_string();
+        let confirm = send(TOTP_CONFIRM, &body);
+        let (first, second) = futures_util::future::join(
+            request(&rt, addr, &confirm), request(&rt, addr, &confirm),
+        ).await;
+        let won = |wire: &str| wire.lines().next() == Some("HTTP/1.1 200 OK");
+        assert!(won(&first) ^ won(&second), "expected exactly one enrollment");
+        let (success, rejected) = if won(&first) { (first, second) } else { (second, first) };
+        assert_eq!(rejected.lines().next(), Some("HTTP/1.1 409 Conflict"));
+        assert_eq!(field(&success, "cache-control"), Some("no-store"));
+        assert_eq!(field(&rejected, "cache-control"), Some("no-store"));
+        assert!(field(&success, "set-cookie").is_none());
+        assert!(field(&success, "x-csrf-token").is_none());
+        let confirmed: Value = serde_json::from_str(success.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let codes = confirmed["recovery_codes"].as_array().unwrap();
+        assert_eq!(codes.len(), 10);
+        let replay = request(&rt, addr, &confirm).await;
+        assert_eq!(replay.lines().next(), Some("HTTP/1.1 409 Conflict"));
+        assert!(!replay.contains("recovery_codes") && !rejected.contains("recovery_codes"));
+
+        let sign_out = request(&rt, addr, &send("/api/v1/auth/sign-out", "")).await;
+        assert_eq!(sign_out.lines().next(), Some("HTTP/1.1 200 OK"));
+        let signed_out_replay = request(&rt, addr, &confirm).await;
+        assert_eq!(signed_out_replay.lines().next(), Some("HTTP/1.1 401 Unauthorized"));
+        let login_body = serde_json::json!({"login":"admin","password":PASSWORD}).to_string();
+        let login = "/api/v1/auth/sign-in/password";
+        let complete = "/api/v1/auth/sign-in/password/complete";
+        let pending = request(&rt, addr, &send(login, &login_body)).await;
+        assert!(pending.ends_with(r#"{"status":"second_factor_required"}"#));
+        assert!(field(&pending, "set-cookie").unwrap().ends_with("; HttpOnly; SameSite=Strict; Secure"));
+        assert!(field(&pending, "x-csrf-token").is_none());
+        let continuation = issued_cookie(&pending, PENDING);
+        let finish = |code: &str| totp_post(complete, ORIGIN, continuation, "",
+            &serde_json::json!({"method":"totp","code":code}).to_string());
+        let spent = request(&rt, addr, &finish(&code)).await;
+        assert_eq!(spent.lines().next(), Some("HTTP/1.1 401 Unauthorized"));
+        // Sign-in allows the adjacent step, which has not been spent.
+        let next = Zeroizing::new(app.generate(now().max(seconds + 30)).to_string());
+        let signed_in = request(&rt, addr, &finish(&next)).await;
+        assert!(signed_in.ends_with(r#"{"status":"signed_in"}"#));
+        assert!(field(&signed_in, "x-csrf-token").is_some());
+        let newer_cookie = issued_cookie(&signed_in, SESSION);
+        assert!(newer_cookie != cookie);
+        let listed = request(&rt, addr, &format!(
+            "GET /api/v1/account/sessions HTTP/1.1\r\nHost: forge.example\r\nCookie: {newer_cookie}\r\n\r\n"
+        )).await;
+        assert_eq!(listed.lines().next(), Some("HTTP/1.1 200 OK"));
+        let logs = server.stop(&rt).await;
+        for secret in [token, PASSWORD, manual, &code, &next, csrf, cookie.split_once('=').unwrap().1]
+            .into_iter().chain(codes.iter().map(|code| code.as_str().unwrap()))
+        {
+            assert!(!logs.contains(secret), "credential material reached stderr");
+        }
+        let db = Connection::open(root.join("var/db/meta.db")).unwrap();
+        let ciphertext: Vec<u8> = db.query_row("SELECT totp_secret FROM credentials", [], |row| row.get(0)).unwrap();
+        let seed = totp_rs::Secret::try_from_base32(manual).unwrap();
+        assert!(ciphertext.len() > seed.as_bytes().len());
+        assert!(!ciphertext.windows(seed.as_bytes().len()).any(|part| part == seed.as_bytes()));
+        let mut query = db.prepare("SELECT digest FROM recovery_codes ORDER BY digest").unwrap();
+        let stored = query.query_map([], |row| row.get::<_, Vec<u8>>(0)).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        let mut expected: Vec<_> = codes.iter().map(|code| {
+            recovery_code_hash(code.as_str().unwrap()).unwrap().as_bytes().to_vec()
+        }).collect();
+        expected.sort_unstable();
+        assert!(stored == expected, "SQLite did not store only the ten issued recovery digests");
+    });
 }
 
 async fn enroll_for_password_http(root: &Path, rt: &impl Runtime) -> Zeroizing<String> {

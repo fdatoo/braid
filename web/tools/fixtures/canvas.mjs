@@ -1,3 +1,5 @@
+import { fixtureTotpKey, fixtureTotpQr } from "./totp.mjs";
+
 // AccountSettings, AssigneePicker, Code, NotFound, Commits and PullRequest.
 // Dec 18 makes the Dec 14 entries in Commits four days old.
 export const canvas = {
@@ -43,6 +45,9 @@ export function createOperations({ setupOpen = false } = {}) {
   const other = "019b30c4-0900-7000-8000-000000000002";
   const csrf = "a".repeat(64);
   let awaitingFactor = false;
+  let totpEnrolled = false;
+  let draft = null;
+  let draftSequence = 0;
   const continuation = "__Host-braid_pending_password";
   const cookieFlags = "Path=/; HttpOnly; Secure";
   const signedIn = {
@@ -71,6 +76,10 @@ export function createOperations({ setupOpen = false } = {}) {
     return run(input, id);
   };
   const notFound = (id) => error(404, "not_found", "The requested resource was not found.", id);
+  const conflict = (id, commit) => ({
+    ...error(409, "conflict", "The resource changed. Refresh and try again.", id),
+    commit,
+  });
   const setup = ({ body, requestId }, claim = false) => {
     if (!setupOpen) return notFound(requestId);
     if (body.token !== fixtureSetupToken) {
@@ -114,7 +123,7 @@ export function createOperations({ setupOpen = false } = {}) {
     SignInPassword: ({ body, requestId }) => {
       if (setupOpen) return notFound(requestId);
       if (body.password !== "fixture-password") return ok({ status: "invalid_credentials", remaining: 4 });
-      if (body.login === "admin") {
+      if (body.login === "admin" && !totpEnrolled) {
         return ok({ status: "signed_in" }, signedIn, () => {
           awaitingFactor = false;
           rows.set(current, currentRow);
@@ -142,6 +151,19 @@ export function createOperations({ setupOpen = false } = {}) {
         },
       };
     },
+    StartTotpEnrollment: privateOperation(() => {
+      const draft_id = (++draftSequence).toString(16).padStart(32, "0");
+      return ok({ draft_id, manual_key: fixtureTotpKey, qr_image_url: fixtureTotpQr }, {}, () => { draft = draft_id; });
+    }, true),
+    ConfirmTotpEnrollment: privateOperation(({ body }, id) => {
+      if (body.draft_id !== draft) return conflict(id);
+      if (body.code !== "012345" || totpEnrolled) return conflict(id, () => { draft = null; });
+      const recovery_codes = Array.from({ length: 10 }, (_, i) => `brd_recovery_${i.toString(16).repeat(64)}`);
+      return ok({ recovery_codes }, {}, () => {
+        draft = null;
+        totpEnrolled = true;
+      });
+    }, true),
     ListWebSessions: privateOperation(({ query }, id) => {
       if (query.cursor && !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(query.cursor)) {
         return error(400, "invalid_request", "The request is invalid.", id);
@@ -161,7 +183,10 @@ export function createOperations({ setupOpen = false } = {}) {
     }, true),
     SignOut: privateOperation(() => ok({ revoked: 1 }, {
       "Set-Cookie": "__Host-braid_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
-    }, () => rows.delete(current)), true),
+    }, () => {
+      rows.delete(current);
+      draft = null;
+    }), true),
     ReadSessionCsrf: privateOperation(() => ok({ session_id: current, user_id: owner }, { "X-CSRF-Token": csrf })),
   };
 }

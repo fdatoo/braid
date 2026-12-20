@@ -10,6 +10,7 @@ mod tests;
 pub struct PasswordOrigin {
     origin: HeaderValue,
     https: bool,
+    pub(super) totp_issuer: String,
 }
 
 impl PasswordOrigin {
@@ -29,6 +30,7 @@ impl PasswordOrigin {
         Some(Self {
             origin: HeaderValue::from_str(&url.origin().ascii_serialization()).ok()?,
             https: true,
+            totp_issuer: format!("Braid ({})", url.host_str()?.replace(':', "_")),
         })
     }
 
@@ -40,6 +42,7 @@ impl PasswordOrigin {
         Some(Self {
             origin: HeaderValue::from_str(&format!("http://{address}")).ok()?,
             https: false,
+            totp_issuer: String::new(),
         })
     }
 

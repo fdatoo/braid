@@ -8,12 +8,12 @@ use super::{
 use crate::{
     Authentication, CsrfPolicy, CsrfProof, LoadContext, PasswordStarter, ROUTES, ReadinessProbe,
     Request, RequestMetadata, Route, RouteSpec, Services, events,
-    identity::totp::TotpService,
-    registry::{BrowserReply, Reply, password_routes::PasswordCall},
+    identity::totp::{EnrollmentSession, TotpService},
+    registry::{BrowserReply, Reply, password_routes::PasswordCall, totp_routes::EnrollmentCall},
     setup::{SetupPasswordHasher, routes::SetupService},
 };
 use braid_authz::Principal;
-use braid_db::Db;
+use braid_db::{Db, User};
 use braid_net::HyperIo;
 use braid_outbox::{
     Wake,
@@ -82,6 +82,9 @@ pub struct Verified {
     pub principal: Option<Principal>,
     /// Nonsecret selector of the authenticated browser session, if any.
     pub web_session: Option<WebSessionId>,
+    /// Account snapshot from verification of that exact browser session.
+    /// Credential enrollment uses its authentication version as a fence.
+    pub web_session_account: Option<User>,
     /// Verification result, not merely the presence of a token header.
     pub csrf: CsrfProof,
     /// Headers prepared by the browser verifier for a route that requests
@@ -96,6 +99,7 @@ impl Verified {
             actor: Actor::Anonymous,
             principal: None,
             web_session: None,
+            web_session_account: None,
             csrf: CsrfProof::MissingOrInvalid,
             session_headers: None,
         }
@@ -399,7 +403,9 @@ impl<R: Runtime, D: Db, V: Verifier> Server<R, D, V> {
 }
 
 impl<R: Runtime, D: Db> Server<R, D, super::SessionCookies> {
-    /// Installs sign-in using the same cookie policy as session verification.
+    /// Installs sign-in and HTTPS TOTP enrollment using the same cookie
+    /// policy as session verification. Both paths use this one TOTP service
+    /// and the listener's runtime, which must share the writer's clock origin.
     pub fn with_password_sign_in(
         mut self,
         origin: PasswordOrigin,
@@ -765,6 +771,10 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         // exhausted its bucket, sent a stale cookie, or never finishes a body.
         route.require_open(self.services.db).await?;
         self.limiter.before_verify(spec.rate, ip, self.rt)?;
+        // Loopback cannot issue a second-factor password continuation.
+        if spec.secure_browser_write && !self.https_ingress {
+            return Err(ErrorCode::NotFound.into());
+        }
         let pending;
         let password = match spec.authentication {
             Authentication::PasswordSignIn | Authentication::PasswordContinuation => {
@@ -843,6 +853,31 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         if spec.csrf == CsrfPolicy::Required && verified.csrf != CsrfProof::Verified {
             return Err(ErrorCode::Forbidden.into());
         }
+        let enrollment = if spec.secure_browser_write {
+            let config = self
+                .password
+                .filter(|config| config.origin.is_https() && config.cookies.is_secure())
+                .ok_or(ErrorCode::Unavailable)?;
+            if head.uri.query().is_some() {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
+            if !config.origin.accepts(&head.headers) {
+                return Err(ErrorCode::Forbidden.into());
+            }
+            let id = verified.web_session.ok_or(ErrorCode::Unauthenticated)?;
+            let account = verified
+                .web_session_account
+                .as_ref()
+                .ok_or(ErrorCode::Unauthenticated)?;
+            Some(EnrollmentCall {
+                service: &config.totp,
+                session: EnrollmentSession { id, account },
+                rt: self.rt,
+                issuer: &config.origin.totp_issuer,
+            })
+        } else {
+            None
+        };
         let session_headers = if spec.browser_reply == BrowserReply::None {
             None
         } else {
@@ -890,7 +925,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         // deadlines and authentication do not depend on the dispatch shape.
         let mut reply = route
             .dispatch_reply(
-                &self.services.for_request(password),
+                &self.services.for_request(password, enrollment),
                 Request {
                     context: LoadContext {
                         actor: &verified.actor,

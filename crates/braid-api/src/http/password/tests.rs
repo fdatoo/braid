@@ -27,6 +27,8 @@ const ORIGIN: &str = "https://forge.example";
 const PASSWORD: &str = "/api/v1/auth/sign-in/password";
 const COMPLETE: &str = "/api/v1/auth/sign-in/password/complete";
 const LIST: &str = "/api/v1/account/sessions";
+const TOTP_START: &str = "/api/v1/account/totp/start";
+const TOTP_CONFIRM: &str = "/api/v1/account/totp/confirm";
 const FORM: &str = r#"{"login":"ADMIN","password":"hidden-password-marker"}"#;
 const STALE: &str = "__Host-braid_session=stale";
 const PENDING: &str = "__Host-braid_pending_password";
@@ -125,6 +127,15 @@ fn post(path: &str, origin: &str, cookie: &str, body: &str) -> String {
 
 const SAME_ORIGIN: &str = "Origin: https://forge.example\r\n";
 
+fn enrollment_post(path: &str, cookie: &str, csrf: &str, body: &str) -> String {
+    post(
+        path,
+        &format!("{SAME_ORIGIN}X-CSRF-Token: {csrf}\r\n"),
+        cookie,
+        body,
+    )
+}
+
 async fn request(rt: &impl Runtime, addr: SocketAddr, wire: &str) -> String {
     let mut socket = rt.connect_tcp(addr).await.unwrap();
     socket.write_all(wire.as_bytes()).await.unwrap();
@@ -174,6 +185,167 @@ fn result(response: &str) -> Value {
     // Do not include the wire response or its JSON in diagnostics.
     serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1)
         .expect("invalid password response JSON")
+}
+
+#[test]
+fn dst_totp_http_ad_5_ad_6_rejects_wrong_session_step_and_failed_commit() {
+    simulate(async |rt| {
+        let db = DatabaseFixture::Claimed.open(rt.clone()).await;
+        let server = bind(&rt, db, TotpService::new(&[7; 32]), ScriptedPassword).await;
+        let db = server.shared_database();
+        let addr = server.local_addr().unwrap();
+        let (stop, stopping) = oneshot::channel();
+        let serving = rt.spawn(server.serve_until(
+            async {
+                let _ = stopping.await;
+            },
+            Duration::from_secs(1),
+        ));
+        let first = request(&rt, addr, &post(PASSWORD, SAME_ORIGIN, STALE, FORM)).await;
+        status(&first, 200);
+        let first_cookie = cookie(&first, SESSION).unwrap();
+        let first_csrf = header(&first, "x-csrf-token").unwrap();
+        let second = request(&rt, addr, &post(PASSWORD, SAME_ORIGIN, STALE, FORM)).await;
+        status(&second, 200);
+        let second_cookie = cookie(&second, SESSION).unwrap();
+        let second_csrf = header(&second, "x-csrf-token").unwrap();
+        assert!(first_cookie != second_cookie);
+        let begin = enrollment_post(TOTP_START, first_cookie, first_csrf, "");
+        let start = async |path, cookie, csrf, expected| {
+            let rejected = request(&rt, addr, &enrollment_post(path, cookie, csrf, "")).await;
+            status(&rejected, expected);
+            assert!(!rejected.contains("manual_key"));
+        };
+        start(TOTP_START, "", first_csrf, 401).await;
+        start(TOTP_START, first_cookie, second_csrf, 403).await;
+        start(
+            "/api/v1/account/totp/start?code=hidden-query",
+            first_cookie,
+            first_csrf,
+            400,
+        )
+        .await;
+        let cross = request(
+            &rt,
+            addr,
+            &post(
+                TOTP_START,
+                &format!("Origin: https://other.example\r\nX-CSRF-Token: {first_csrf}\r\n"),
+                first_cookie,
+                "",
+            ),
+        )
+        .await;
+        status(&cross, 403);
+        let bearer = request(&rt, addr, &post(
+            TOTP_START, &format!("{SAME_ORIGIN}Authorization: Bearer hidden-pat\r\nX-CSRF-Token: {first_csrf}\r\n"),
+            first_cookie, "",
+        )).await;
+        status(&bearer, 401);
+        let draft = || async {
+            let issued = request(&rt, addr, &begin).await;
+            status(&issued, 200);
+            let issued = result(&issued);
+            let id = issued["draft_id"].as_str().unwrap().to_owned();
+            let secret =
+                totp_rs::Secret::try_from_base32(issued["manual_key"].as_str().unwrap()).unwrap();
+            let app = totp_rs::Builder::new().with_secret(secret).build().unwrap();
+            (id, app)
+        };
+        let seconds = u64::try_from(rt.now().as_unix_micros()).unwrap() / 1_000_000;
+        let (old, app) = draft().await;
+        let form = |draft, code| json!({"draft_id":draft,"code":code}).to_string();
+        let adjacent = app.generate(seconds + 30).to_string();
+        let current = app.generate(seconds).to_string();
+        assert!(current != adjacent);
+        let check = async |body: String, expected| {
+            let reply = request(
+                &rt,
+                addr,
+                &enrollment_post(TOTP_CONFIRM, first_cookie, first_csrf, &body),
+            )
+            .await;
+            status(&reply, expected);
+            assert!(!reply.contains("recovery_codes"));
+            assert!(header(&reply, "set-cookie").is_none());
+        };
+        check(form(&old, &adjacent), 409).await;
+        check(form(&old, &current), 409).await;
+
+        let (obsolete, _) = draft().await;
+        let (id, app) = draft().await;
+        let code = app.generate(seconds).to_string();
+        let body = form(&id, &code);
+        check(form(&obsolete, &code), 409).await;
+        check(json!({"draft_id":id,"code":[code]}).to_string(), 400).await;
+        let swapped = request(
+            &rt,
+            addr,
+            &enrollment_post(TOTP_CONFIRM, second_cookie, first_csrf, &body),
+        )
+        .await;
+        status(&swapped, 403);
+        let foreign = request(
+            &rt,
+            addr,
+            &enrollment_post(TOTP_CONFIRM, second_cookie, second_csrf, &body),
+        )
+        .await;
+        status(&foreign, 409);
+
+        let page = || PageRequest {
+            after: None,
+            limit: PageLimit::new(50).unwrap(),
+        };
+        let audit_before = db.list_audit(page()).await.unwrap().items;
+        db.fail_next_transaction().unwrap();
+        check(body.clone(), 503).await;
+        check(body, 409).await;
+        assert_eq!(db.list_audit(page()).await.unwrap().items, audit_before);
+        let login = braid_db::LoginKey::new("admin").unwrap();
+        let account = db.lookup_login(&login).await.unwrap().unwrap();
+        assert!(account.totp.is_none());
+        assert!(
+            db.list_recovery_codes(
+                account.user.id,
+                PageRequest {
+                    after: None,
+                    limit: PageLimit::new(50).unwrap(),
+                }
+            )
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+        );
+        let still_password_only =
+            request(&rt, addr, &post(PASSWORD, SAME_ORIGIN, STALE, FORM)).await;
+        assert!(result(&still_password_only) == json!({"status":"signed_in"}));
+
+        let (id, app) = draft().await;
+        let correlation = header(&first, "x-request-id").unwrap().parse().unwrap();
+        db.disable_user(
+            Mutation {
+                actor: Actor::User {
+                    user: account.user.id,
+                },
+                request: braid_db::Request { id: correlation },
+            },
+            account.user.id,
+        )
+        .await
+        .unwrap();
+        check(form(&id, &app.generate(seconds).to_string()), 401).await;
+        start(TOTP_START, first_cookie, first_csrf, 401).await;
+        let after = db.lookup_login(&login).await.unwrap().unwrap();
+        assert_eq!(after.user.status, braid_db::AccountStatus::Disabled);
+        assert!(after.totp.is_none());
+        stop.send(()).unwrap();
+        assert_eq!(
+            serving.join().await.unwrap().1.unwrap(),
+            DrainOutcome::Complete
+        );
+    });
 }
 
 #[test]

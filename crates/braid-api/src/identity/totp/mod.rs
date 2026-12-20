@@ -53,7 +53,7 @@ impl TotpService {
         &self,
         account: &User,
         issuer: &str,
-        rng: &impl Rng,
+        rng: &(impl Rng + ?Sized),
     ) -> Result<(EncryptedTotpSecret, TotpProvisioning), TotpError> {
         let label = account.username.as_str();
         if [issuer, label].into_iter().any(|part| {
@@ -134,6 +134,7 @@ impl TotpService {
         now: Timestamp,
     ) -> Result<Option<VerifiedTotpStep>, TotpError> {
         let totp = profile(self.open(user, encrypted)?)
+            .with_skew(1)
             .build()
             .expect("fixed TOTP profile with a 20-byte seed");
         verified_step(&totp, code, now)
@@ -143,7 +144,7 @@ impl TotpService {
         &self,
         user: UserId,
         seed: &[u8; SEED_BYTES],
-        rng: &impl Rng,
+        rng: &(impl Rng + ?Sized),
     ) -> Result<EncryptedTotpSecret, TotpError> {
         let mut nonce = XNonce::default();
         rng.fill_bytes(&mut nonce).map_err(TotpError::Entropy)?;
@@ -200,7 +201,6 @@ fn profile(seed: Secret) -> Builder {
         .with_algorithm(Algorithm::SHA1)
         .with_digits(6)
         .with_step_duration(STEP_SECONDS)
-        .with_skew(1)
         .with_secret(seed)
 }
 
@@ -213,11 +213,13 @@ fn verified_step(
     let Some(step) = totp.check(code, micros / MICROS_PER_SECOND) else {
         return Ok(None);
     };
-    // A code for step s can be presented during s-1, s, or s+1, with
-    // no steps before the Unix epoch. The exclusive upper bound is s+2.
+    // Enrollment uses zero skew, while sign-in accepts adjacent steps.
+    // Carry the matched step's window to the writer, with no pre-epoch steps.
+    let skew = u64::from(totp.skew());
     let valid_from =
-        i64::try_from(step.saturating_sub(1) * STEP_MICROS).map_err(|_| TotpError::Clock)?;
-    let expires_at = i64::try_from((step + 2) * STEP_MICROS).map_err(|_| TotpError::Clock)?;
+        i64::try_from(step.saturating_sub(skew) * STEP_MICROS).map_err(|_| TotpError::Clock)?;
+    let expires_at =
+        i64::try_from((step + skew + 1) * STEP_MICROS).map_err(|_| TotpError::Clock)?;
     Ok(Some(VerifiedTotpStep {
         step,
         valid_from: Timestamp::from_unix_micros(valid_from),
@@ -270,7 +272,7 @@ pub fn recovery_code_hash(code: &str) -> Option<RecoveryCodeHash> {
 fn mint_recovery_codes(
     user: UserId,
     now: Timestamp,
-    rng: &impl Rng,
+    rng: &(impl Rng + ?Sized),
 ) -> Result<(Vec<NewRecoveryCode>, RecoveryCodes), TotpError> {
     let mut rows = Vec::<NewRecoveryCode>::with_capacity(RECOVERY_COUNT);
     let mut issuance = Vec::with_capacity(RECOVERY_COUNT);

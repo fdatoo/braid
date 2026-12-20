@@ -74,6 +74,7 @@ impl Verifier for FixtureVerifier {
         };
         Ok(Verified {
             web_session,
+            web_session_account: None,
             session_headers: None,
             actor: principal.map_or(Actor::Anonymous, |p| Actor::User { user: p.user }),
             principal,

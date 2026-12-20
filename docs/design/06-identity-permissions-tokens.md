@@ -66,6 +66,12 @@ The browser lists its own sessions at `GET /api/v1/account/sessions`. The list i
 
 After reload the browser can obtain the current session's proof from the `X-CSRF-Token` response header of `GET /api/v1/auth/csrf`. This call does not reissue the cookie. The browser sends that proof in `X-CSRF-Token` for session mutations. Responses from these routes are private and are not stored by caches.
 
+On HTTPS, `POST /api/v1/account/totp/start` takes no body and returns `draft_id`, `manual_key` and `qr_image_url`. The QR is a local image data URL, not markup to insert into the page. A draft lasts at most five minutes, belongs to the current session and is replaced by another start from that session. It is not persisted across restarts.
+
+`POST /api/v1/account/totp/confirm` takes `draft_id` and a six-digit string `code` for the current 30-second step. A matching, well-formed submission spends the draft even if the code is wrong. The writer rechecks the live account, exact session and proof deadlines, and commits the encrypted seed, spent confirmation step and ten recovery hashes together. Only the successful confirmation returns `recovery_codes`. A stale draft, rejected code or conflicting enrollment returns 409. An unavailable result can leave the commit outcome unknown; neither an unavailable result nor a retry can reveal the codes. Existing enrollment cannot be replaced through these routes.
+
+Both calls require the configured HTTPS origin and CSRF proof for the exact live browser session. They reject query parameters, return no new cookie, and use `Cache-Control: no-store`. The routes are not available on loopback HTTP, where password continuation cannot accept a second factor.
+
 Passkeys are discoverable and require user verification at registration and
 sign-in. Braid requests and accepts only none attestation. The RP ID is the
 configured public URL's domain and the origin matches its scheme, host and
