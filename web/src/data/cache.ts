@@ -153,6 +153,13 @@ class Entry<T> {
         if (current !== undefined && current !== generation) this.retryAuth();
         return;
       }
+      if (this.snapshot.kind === "value") {
+        // A failed background refresh keeps the loaded value and any
+        // outstanding optimistic overlays. Only a load with no value to
+        // show falls through to the error state below.
+        this.stale = true;
+        return;
+      }
       this.snapshot = { kind: "error", error };
       this.overlays = [];
       this.loading?.reject(error);

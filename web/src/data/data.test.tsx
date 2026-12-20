@@ -213,6 +213,46 @@ test("a rollback removes only its overlay, preserving concurrent edits and event
   await vi.waitFor(() => expect(container.textContent).toBe("open Confirmed by server true"));
 });
 
+test("a failed refresh preserves a loaded snapshot and outstanding overlays until the second write completes", async () => {
+  const data = createDataLayer({ accountId: "alice" });
+  onTestFinished(data.dispose);
+  type Row = { label: string; title: string; resolved: boolean };
+  const refresh = Promise.withResolvers<Row>();
+  const read = vi.fn<() => Promise<Row>>()
+    .mockResolvedValueOnce({ label: "open", title: "Original", resolved: false })
+    .mockImplementationOnce(() => refresh.promise)
+    .mockResolvedValueOnce({ label: "queued", title: "Confirmed by server", resolved: true });
+  const resource = defineResource(read);
+  function View() {
+    const value = data.useResource(resource, () => []);
+    return <output>{value().label} {value().title} {String(value().resolved)}</output>;
+  }
+  const container = renderInDom(() => (
+    <Errored fallback="Error">
+      <Loading fallback="Loading"><View /></Loading>
+    </Errored>
+  ));
+  await vi.waitFor(() => expect(container.textContent).toBe("open Original false"));
+  const firstSend = Promise.withResolvers<void>();
+  const secondSend = Promise.withResolvers<void>();
+  const first = data.optimistic(resource, [], (row) => ({ ...row, label: "queued" }), () => firstSend.promise);
+  const second = data.optimistic(resource, [], (row) => ({ ...row, resolved: true }), () => secondSend.promise);
+  flush();
+  expect(container.textContent).toBe("queued Original true");
+  firstSend.resolve();
+  await first;
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  const handled = refresh.promise.catch(() => {});
+  refresh.reject(new Error("Refresh failed"));
+  await handled;
+  flush();
+  expect(container.textContent).toBe("queued Original true");
+  secondSend.resolve();
+  await second;
+  await vi.waitFor(() => expect(container.textContent).toBe("queued Confirmed by server true"));
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
 test("pending mutations report concurrent work without taking a cache update", async () => {
   const work = Promise.withResolvers<string>();
   const pending = createPendingMutation((send: () => Promise<string>) => send());
