@@ -1,5 +1,6 @@
-use crate::request_meta::{
-    DEFAULT_PAGE_SIZE, IdempotencyKey, MAX_CURSOR_BYTES, PageRequest, Version,
+use crate::{
+    registry::PageFilter,
+    request_meta::{DEFAULT_PAGE_SIZE, IdempotencyKey, MAX_CURSOR_BYTES, PageRequest, Version},
 };
 use braid_db::{OutboxSeq, PageLimit, WebSessionClient};
 use braid_outbox::live::Cursor;
@@ -114,9 +115,13 @@ fn unique_header<'a>(
     Ok(first)
 }
 
-pub(super) fn page_request(query: &str) -> Result<PageRequest<'_>, ErrorCode> {
+pub(super) fn page_request<'a>(
+    query: &'a str,
+    allowed: &[PageFilter],
+) -> Result<PageRequest<'a>, ErrorCode> {
     let mut limit = None;
     let mut cursor = None;
+    let mut filters = Vec::new();
     for field in query.split('&').filter(|field| !field.is_empty()) {
         let (key, value) = field.split_once('=').unwrap_or((field, ""));
         match decode(key, true)?.as_ref() {
@@ -140,6 +145,17 @@ pub(super) fn page_request(query: &str) -> Result<PageRequest<'_>, ErrorCode> {
                 }
                 cursor = Some(decode(value, true)?);
             }
+            name if !allowed.is_empty() => {
+                let name = allowed
+                    .iter()
+                    .find(|filter| filter.name == name)
+                    .ok_or(INVALID)?
+                    .name;
+                if filters.iter().any(|&(key, _)| key == name) {
+                    return Err(INVALID);
+                }
+                filters.push((name, decode(value, true)?));
+            }
             _ => {}
         }
     }
@@ -148,6 +164,7 @@ pub(super) fn page_request(query: &str) -> Result<PageRequest<'_>, ErrorCode> {
             .unwrap_or_else(|| PageLimit::new(DEFAULT_PAGE_SIZE).expect("valid default page size")),
         cursor,
     )
+    .map(|page| page.with_filters(filters))
 }
 
 pub(super) fn decode(raw: &str, plus_as_space: bool) -> Result<Cow<'_, str>, ErrorCode> {

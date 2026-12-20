@@ -22,7 +22,7 @@ The design doc lives here as one file per section, in `design/`. These files are
 | Data directory, first-run setup, upgrades, backup, observability | `design/16-self-hosting-and-operations.md` |
 | Which artboard maps to which route, backend and milestone | `design/17-screen-coverage.md` |
 | Milestones M0 to M9, rules every milestone follows, risks | `design/18-sequencing.md` |
-| Decisions D1 to D49 with reasons, and canvas changes they imply | `design/19-decisions.md` |
+| Decisions D1 to D50 with reasons, and canvas changes they imply | `design/19-decisions.md` |
 
 Two companion documents the design builds on:
 

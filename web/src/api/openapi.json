@@ -49,6 +49,10 @@
       }
     },
     "schemas": {
+      "AgentId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "An agent."
+      },
       "ApiError": {
         "description": "Public error body. Keep internal diagnostics in logs keyed by request ID.",
         "properties": {
@@ -71,6 +75,455 @@
           "request_id"
         ],
         "type": "object"
+      },
+      "AuditActor": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "anonymous",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "user",
+                "type": "string"
+              },
+              "user": {
+                "$ref": "#/components/schemas/UserId"
+              }
+            },
+            "required": [
+              "kind",
+              "user"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "token",
+                "type": "string"
+              },
+              "token": {
+                "$ref": "#/components/schemas/TokenId"
+              }
+            },
+            "required": [
+              "kind",
+              "token"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "agent": {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              "kind": {
+                "const": "session",
+                "type": "string"
+              },
+              "session": {
+                "$ref": "#/components/schemas/SessionId"
+              }
+            },
+            "required": [
+              "kind",
+              "session",
+              "agent"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "agent": {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              "kind": {
+                "const": "reviewer",
+                "type": "string"
+              },
+              "session": {
+                "$ref": "#/components/schemas/SessionId"
+              }
+            },
+            "required": [
+              "kind",
+              "session",
+              "agent"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "job": {
+                "$ref": "#/components/schemas/JobId"
+              },
+              "kind": {
+                "const": "job",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "job"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "$ref": "#/components/schemas/DeployKeyId"
+              },
+              "kind": {
+                "const": "deploy_key",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "key"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "component": {
+                "$ref": "#/components/schemas/AuditComponent"
+              },
+              "kind": {
+                "const": "braid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "component"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AuditComponent": {
+        "enum": [
+          "queue",
+          "restack",
+          "gc",
+          "settings"
+        ],
+        "type": "string"
+      },
+      "AuditEntryView": {
+        "description": "Credential-free audit record shared by the HTTP response and operator output.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/AuditOperation"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/AuditActor"
+          },
+          "principal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recorded_at": {
+            "description": "Unix microseconds at operation time, as an exact decimal string.",
+            "type": "string"
+          },
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "resource": {
+            "$ref": "#/components/schemas/AuditResource"
+          },
+          "result": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "sequence": {
+            "description": "Exact decimal audit position.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "actor",
+          "principal",
+          "action",
+          "resource",
+          "request_id",
+          "result",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
+      "AuditOperation": {
+        "enum": [
+          "setup_token_rotated",
+          "instance_claimed",
+          "user_created",
+          "invite_issued",
+          "invite_redeemed",
+          "invite_revoked",
+          "user_disabled",
+          "password_failure",
+          "password_lockout",
+          "password_accepted",
+          "pending_password_revoked",
+          "password_set",
+          "totp_enrolled",
+          "totp_removed",
+          "recovery_code_revoked",
+          "passkey_registered",
+          "passkey_renamed",
+          "passkey_counter_regression",
+          "passkey_removed",
+          "signed_in",
+          "sign_in_denied",
+          "web_session_revoked",
+          "other_web_sessions_revoked",
+          "instance_settings_set",
+          "feature_flag_set"
+        ],
+        "type": "string"
+      },
+      "AuditOutcome": {
+        "enum": [
+          "applied",
+          "denied",
+          "locked_out"
+        ],
+        "type": "string"
+      },
+      "AuditResource": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "instance",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "user",
+                "type": "string"
+              },
+              "user": {
+                "$ref": "#/components/schemas/UserId"
+              }
+            },
+            "required": [
+              "kind",
+              "user"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "invite",
+                "type": "string"
+              },
+              "selector": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "selector"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "invite_redemption",
+                "type": "string"
+              },
+              "member": {
+                "$ref": "#/components/schemas/UserId"
+              },
+              "selector": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "selector",
+              "member"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "pending_password",
+                "type": "string"
+              },
+              "pending": {
+                "$ref": "#/components/schemas/PendingPasswordId"
+              },
+              "user": {
+                "$ref": "#/components/schemas/UserId"
+              }
+            },
+            "required": [
+              "kind",
+              "user",
+              "pending"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/RecoveryCodeId"
+              },
+              "kind": {
+                "const": "recovery_code",
+                "type": "string"
+              },
+              "user": {
+                "$ref": "#/components/schemas/UserId"
+              }
+            },
+            "required": [
+              "kind",
+              "user",
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "sign_in",
+                "type": "string"
+              },
+              "method": {
+                "$ref": "#/components/schemas/AuditSignInMethod"
+              }
+            },
+            "required": [
+              "kind",
+              "method"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "password_throttle",
+                "type": "string"
+              },
+              "until": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "until"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "web_session",
+                "type": "string"
+              },
+              "session": {
+                "$ref": "#/components/schemas/WebSessionId"
+              },
+              "user": {
+                "$ref": "#/components/schemas/UserId"
+              }
+            },
+            "required": [
+              "kind",
+              "user",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "current": {
+                "$ref": "#/components/schemas/WebSessionId"
+              },
+              "kind": {
+                "const": "other_web_sessions",
+                "type": "string"
+              },
+              "revoked": {
+                "type": "string"
+              },
+              "user": {
+                "$ref": "#/components/schemas/UserId"
+              }
+            },
+            "required": [
+              "kind",
+              "user",
+              "current",
+              "revoked"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "feature_flag",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AuditSignInMethod": {
+        "enum": [
+          "password",
+          "totp",
+          "recovery_code",
+          "passkey"
+        ],
+        "type": "string"
+      },
+      "DeployKeyId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "A repository deploy key record."
       },
       "ErrorCode": {
         "description": "Machine-readable API error codes. The JSON spellings are stable.",
@@ -233,6 +686,10 @@
         ],
         "type": "string"
       },
+      "JobId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "A pipeline job."
+      },
       "Page": {
         "description": "A bounded list response. `next_cursor` is `null` at the end of the list.",
         "properties": {
@@ -255,6 +712,36 @@
         ],
         "type": "object"
       },
+      "Page2": {
+        "description": "A bounded list response. `next_cursor` is `null` at the end of the list.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntryView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "PendingPasswordId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "A pending password sign-in, separate from its continuation secret."
+      },
+      "RecoveryCodeId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "An individual recovery code, separate from its secret."
+      },
       "RefetchReason": {
         "enum": [
           "cursor_expired"
@@ -276,11 +763,23 @@
         ],
         "type": "object"
       },
+      "SessionId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "An agent session."
+      },
+      "TokenId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "An access token record, not the credential itself."
+      },
       "Topic": {
         "enum": [
           "account"
         ],
         "type": "string"
+      },
+      "UserId": {
+        "$ref": "#/components/schemas/V7",
+        "description": "A person with an instance account."
       },
       "V7": {
         "format": "uuid",
@@ -598,6 +1097,111 @@
         "x-braid-body-cap": 0,
         "x-braid-csrf-required": true,
         "x-braid-deadline-ms": 3000,
+        "x-braid-rate-class": "Standard"
+      }
+    },
+    "/api/v1/admin/audit": {
+      "get": {
+        "operationId": "AdminAudit",
+        "parameters": [
+          {
+            "description": "Opaque continuation from the previous page, at most 512 UTF-8 bytes after decoding.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            "x-braid-max-bytes": 512
+          },
+          {
+            "description": "Maximum number of items to return.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Match the recorded outcome.",
+            "in": "query",
+            "name": "result",
+            "schema": {
+              "enum": [
+                "applied",
+                "denied",
+                "locked_out"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Match the exact request UUID.",
+            "in": "query",
+            "name": "request_id",
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive operation time, in signed decimal Unix microseconds.",
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "pattern": "^(0|-?[1-9][0-9]{0,18})$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive operation time, in signed decimal Unix microseconds.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "pattern": "^(0|-?[1-9][0-9]{0,18})$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page2"
+                }
+              }
+            },
+            "description": "Success.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ],
+        "x-braid-action": "AuditRead",
+        "x-braid-body-cap": 0,
+        "x-braid-deadline-ms": 1000,
         "x-braid-rate-class": "Standard"
       }
     },

@@ -1,6 +1,6 @@
 # API, events, search and integrations
 
-Braid has one public HTTP API, and the web app, the CLI and agents all use it. There is no private API behind the UI (D18).
+Braid has one public HTTP API, and the web app, client commands and agents all use it. There is no private API behind the UI (D18). Local operator commands can work without a running server (D50).
 
 ## API
 
@@ -104,4 +104,10 @@ A release is a tag plus notes, a draft flag and assets. Draft releases and their
 
 ## Audit
 
-Every privileged action writes an audit entry in `meta.db`, in the same transaction as the action, with actor, principal, action, resource, request ID and result: sign-ins, token and key changes, role changes, settings saves, queue controls, emergency merges, secret writes, session grants and approvals, admin actions. The ref log is the audit trail for git. `braid admin audit` and an API route read it.
+Every privileged action writes an audit entry in `meta.db`, in the same transaction as the action, with actor, principal, action, resource, request ID, result and operation time: sign-ins, token and key changes, role changes, settings saves, queue controls, emergency merges, secret writes, session grants and approvals, admin actions. The ref log is the audit trail for git.
+
+`GET /api/v1/admin/audit` requires instance admin access and returns entries in ascending sequence order. Optional filters match `request_id`, `result` (`applied`, `denied`, or `locked_out`), `from` (inclusive) and `before` (exclusive). The time filters and `recorded_at` use decimal Unix microseconds. Send the returned `next_cursor` with the same filters to continue.
+
+The failure that starts a password pause records `locked_out` and the pause deadline against an opaque throttle bucket ID. That ID lasts until the bucket is cleared and never contains the login or address. Requests denied by password prehash limits record anonymous password denials without changing the throttle. Protocol rejections and HTTP edge limits are separate.
+
+`braid admin audit --data PATH` is a local operator command. It prints the same entries as JSON Lines through the audit head observed at open. It reads an existing metadata database without starting the server or initializing storage. The operator must already have filesystem access to the instance database.

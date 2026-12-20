@@ -1,6 +1,7 @@
 //! Native SQLite implementation of the Braid database port.
 
 mod accounts;
+mod audit_reader;
 mod db;
 mod effects;
 mod factors;
@@ -13,6 +14,7 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
+pub use audit_reader::AuditReader;
 pub use braid_db::DbError;
 pub use migrations::{PlannedMigration, plan as plan_upgrade, plan_new_instance};
 

@@ -245,7 +245,17 @@ fn dst_d47_cancelled_attempts_still_commit_pause_and_audit() {
                         && row.result == AuditResult::Denied
                 })
                 .collect();
-            assert_eq!(failure_rows.len(), 5);
+            assert_eq!(failure_rows.len(), 4);
+            let lockout = audit.items.last().unwrap();
+            assert_eq!(lockout.actor, Actor::Anonymous);
+            assert_eq!(lockout.result, AuditResult::LockedOut);
+            assert!(
+                matches!(lockout.action, AuditAction::PasswordLockout(_, until) if until == deadline)
+            );
+            assert_eq!(
+                outbox.items.last().unwrap().kind,
+                OutboxKind::Change(lockout.action.clone())
+            );
             assert_eq!(
                 outbox
                     .items
@@ -326,9 +336,10 @@ fn dst_d47_unknown_and_known_password_failures_are_observationally_identical() {
                         .filter(|entry| entry.action == AuditAction::PasswordFailure
                             && entry.actor == Actor::Anonymous)
                         .count(),
-                    5
+                    4
                 );
-                assert_eq!(audit.items.len(), 11);
+                assert_eq!(audit.items[7].result, AuditResult::LockedOut);
+                assert_eq!(audit.items.len(), 12);
                 for denial in &audit.items[8..] {
                     assert_eq!(
                         denial.action,

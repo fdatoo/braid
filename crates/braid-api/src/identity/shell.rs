@@ -73,8 +73,9 @@ pub enum PasswordOutcome {
         /// The first instant the pair can try again.
         until: Timestamp,
     },
-    /// Admission limits prevented hashing. No pair failure was charged. This
-    /// intentionally does not distinguish account, source or worker limits.
+    /// Admission limits prevented hashing. An anonymous denial was recorded
+    /// without charging a pair failure. Account, source and worker limits
+    /// are deliberately indistinguishable.
     PrehashLimited,
     /// Password verification does not apply to this protocol.
     UnsupportedProtocol,
@@ -207,7 +208,7 @@ impl PasswordSignIn {
         let attempt = PasswordAttempt::new(body.login, source);
         let arrival = runtime.monotonic_micros();
         if !self.with_limits(|limits| limits.admit_source(attempt.source(), arrival))? {
-            return Ok(PasswordOutcome::PrehashLimited);
+            return record_prehash_denial(db.as_ref(), request, body.password).await;
         }
 
         let remaining = match db.password_status(&attempt).await? {
@@ -225,10 +226,11 @@ impl PasswordSignIn {
             .as_ref()
             .map_or(attempt.login(), |login| &login.user.username);
         let Some(lease) = AttemptLease::take(&self.in_flight) else {
-            return Ok(PasswordOutcome::PrehashLimited);
+            return record_prehash_denial(db.as_ref(), request, body.password).await;
         };
         if !self.with_limits(|limits| limits.admit_account(key.clone(), arrival))? {
-            return Ok(PasswordOutcome::PrehashLimited);
+            drop(lease);
+            return record_prehash_denial(db.as_ref(), request, body.password).await;
         }
 
         let (user, record) = login
@@ -327,6 +329,19 @@ impl PasswordSignIn {
     }
 }
 
+async fn record_prehash_denial(
+    db: &impl Db,
+    request: Request,
+    password: Password,
+) -> Result<PasswordOutcome, PasswordSignInError> {
+    drop(password);
+    // Await bounded writer admission in the request, without starting a
+    // detached task or holding a hashing slot. An admitted database write
+    // can finish even when the request drops its reply.
+    db.record_password_denial(request).await?;
+    Ok(PasswordOutcome::PrehashLimited)
+}
+
 fn pair_rejection(status: PasswordStatus) -> PasswordOutcome {
     match status {
         PasswordStatus::Ready { remaining } => PasswordOutcome::InvalidCredentials { remaining },
@@ -337,8 +352,125 @@ fn pair_rejection(status: PasswordStatus) -> PasswordOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braid_rt::{Duration, Runtime};
+    use braid_db::{
+        AuditAction, AuditResult, LoginKey, OutboxKind, PageLimit, PageRequest, SignInMethod,
+    };
+    use braid_db_mem::MemDb;
+    use braid_rt::{Clock, Duration, Runtime};
+    use braid_types::{Actor, RequestId};
     use rt_sim::{Simulation, Step};
+    use std::net::Ipv4Addr;
+
+    struct NoHash;
+
+    impl PasswordVerifier for NoHash {
+        async fn verify(&self, _: PasswordVerification) -> io::Result<bool> {
+            panic!("prehash denial must not reach the verifier")
+        }
+    }
+
+    #[test]
+    fn dst_d47_each_prehash_limit_audits_without_hashing_or_charging_a_failure() {
+        for limiter in ["source", "worker", "account"] {
+            let mut sim = Simulation::new(42);
+            let rt = sim.runtime();
+            rt.clone().spawn_detached(async move {
+                let service = PasswordSignIn::default();
+                let db = Arc::new(MemDb::new(rt.clone()));
+                let source = Ipv4Addr::new(192, 0, 2, 2).into();
+                let login = LoginKey::new("person").unwrap();
+                let pair = PasswordAttempt::new(login.clone(), source);
+                let context = |tag| PasswordRequest {
+                    request: Request {
+                        id: RequestId::from_timestamp(rt.now(), [tag; 10]).unwrap(),
+                    },
+                    protocol: Protocol::WebPassword,
+                    source,
+                };
+                db.record_password_failure(context(1).request, pair.clone())
+                    .await
+                    .unwrap();
+                let before = db.password_status(&pair).await.unwrap();
+                let lease = match limiter {
+                    "source" => {
+                        for _ in 0..8 {
+                            assert!(
+                                service
+                                    .with_limits(|limits| limits.admit_source(source, 0))
+                                    .unwrap()
+                            );
+                        }
+                        None
+                    }
+                    "worker" => Some(AttemptLease::take(&service.in_flight).unwrap()),
+                    "account" => {
+                        for _ in 0..24 {
+                            assert!(
+                                service
+                                    .with_limits(|limits| limits.admit_account(login.clone(), 0))
+                                    .unwrap()
+                            );
+                        }
+                        None
+                    }
+                    _ => unreachable!(),
+                };
+                let submit = async |tag| {
+                    service
+                        .start(
+                            db.clone(),
+                            &rt,
+                            Arc::new(NoHash),
+                            context(tag),
+                            PasswordSignInBody::parse_json(
+                                br#"{"login":"person","password":"unused"}"#,
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                };
+                assert!(
+                    matches!(submit(2).await.unwrap(), PasswordOutcome::PrehashLimited),
+                    "{limiter}"
+                );
+                db.fail_next_transaction().unwrap();
+                assert!(
+                    matches!(
+                        submit(3).await,
+                        Err(PasswordSignInError::Database(DbError::Storage(_)))
+                    ),
+                    "{limiter}"
+                );
+                assert_eq!(db.password_status(&pair).await.unwrap(), before);
+                let page = PageRequest {
+                    after: None,
+                    limit: PageLimit::new(5).unwrap(),
+                };
+                let audit = db.list_audit(page.clone()).await.unwrap().items;
+                let outbox = db.read_outbox(page).await.unwrap().items;
+                assert_eq!(audit.len(), 2, "{limiter}");
+                assert_eq!(outbox.len(), 2, "{limiter}");
+                let denied = &audit[1];
+                assert_eq!(denied.request, context(2).request);
+                assert_eq!(denied.actor, Actor::Anonymous);
+                assert_eq!(
+                    denied.action,
+                    AuditAction::SignInDenied(SignInMethod::Password)
+                );
+                assert_eq!(denied.result, AuditResult::Denied);
+                assert_eq!(outbox[1].seq, denied.seq);
+                assert_eq!(outbox[1].kind, OutboxKind::Change(denied.action.clone()));
+                drop(lease);
+                assert!(AttemptLease::take(&service.in_flight).is_some());
+            });
+            for _ in 0..32 {
+                if sim.step() == Step::Complete {
+                    break;
+                }
+            }
+            assert_eq!(sim.step(), Step::Complete, "{limiter}");
+        }
+    }
 
     #[test]
     fn dst_password_job_holds_lease_after_request_drops_waiter() {

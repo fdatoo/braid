@@ -3,7 +3,7 @@ use braid_db::{
     AccountStatus, AuditAction, AuditResult, Committed, DbError, EncryptedTotpSecret, Mutation,
     NewPendingPassword, NewWebSession, Page, PageRequest, PasswordAttempt, PasswordCompletion,
     PasswordFactor, PasswordProof, PasswordStart, PasswordStatus, PasswordThrottle,
-    PendingPasswordContext, PendingPasswordHash, PendingPasswordMetadata,
+    PasswordThrottleId, PendingPasswordContext, PendingPasswordHash, PendingPasswordMetadata,
     PendingPasswordPresentation, Request, SignInAttempt, SignInMethod, SignInOutcome, User,
     WebSession, WebSessionClient, WebSessionHash,
 };
@@ -16,7 +16,10 @@ pub(crate) fn password_status(
     now: Timestamp,
     attempt: &PasswordAttempt,
 ) -> Result<PasswordStatus, DbError> {
-    Ok(throttle(conn, attempt)?.status(now))
+    Ok(throttle(conn, attempt)?
+        .map(|(_, throttle)| throttle)
+        .unwrap_or_default()
+        .status(now))
 }
 
 pub(crate) fn record_password_failure(
@@ -25,67 +28,95 @@ pub(crate) fn record_password_failure(
     request: Request,
     attempt: PasswordAttempt,
 ) -> Result<Committed<PasswordStatus>, DbError> {
-    let status = match throttle(tx, &attempt)?.after_failure(now) {
-        Ok(next) => {
-            let (remaining, paused_until) = match next.stored() {
-                PasswordStatus::Ready { remaining } => (Some(remaining), None),
-                PasswordStatus::Paused { until } => (None, Some(until.as_unix_micros())),
-            };
-            tx.execute(
-                "INSERT INTO password_throttles (login, source, remaining, paused_until)
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (login, source) DO UPDATE
-                 SET remaining = excluded.remaining, paused_until = excluded.paused_until",
-                (
-                    attempt.login().as_str(),
-                    source_key(attempt.source()),
-                    remaining,
-                    paused_until,
-                ),
-            )
-            .map_err(storage)?;
-            next.stored()
+    let bucket = throttle(tx, &attempt)?;
+    let mutation = Mutation {
+        actor: Actor::Anonymous,
+        request,
+    };
+    let next = match bucket
+        .map(|(_, throttle)| throttle)
+        .unwrap_or_default()
+        .after_failure(now)
+    {
+        Ok(next) => next.stored(),
+        Err(DbError::PasswordPaused { until }) => {
+            return effects::record(
+                tx,
+                mutation,
+                now,
+                AuditAction::PasswordFailure,
+                AuditResult::Denied,
+                PasswordStatus::Paused { until },
+            );
         }
-        Err(DbError::PasswordPaused { until }) => PasswordStatus::Paused { until },
         Err(error) => return Err(error),
     };
-    effects::record(
-        tx,
-        Mutation {
-            actor: Actor::Anonymous,
-            request,
-        },
-        now,
-        AuditAction::PasswordFailure,
-        AuditResult::Denied,
-        status,
+    let (remaining, paused_until, action, result) = match next {
+        PasswordStatus::Ready { remaining } => (
+            Some(remaining),
+            None,
+            AuditAction::PasswordFailure,
+            AuditResult::Denied,
+        ),
+        PasswordStatus::Paused { until } => {
+            let (id, _) = bucket.ok_or_else(|| {
+                storage(sql::invalid_column(
+                    2,
+                    Type::Null,
+                    "paused throttle has no audit ID",
+                ))
+            })?;
+            (
+                None,
+                Some(until.as_unix_micros()),
+                AuditAction::PasswordLockout(id, until),
+                AuditResult::LockedOut,
+            )
+        }
+    };
+    let committed = effects::record(tx, mutation, now, action, result, next)?;
+    let id = bucket.map_or(committed.seq, |(id, _)| id.position());
+    tx.execute(
+        "INSERT INTO password_throttles (login, source, remaining, paused_until, audit_id)
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (login, source) DO UPDATE
+         SET remaining = excluded.remaining, paused_until = excluded.paused_until",
+        (
+            attempt.login().as_str(),
+            source_key(attempt.source()),
+            remaining,
+            paused_until,
+            id.get(),
+        ),
     )
+    .map_err(storage)?;
+    Ok(committed)
 }
 
-fn throttle(conn: &Connection, attempt: &PasswordAttempt) -> Result<PasswordThrottle, DbError> {
-    let status = conn
-        .query_row(
-            "SELECT remaining, paused_until FROM password_throttles
+fn throttle(
+    conn: &Connection,
+    attempt: &PasswordAttempt,
+) -> Result<Option<(PasswordThrottleId, PasswordThrottle)>, DbError> {
+    conn.query_row(
+        "SELECT remaining, paused_until, audit_id FROM password_throttles
              WHERE login = ?1 AND source = ?2",
-            (attempt.login().as_str(), source_key(attempt.source())),
-            |row| match row.get(0)? {
-                Some(remaining) => Ok(PasswordStatus::Ready { remaining }),
-                None => Ok(PasswordStatus::Paused {
+        (attempt.login().as_str(), source_key(attempt.source())),
+        |row| {
+            let status = match row.get(0)? {
+                Some(remaining) => PasswordStatus::Ready { remaining },
+                None => PasswordStatus::Paused {
                     until: sql::timestamp(row, 1)?,
-                }),
-            },
-        )
-        .optional()
-        .map_err(storage)?;
-    match status {
-        Some(value) => PasswordThrottle::from_stored(value).ok_or_else(|| {
-            storage(sql::invalid_column(
-                0,
-                Type::Integer,
-                "invalid throttle state",
+                },
+            };
+            let throttle = PasswordThrottle::from_stored(status)
+                .ok_or_else(|| sql::invalid_column(0, Type::Integer, "invalid throttle state"))?;
+            Ok((
+                PasswordThrottleId::from_position(sql::seq(row, 2)?),
+                throttle,
             ))
-        }),
-        None => Ok(PasswordThrottle::default()),
-    }
+        },
+    )
+    .optional()
+    .map_err(storage)
 }
 
 fn source_key(source: IpAddr) -> [u8; 16] {

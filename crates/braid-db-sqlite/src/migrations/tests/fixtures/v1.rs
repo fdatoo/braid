@@ -198,6 +198,10 @@ impl Sample {
             }
             ("users", "disabled") => Value::Integer((n >> 1) & 1),
             (_, "admin" | "enabled" | "denied") => Value::Integer(n & 1),
+            ("audit", "locked_out") => Value::Integer((n & 1) & ((n >> 1) & 1)),
+            ("password_throttles", "audit_id") => {
+                optional(self.nullable[3], Value::Integer(n.max(1)))
+            }
             ("password_throttles", "remaining") => {
                 optional(filled, Value::Integer(1 + n.rem_euclid(5)))
             }

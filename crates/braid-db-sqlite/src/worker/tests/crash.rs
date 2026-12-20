@@ -311,7 +311,8 @@ fn verify(
         let outbox = crate::effects::read_outbox(&tx, page()).unwrap();
         assert_eq!(outbox, memory.read_outbox(page()).await.unwrap());
         assert_eq!(
-            crate::effects::list_audit(&tx, page()).unwrap(),
+            crate::effects::list_audit(&tx, page(), braid_db::AuditFilter::default(), i64::MAX)
+                .unwrap(),
             memory.list_audit(page()).await.unwrap()
         );
         for (offset, event) in outbox.items.iter().enumerate() {
@@ -380,7 +381,7 @@ fn restart_child() {
         let db = SqliteDb::open(&executor.handle(), &directory)
             .await
             .unwrap();
-        assert_eq!(db.schema_version().await.unwrap(), 3);
+        assert_eq!(db.schema_version().await.unwrap(), 4);
         assert_eq!(first_write(&db).await.seq.get(), expected);
     });
 }

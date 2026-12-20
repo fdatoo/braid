@@ -36,7 +36,8 @@ fn upgrade_plan_lists_pending_without_creating_data() {
         output.stdout,
         b"1: initialize M0 schema (estimated time: unknown)\n\
           2: record web session metadata (estimated time: unknown)\n\
-          3: add passkey metadata (estimated time: unknown)\n"
+          3: add passkey metadata (estimated time: unknown)\n\
+          4: record password lockout outcomes (estimated time: unknown)\n"
     );
     assert!(output.stderr.is_empty(), "{output:?}");
     assert!(
@@ -50,7 +51,7 @@ fn upgrade_plan_lists_pending_without_creating_data() {
 #[test]
 fn upgrade_plan_reports_no_pending_migrations_at_head() {
     let temp = workspace();
-    let db = make_database(temp.path(), 3);
+    let db = make_database(temp.path(), 4);
     let before = database_files(&db);
     let output = braid(temp.path(), &["upgrade", "--data", "var", "--plan"]);
     assert!(output.status.success(), "{output:?}");
@@ -65,9 +66,18 @@ fn upgrade_plan_lists_only_pending_migrations_from_each_old_schema() {
         (
             1,
             "2: record web session metadata (estimated time: unknown)\n\
-             3: add passkey metadata (estimated time: unknown)\n",
+             3: add passkey metadata (estimated time: unknown)\n\
+             4: record password lockout outcomes (estimated time: unknown)\n",
         ),
-        (2, "3: add passkey metadata (estimated time: unknown)\n"),
+        (
+            2,
+            "3: add passkey metadata (estimated time: unknown)\n\
+             4: record password lockout outcomes (estimated time: unknown)\n",
+        ),
+        (
+            3,
+            "4: record password lockout outcomes (estimated time: unknown)\n",
+        ),
     ] {
         let temp = workspace();
         let db = make_database(temp.path(), version);
@@ -83,14 +93,14 @@ fn upgrade_plan_lists_only_pending_migrations_from_each_old_schema() {
 #[test]
 fn up_1_upgrade_plan_refuses_newer_schema_without_changing_files() {
     let temp = workspace();
-    let db = make_database(temp.path(), 4);
+    let db = make_database(temp.path(), 5);
     let before = database_files(&db);
     let output = braid(temp.path(), &["upgrade", "--plan", "--data", "var"]);
     assert!(!output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(
-        error.contains("schema version 4 is newer than this binary supports (3)"),
+        error.contains("schema version 5 is newer than this binary supports (4)"),
         "{error}"
     );
     assert_unchanged(&db, &before);
@@ -144,7 +154,7 @@ fn make_database(root: &Path, version: u32) -> PathBuf {
             .unwrap();
     }
     // A newer version takes precedence even without a lineage marker.
-    if version <= 3 {
+    if version <= 4 {
         conn.pragma_update(None, "application_id", 0x4252_4149_i32)
             .unwrap();
     }

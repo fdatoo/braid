@@ -1,3 +1,6 @@
+#[path = "registry/audit.rs"]
+mod audit;
+pub use audit::AuditEntryView;
 #[cfg(test)]
 #[path = "tests.rs"]
 pub(crate) mod tests;
@@ -274,6 +277,7 @@ pub struct RouteSpec {
     pub csrf: CsrfPolicy,
     /// The operation consumes bounded `cursor` and `limit` query parameters.
     pub cursor_paged: bool,
+    pub(crate) filters: &'static [PageFilter],
     /// The operation requires a version in `If-Match`.
     pub requires_if_match: bool,
     /// The response is a server-sent event stream, not a JSON document.
@@ -282,6 +286,13 @@ pub struct RouteSpec {
     pub request_type: Option<fn() -> &'static str>,
     pub(crate) request_schema: Option<fn(&mut SchemaGenerator) -> Schema>,
     pub(crate) response_schema: fn(&mut SchemaGenerator) -> Schema,
+}
+
+/// A route's extra query parameter on a bounded page request.
+pub(crate) struct PageFilter {
+    pub(crate) name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) schema: fn() -> serde_json::Value,
 }
 
 fn check_request(spec: &RouteSpec, request: &Request<'_>) -> Result<(), ErrorCode> {
@@ -534,6 +545,21 @@ route_macro::routes! {
         browser_reply: Csrf,
         handle: read_session_csrf,
         replay: browser_session_fixture,
+    }
+    AdminAudit {
+        Get "/api/v1/admin/audit";
+        action: Action::AuditRead,
+        auth: Authentication::Required,
+        load: instance = load_instance,
+        body: empty,
+        response: crate::request_meta::Page<audit::AuditEntryView>,
+        rate: RateLimit::Standard,
+        deadline: Duration::from_secs(1),
+        body_cap: 0,
+        pagination: cursor,
+        filters: audit::FILTERS,
+        handle: audit::read,
+        replay: audit::replay,
     }
     #[cfg(test)]
     TestEdit {

@@ -192,3 +192,21 @@ fn record_password_denial() {
         open,
     ));
 }
+
+#[test]
+fn m0_privileged_operations_audit() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::m0_privileged_operations_audit(
+        &executor.handle(),
+        open,
+    ));
+}
+
+#[test]
+fn d47_password_lockout_audit() {
+    let executor = Executor::new().unwrap();
+    executor.block_on(conformance::d47_password_lockout_audit(
+        &executor.handle(),
+        open,
+    ));
+}

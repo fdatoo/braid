@@ -214,6 +214,14 @@ fn parameters(spec: &RouteSpec) -> Vec<Value> {
                 "schema": { "type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE, "default": DEFAULT_PAGE_SIZE },
             }),
         ]);
+        parameters.extend(spec.filters.iter().map(|filter| {
+            json!({
+                "name": filter.name,
+                "in": "query",
+                "description": filter.description,
+                "schema": (filter.schema)(),
+            })
+        }));
     }
     if !spec.method.is_safe() {
         let retry_description = if spec.authentication == Authentication::WebSession {

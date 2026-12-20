@@ -1,8 +1,8 @@
 use crate::{sql, storage};
 use braid_db::{
-    AuditAction, AuditEntry, AuditResult, Committed, DbError, InviteSelector, Mutation,
-    OutboxEvent, OutboxKind, OutboxSeq, Page, PageLimit, PageRequest, Request, SignInMethod,
-    SubscriberId,
+    AuditAction, AuditEntry, AuditFilter, AuditResult, Committed, DbError, InviteSelector,
+    Mutation, OutboxEvent, OutboxKind, OutboxSeq, Page, PageLimit, PageRequest, PasswordThrottleId,
+    Request, SignInMethod, SubscriberId,
 };
 use braid_types::{
     Actor, AgentId, BraidComponent, DeployKeyId, JobId, PendingPasswordId, PushRule,
@@ -153,6 +153,7 @@ enum ActionRecord {
     InviteRevoked(#[serde(with = "InviteRecord")] InviteSelector),
     UserDisabled(UserId),
     PasswordFailure,
+    PasswordLockout(#[serde(with = "throttle_id")] PasswordThrottleId, Timestamp),
     PasswordAccepted(UserId),
     PendingPasswordRevoked(UserId, PendingPasswordId),
     PasswordSet(UserId),
@@ -184,6 +185,25 @@ enum MethodRecord {
     Passkey,
 }
 
+mod throttle_id {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        id: &PasswordThrottleId,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        id.position().get().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PasswordThrottleId, D::Error> {
+        OutboxSeq::new(i64::deserialize(deserializer)?)
+            .map(PasswordThrottleId::from_position)
+            .ok_or_else(|| serde::de::Error::custom("invalid password throttle ID"))
+    }
+}
+
 pub(crate) fn applied<T>(
     tx: &Transaction<'_>,
     mutation: Mutation,
@@ -206,15 +226,16 @@ pub(crate) fn record<T>(
     let action = rmp_serde::to_vec_named(&StoredAction(action)).map_err(storage)?;
     let seq = append(tx, &actor, Some(&action))?;
     tx.execute(
-        "INSERT INTO audit (seq, request_id, occurred_at, actor, action, denied)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO audit (seq, request_id, occurred_at, actor, action, denied, locked_out)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             seq.get(),
             mutation.request.id.as_bytes(),
             now.as_unix_micros(),
             actor,
             action,
-            result == AuditResult::Denied,
+            result != AuditResult::Applied,
+            result == AuditResult::LockedOut,
         ],
     )
     .map_err(storage)?;
@@ -240,22 +261,54 @@ fn append(tx: &Transaction<'_>, actor: &[u8], action: Option<&[u8]>) -> Result<O
 }
 
 pub(crate) fn list_audit(
-    tx: &Transaction<'_>,
+    conn: &Connection,
     page: PageRequest<OutboxSeq>,
+    filter: AuditFilter,
+    through: i64,
 ) -> Result<Page<AuditEntry, OutboxSeq>, DbError> {
-    let mut statement = tx
-        .prepare(
+    // The unfiltered operator read still works against older schemas without
+    // upgrading them. Only the live API uses the schema 4 result predicate.
+    let result = filter.result.map(|result| match result {
+        AuditResult::Applied => 0,
+        AuditResult::Denied => 1,
+        AuditResult::LockedOut => 2,
+    });
+    let result_predicate = if result.is_some() {
+        "denied + locked_out = ?4"
+    } else {
+        "?4 IS NULL"
+    };
+    let mut statement = conn
+        .prepare(&format!(
             "SELECT seq, request_id, occurred_at, actor, action, denied
-             FROM audit WHERE seq > ?1 ORDER BY seq LIMIT ?2",
-        )
+             FROM audit WHERE seq > ?1 AND seq <= ?2
+               AND (?3 IS NULL OR request_id = ?3)
+               AND {result_predicate}
+               AND (?5 IS NULL OR occurred_at >= ?5)
+               AND (?6 IS NULL OR occurred_at < ?6)
+             ORDER BY seq LIMIT ?7"
+        ))
         .map_err(storage)?;
     let items = statement
         .query_map(
             (
                 page.after.map_or(0, OutboxSeq::get),
+                through,
+                filter.request_id.as_ref().map(RequestId::as_bytes),
+                result,
+                filter.from.map(Timestamp::as_unix_micros),
+                filter.before.map(Timestamp::as_unix_micros),
                 sql::limit_plus_one(page.limit),
             ),
             |row| {
+                let action = decode::<StoredAction>(row, 4)?.0;
+                let result = if matches!(action, AuditAction::PasswordLockout(..)) {
+                    AuditResult::LockedOut
+                } else if row.get(5)? {
+                    AuditResult::Denied
+                } else {
+                    AuditResult::Applied
+                };
                 Ok(AuditEntry {
                     seq: sql::seq(row, 0)?,
                     request: Request {
@@ -263,12 +316,8 @@ pub(crate) fn list_audit(
                     },
                     recorded_at: sql::timestamp(row, 2)?,
                     actor: decode::<StoredActor>(row, 3)?.0,
-                    action: decode::<StoredAction>(row, 4)?.0,
-                    result: if row.get(5)? {
-                        AuditResult::Denied
-                    } else {
-                        AuditResult::Applied
-                    },
+                    action,
+                    result,
                 })
             },
         )

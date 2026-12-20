@@ -192,7 +192,9 @@ pub trait Db: Send + Sync {
     /// Applies [`PasswordThrottle::after_failure`] to the current pair and
     /// commits the result, anonymous denial audit and outbox row together,
     /// including for unknown logins. A fifth failure commits the pause as a
-    /// successful write returning `Paused`. For an already-paused pair,
+    /// successful write returning `Paused`, with a distinct `LockedOut` audit
+    /// result and an opaque ID stable for the lifetime of the throttle bucket.
+    /// For an already-paused pair,
     /// commit the denial audit and outbox row and return the existing
     /// `Paused` status without extending the pause.
     fn record_password_failure(
@@ -524,6 +526,16 @@ pub trait Db: Send + Sync {
     fn list_audit(
         &self,
         page: PageRequest<OutboxSeq>,
+    ) -> impl Future<Output = Result<Page<AuditEntry, OutboxSeq>, DbError>> + Send {
+        self.list_filtered_audit(page, AuditFilter::default())
+    }
+
+    /// Reads matching audit entries in ascending sequence order. Apply all
+    /// predicates before the limit and cursor lookahead in one read snapshot.
+    fn list_filtered_audit(
+        &self,
+        page: PageRequest<OutboxSeq>,
+        filter: AuditFilter,
     ) -> impl Future<Output = Result<Page<AuditEntry, OutboxSeq>, DbError>> + Send;
 
     /// Commits a standalone instance invalidation event with its causing

@@ -445,7 +445,7 @@ async fn start_worker<S>(
     Ok(exit)
 }
 
-fn open_connection(path: &Path, flags: OpenFlags) -> Result<Connection, DbError> {
+pub(crate) fn open_connection(path: &Path, flags: OpenFlags) -> Result<Connection, DbError> {
     let conn = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(storage)?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(storage)?;

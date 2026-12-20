@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AdminAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/csrf": {
         parameters: {
             query?: never;
@@ -152,6 +168,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description An agent. */
+        AgentId: components["schemas"]["V7"];
         /** @description Public error body. Keep internal diagnostics in logs keyed by request ID. */
         ApiError: {
             /** @description Stable code for clients to branch on. */
@@ -161,6 +179,114 @@ export interface components {
             /** @description Correlates the error with logs and audit entries. */
             request_id: components["schemas"]["RequestId"];
         };
+        AuditActor: {
+            /** @constant */
+            kind: "anonymous";
+        } | {
+            /** @constant */
+            kind: "user";
+            user: components["schemas"]["UserId"];
+        } | {
+            /** @constant */
+            kind: "token";
+            token: components["schemas"]["TokenId"];
+        } | {
+            agent: components["schemas"]["AgentId"];
+            /** @constant */
+            kind: "session";
+            session: components["schemas"]["SessionId"];
+        } | {
+            agent: components["schemas"]["AgentId"];
+            /** @constant */
+            kind: "reviewer";
+            session: components["schemas"]["SessionId"];
+        } | {
+            job: components["schemas"]["JobId"];
+            /** @constant */
+            kind: "job";
+        } | {
+            key: components["schemas"]["DeployKeyId"];
+            /** @constant */
+            kind: "deploy_key";
+        } | {
+            component: components["schemas"]["AuditComponent"];
+            /** @constant */
+            kind: "braid";
+        };
+        /** @enum {string} */
+        AuditComponent: "queue" | "restack" | "gc" | "settings";
+        /** @description Credential-free audit record shared by the HTTP response and operator output. */
+        AuditEntryView: {
+            action: components["schemas"]["AuditOperation"];
+            actor: components["schemas"]["AuditActor"];
+            principal: components["schemas"]["UserId"] | null;
+            /** @description Unix microseconds at operation time, as an exact decimal string. */
+            recorded_at: string;
+            request_id: components["schemas"]["RequestId"];
+            resource: components["schemas"]["AuditResource"];
+            result: components["schemas"]["AuditOutcome"];
+            /** @description Exact decimal audit position. */
+            sequence: string;
+        };
+        /** @enum {string} */
+        AuditOperation: "setup_token_rotated" | "instance_claimed" | "user_created" | "invite_issued" | "invite_redeemed" | "invite_revoked" | "user_disabled" | "password_failure" | "password_lockout" | "password_accepted" | "pending_password_revoked" | "password_set" | "totp_enrolled" | "totp_removed" | "recovery_code_revoked" | "passkey_registered" | "passkey_renamed" | "passkey_counter_regression" | "passkey_removed" | "signed_in" | "sign_in_denied" | "web_session_revoked" | "other_web_sessions_revoked" | "instance_settings_set" | "feature_flag_set";
+        /** @enum {string} */
+        AuditOutcome: "applied" | "denied" | "locked_out";
+        AuditResource: {
+            /** @constant */
+            kind: "instance";
+        } | {
+            /** @constant */
+            kind: "user";
+            user: components["schemas"]["UserId"];
+        } | {
+            /** @constant */
+            kind: "invite";
+            selector: string;
+        } | {
+            /** @constant */
+            kind: "invite_redemption";
+            member: components["schemas"]["UserId"];
+            selector: string;
+        } | {
+            /** @constant */
+            kind: "pending_password";
+            pending: components["schemas"]["PendingPasswordId"];
+            user: components["schemas"]["UserId"];
+        } | {
+            code: components["schemas"]["RecoveryCodeId"];
+            /** @constant */
+            kind: "recovery_code";
+            user: components["schemas"]["UserId"];
+        } | {
+            /** @constant */
+            kind: "sign_in";
+            method: components["schemas"]["AuditSignInMethod"];
+        } | {
+            id: string;
+            /** @constant */
+            kind: "password_throttle";
+            until: string;
+        } | {
+            /** @constant */
+            kind: "web_session";
+            session: components["schemas"]["WebSessionId"];
+            user: components["schemas"]["UserId"];
+        } | {
+            current: components["schemas"]["WebSessionId"];
+            /** @constant */
+            kind: "other_web_sessions";
+            revoked: string;
+            user: components["schemas"]["UserId"];
+        } | {
+            /** @constant */
+            kind: "feature_flag";
+            name: string;
+        };
+        /** @enum {string} */
+        AuditSignInMethod: "password" | "totp" | "recovery_code" | "passkey";
+        /** @description A repository deploy key record. */
+        DeployKeyId: components["schemas"]["V7"];
         /** @description Machine-readable API error codes. The JSON spellings are stable. */
         ErrorCode: "invalid_request" | "unauthenticated" | "forbidden" | "not_found" | "conflict" | "payload_too_large" | "headers_too_large" | "rate_limited" | "deadline_exceeded" | "unavailable" | "internal";
         /** @enum {string} */
@@ -186,11 +312,22 @@ export interface components {
         };
         /** @enum {string} */
         "Input.Topic": "account";
+        /** @description A pipeline job. */
+        JobId: components["schemas"]["V7"];
         /** @description A bounded list response. `next_cursor` is `null` at the end of the list. */
         Page: {
             items: components["schemas"]["WebSessionView"][];
             next_cursor: string | null;
         };
+        /** @description A bounded list response. `next_cursor` is `null` at the end of the list. */
+        Page2: {
+            items: components["schemas"]["AuditEntryView"][];
+            next_cursor: string | null;
+        };
+        /** @description A pending password sign-in, separate from its continuation secret. */
+        PendingPasswordId: components["schemas"]["V7"];
+        /** @description An individual recovery code, separate from its secret. */
+        RecoveryCodeId: components["schemas"]["V7"];
         /** @enum {string} */
         RefetchReason: "cursor_expired";
         /** @description A request correlation identifier. */
@@ -198,8 +335,14 @@ export interface components {
         SessionCsrf: {
             session_id: components["schemas"]["WebSessionId"];
         };
+        /** @description An agent session. */
+        SessionId: components["schemas"]["V7"];
+        /** @description An access token record, not the credential itself. */
+        TokenId: components["schemas"]["V7"];
         /** @enum {string} */
         Topic: "account";
+        /** @description A person with an instance account. */
+        UserId: components["schemas"]["V7"];
         /** Format: uuid */
         V7: string;
         WebSessionClientView: {
@@ -352,6 +495,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebSessionRevocation"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            default: components["responses"]["ApiError"];
+        };
+    };
+    AdminAudit: {
+        parameters: {
+            query?: {
+                /** @description Opaque continuation from the previous page, at most 512 UTF-8 bytes after decoding. */
+                cursor?: string;
+                /** @description Maximum number of items to return. */
+                limit?: number;
+                /** @description Match the recorded outcome. */
+                result?: "applied" | "denied" | "locked_out";
+                /** @description Match the exact request UUID. */
+                request_id?: string;
+                /** @description Inclusive operation time, in signed decimal Unix microseconds. */
+                from?: string;
+                /** @description Exclusive operation time, in signed decimal Unix microseconds. */
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page2"];
                 };
             };
             429: components["responses"]["RateLimited"];

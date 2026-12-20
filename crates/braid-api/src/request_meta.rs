@@ -128,6 +128,7 @@ impl RetryActor {
 pub struct PageRequest<'a> {
     limit: PageLimit,
     cursor: Option<Cow<'a, str>>,
+    filters: Vec<(&'static str, Cow<'a, str>)>,
 }
 
 impl<'a> PageRequest<'a> {
@@ -139,7 +140,11 @@ impl<'a> PageRequest<'a> {
         {
             return Err(ErrorCode::InvalidRequest);
         }
-        Ok(Self { limit, cursor })
+        Ok(Self {
+            limit,
+            cursor,
+            filters: Vec::new(),
+        })
     }
 
     /// Maximum number of rows to return.
@@ -151,6 +156,17 @@ impl<'a> PageRequest<'a> {
     /// applies live visibility to every returned row.
     pub fn cursor(&self) -> Option<&str> {
         self.cursor.as_deref()
+    }
+
+    pub(crate) fn with_filters(mut self, filters: Vec<(&'static str, Cow<'a, str>)>) -> Self {
+        self.filters = filters;
+        self
+    }
+
+    pub(crate) fn filter(&self, name: &str) -> Option<&str> {
+        self.filters
+            .iter()
+            .find_map(|(key, value)| (*key == name).then_some(value.as_ref()))
     }
 
     /// Build a page after selecting rows in stable domain order.

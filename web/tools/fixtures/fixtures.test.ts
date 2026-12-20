@@ -125,6 +125,9 @@ function edit(body: unknown, headers = { "Content-Type": "application/json", "If
 
 test("the generated API is covered without falling through to the app", async () => {
   const fetchFixture = await listen(generated, createOperations());
+  const audit = await fetchFixture("/api/v1/admin/audit?result=locked_out&limit=1");
+  expect(audit.status).toBe(200);
+  expect(await audit.json()).toEqual({ items: [], next_cursor: null });
   const health = await fetchFixture("/healthz");
   expect(health.status).toBe(200);
   expect(health.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);

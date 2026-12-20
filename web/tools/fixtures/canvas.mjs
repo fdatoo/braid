@@ -62,6 +62,7 @@ export function createOperations() {
   return {
     Health: () => ({ status: 200, body: { ok: true } }),
     Ready: () => ({ status: 200, body: { ok: true } }),
+    AdminAudit: privateOperation(() => ok({ items: [], next_cursor: null })),
     // The stream stays open after the greeting to avoid a reconnect loop.
     OpenEvents: privateOperation(({ header }, id) => {
       if ((header["last-event-id"] ?? "0") !== "0") {

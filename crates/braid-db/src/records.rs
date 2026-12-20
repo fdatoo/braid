@@ -136,6 +136,22 @@ impl OutboxSeq {
     }
 }
 
+/// An opaque password throttle bucket ID, independent of the login or address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordThrottleId(OutboxSeq);
+
+impl PasswordThrottleId {
+    /// Uses an instance-local position reserved for this bucket.
+    pub fn from_position(position: OutboxSeq) -> Self {
+        Self(position)
+    }
+
+    /// Returns the underlying value for storage.
+    pub fn position(self) -> OutboxSeq {
+        self.0
+    }
+}
+
 /// A domain mutation that committed with its matching outbox row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Committed<T> {
@@ -164,6 +180,8 @@ pub enum AuditAction {
     UserDisabled(UserId),
     /// A failed password attempt. No account existence is implied.
     PasswordFailure,
+    /// A failed password attempt started a new pause for this bucket.
+    PasswordLockout(PasswordThrottleId, Timestamp),
     /// A password was accepted for a pending sign-in, not a web session.
     PasswordAccepted(UserId),
     /// A pending password sign-in was revoked under its owner.
@@ -218,6 +236,8 @@ pub enum AuditResult {
     Applied,
     /// Authentication was denied and the failure was recorded.
     Denied,
+    /// Authentication was denied and this failure started a pause.
+    LockedOut,
 }
 
 /// Audit row written by the same transaction as the privileged change.
@@ -242,6 +262,19 @@ impl AuditEntry {
     pub fn principal(&self) -> Option<UserId> {
         self.actor.principal_user()
     }
+}
+
+/// Optional predicates applied together before taking an audit page.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AuditFilter {
+    /// Match the exact request ID.
+    pub request_id: Option<RequestId>,
+    /// Match the recorded outcome.
+    pub result: Option<AuditResult>,
+    /// Inclusive start of the operation time range.
+    pub from: Option<Timestamp>,
+    /// Exclusive end of the operation time range.
+    pub before: Option<Timestamp>,
 }
 
 /// A thin outbox event, with no credentials or resource contents.

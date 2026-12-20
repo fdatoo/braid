@@ -339,6 +339,7 @@ fn account_change(kind: OutboxKind) -> Option<UserId> {
             | AuditAction::InviteIssued(_)
             | AuditAction::InviteRevoked(_)
             | AuditAction::PasswordFailure
+            | AuditAction::PasswordLockout(..)
             | AuditAction::PasskeyCounterRegression
             | AuditAction::PasswordAccepted(_)
             | AuditAction::SignInDenied(_)

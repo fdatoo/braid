@@ -374,23 +374,36 @@ impl Db for MemDb {
         request: Request,
         attempt: PasswordAttempt,
     ) -> Result<Committed<PasswordStatus>, DbError> {
-        self.change(
-            Mutation {
+        self.transaction(|state, now| {
+            let mutation = Mutation {
                 actor: Actor::Anonymous,
                 request,
-            },
-            |state, now| {
-                let status = match state.throttle(&attempt).after_failure(now) {
-                    Ok(throttle) => {
-                        state.throttles.insert(attempt, throttle);
-                        throttle.stored()
-                    }
-                    Err(DbError::PasswordPaused { until }) => PasswordStatus::Paused { until },
-                    Err(other) => return Err(other),
-                };
-                Ok((status, AuditAction::PasswordFailure))
-            },
-        )
+            };
+            let id = state.throttles.get(&attempt).map(|(id, _)| *id);
+            let next = match state.throttle(&attempt).after_failure(now) {
+                Ok(next) => next,
+                Err(DbError::PasswordPaused { until }) => {
+                    return state.record_change(
+                        mutation,
+                        now,
+                        AuditAction::PasswordFailure,
+                        PasswordStatus::Paused { until },
+                    );
+                }
+                Err(other) => return Err(other),
+            };
+            let action = match next.stored() {
+                PasswordStatus::Ready { .. } => AuditAction::PasswordFailure,
+                PasswordStatus::Paused { until } => AuditAction::PasswordLockout(
+                    id.ok_or_else(|| storage_error("paused throttle has no audit ID"))?,
+                    until,
+                ),
+            };
+            let committed = state.record_change(mutation, now, action, next.stored())?;
+            let id = id.unwrap_or_else(|| PasswordThrottleId::from_position(committed.seq));
+            state.throttles.insert(attempt, (id, next));
+            Ok(committed)
+        })
     }
 
     async fn record_password_denial(&self, request: Request) -> Result<Committed<()>, DbError> {
@@ -909,13 +922,22 @@ impl Db for MemDb {
         })
     }
 
-    async fn list_audit(
+    async fn list_filtered_audit(
         &self,
         request: PageRequest<OutboxSeq>,
+        filter: AuditFilter,
     ) -> Result<Page<AuditEntry, OutboxSeq>, DbError> {
         self.read(|state| {
-            let entries =
-                after(&state.audit, request.after).map(|(seq, entry)| (seq, entry.clone()));
+            let entries = after(&state.audit, request.after)
+                .filter(|(_, entry)| {
+                    filter.request_id.is_none_or(|id| id == entry.request.id)
+                        && filter.result.is_none_or(|result| result == entry.result)
+                        && filter.from.is_none_or(|from| from <= entry.recorded_at)
+                        && filter
+                            .before
+                            .is_none_or(|before| entry.recorded_at < before)
+                })
+                .map(|(seq, entry)| (seq, entry.clone()));
             Ok(page(entries, request.limit))
         })
     }

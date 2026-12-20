@@ -616,6 +616,12 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
                 Some(ErrorCode::RateLimited),
             ),
         };
+        if matched.is_ok_and(|route| route.spec().authentication != crate::Authentication::Public) {
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                http::HeaderValue::from_static("no-store"),
+            );
+        }
         output::finish(&mut response, id, self.https_ingress);
         let spec = matched.ok().map(Route::spec);
         let action = spec.map(|spec| tracing::field::debug(spec.action));
@@ -742,7 +748,7 @@ impl<R: Runtime, D: Db, V: Verifier> App<'_, R, D, V> {
         };
         let page = spec
             .cursor_paged
-            .then(|| input::page_request(head.uri.query().unwrap_or_default()))
+            .then(|| input::page_request(head.uri.query().unwrap_or_default(), spec.filters))
             .transpose()?;
         let idempotency_key = if spec.method.is_safe() {
             None

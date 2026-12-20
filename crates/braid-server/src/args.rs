@@ -15,6 +15,8 @@ pub enum Command {
         /// The operator-supplied data root.
         data: PathBuf,
     },
+    /// Print committed audit entries from this local data root.
+    AdminAudit(PathBuf),
 }
 
 impl Command {
@@ -25,7 +27,10 @@ impl Command {
             Some("--version") if args.next().is_none() => Ok(Self::Version),
             Some("serve") => Self::parse_serve(args),
             Some("upgrade") => Self::parse_upgrade(args),
-            _ => Err(UsageError("expected --version, serve, or upgrade")),
+            Some("admin") => Self::parse_admin(args),
+            _ => Err(UsageError(
+                "expected --version, serve, upgrade, or admin audit",
+            )),
         }
     }
 
@@ -72,6 +77,20 @@ impl Command {
         }
         let data = data.ok_or(UsageError("upgrade requires --data"))?;
         Ok(Self::UpgradePlan { data })
+    }
+
+    fn parse_admin(mut args: impl Iterator<Item = OsString>) -> Result<Self, UsageError> {
+        if args.next().as_deref().and_then(|arg| arg.to_str()) != Some("audit") {
+            return Err(UsageError("expected admin audit"));
+        }
+        if args.next().as_deref().and_then(|arg| arg.to_str()) != Some("--data") {
+            return Err(UsageError("admin audit requires --data"));
+        }
+        let data = path_arg(&mut args, "--data requires a path")?;
+        if args.next().is_some() {
+            return Err(UsageError("unexpected argument for admin audit"));
+        }
+        Ok(Self::AdminAudit(data))
     }
 }
 

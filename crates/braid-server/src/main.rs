@@ -13,24 +13,15 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::Serve(options)) => run_server(&options),
-        Ok(Command::UpgradePlan { data }) => match plan_upgrade(&data) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprint!("braid: {error}");
-                let mut cause = error.source();
-                while let Some(error) = cause {
-                    eprint!(": {error}");
-                    cause = error.source();
-                }
-                eprintln!();
-                ExitCode::FAILURE
-            }
-        },
+        Ok(Command::UpgradePlan { data }) => report(plan_upgrade(&data)),
+        Ok(Command::AdminAudit(data)) => {
+            report(braid_cli::admin_audit(&data, std::io::stdout().lock()))
+        }
         Err(error) => {
             eprintln!("braid: {error}");
             eprintln!(
                 "usage: braid --version | braid serve --data PATH [--config PATH] | \
-                 braid upgrade --plan --data PATH"
+                 braid upgrade --plan --data PATH | braid admin audit --data PATH"
             );
             ExitCode::FAILURE
         }
@@ -58,6 +49,20 @@ fn run_server(options: &braid_server::ServeOptions) -> ExitCode {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn run_server(_: &braid_server::ServeOptions) -> ExitCode {
     eprintln!("braid: serve is unavailable on this platform");
+    ExitCode::FAILURE
+}
+
+fn report(result: Result<(), Box<dyn Error>>) -> ExitCode {
+    let Err(error) = result else {
+        return ExitCode::SUCCESS;
+    };
+    eprint!("braid: {error}");
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        eprint!(": {error}");
+        cause = error.source();
+    }
+    eprintln!();
     ExitCode::FAILURE
 }
 

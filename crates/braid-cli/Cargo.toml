@@ -5,5 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+braid-api = { path = "../braid-api" }
+braid-db = { path = "../braid-db" }
+braid-db-sqlite = { path = "../braid-db-sqlite" }
+serde_json.workspace = true
+
 [lints]
 workspace = true

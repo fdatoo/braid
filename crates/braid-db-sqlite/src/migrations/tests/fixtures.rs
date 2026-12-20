@@ -17,7 +17,25 @@ const EPOCH: Timestamp = Timestamp::from_unix_micros(0);
 // Each hook maps the pre-migration rows to their expected post-migration form.
 // An intentional no-op hook asserts all rows are unchanged.
 type Expectation = fn(&mut Payload);
-const EXPECTATIONS: &[Expectation] = &[v2::expect_unknown_metadata, v3::expect_legacy_and_fences];
+const EXPECTATIONS: &[Expectation] = &[
+    v2::expect_unknown_metadata,
+    v3::expect_legacy_and_fences,
+    expect_lockout_metadata,
+];
+
+fn expect_lockout_metadata(before: &mut Payload) {
+    let audit = before.get_mut("main.audit").unwrap();
+    audit.columns.push("locked_out".into());
+    for row in &mut audit.rows {
+        row.push(Value::Integer(0));
+    }
+    // Payload is ordered by column, starting with the (login, source) key.
+    let buckets = before.get_mut("main.password_throttles").unwrap();
+    buckets.columns.push("audit_id".into());
+    for (index, row) in buckets.rows.iter_mut().enumerate() {
+        row.push(Value::Integer(i64::try_from(index).unwrap() + 1));
+    }
+}
 
 fn read_fixture(version: u32) -> [Vec<u8>; FILES.len()] {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -149,7 +167,7 @@ fn up_2_old_schema_rows_survive_to_head() {
                     run(&|tx| v2::populate(tx, &input, historical_activity, device))
                 })
                 .map_err(|error| error.to_string()),
-            3 => runner
+            3 | 4 => runner
                 .run(
                     &(v2::cases(), any::<(bool, bool, i64, [u8; 32])>()),
                     |(input, passkeys)| run(&|tx| v3::populate(tx, &input, passkeys)),
@@ -315,6 +333,51 @@ fn up_1_passkey_metadata_upgrade_recovers_schema_two_on_either_side_of_commit() 
 }
 
 #[test]
+fn up_3_lockout_migration_preserves_existing_throttle_and_denials() {
+    use braid_db::{
+        AuditAction, AuditResult, LoginKey, PageLimit, PageRequest, PasswordAttempt,
+        PasswordStatus, Request,
+    };
+
+    let (executor, rt, dir) = fixture();
+    executor.block_on(async {
+        copy_fixture(&rt, dir.path(), &read_fixture(3)).await.unwrap();
+        let request = Request { id: "0194504a-0000-7000-8000-000000000001".parse().unwrap() };
+        let address = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        {
+            let conn = open_files(&dir.path().join("db")).unwrap();
+            let actor = rmp_serde::to_vec("anonymous").unwrap();
+            let action = rmp_serde::to_vec("password_failure").unwrap();
+            for seq in 1..=4 {
+                conn.execute("INSERT INTO outbox VALUES (?1, ?2, ?3)", (seq, &actor, &action)).unwrap();
+                conn.execute(
+                    "INSERT INTO audit VALUES (?1, ?2, 0, ?3, ?4, 1)",
+                    (seq, request.id.as_bytes(), &actor, &action),
+                ).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO password_throttles VALUES ('account', ?1, 1, NULL)",
+                [address.to_ipv6_mapped().octets()],
+            ).unwrap();
+        }
+        let page = PageRequest { after: None, limit: PageLimit::new(10).unwrap() };
+        let before = crate::AuditReader::open(dir.path()).unwrap().read(page.clone()).unwrap().items;
+        assert_eq!(before.len(), 4);
+        assert!(before.iter().all(|row| row.result == AuditResult::Denied));
+        let db = crate::SqliteDb::open(&rt, dir.path()).await.unwrap();
+        let pair = PasswordAttempt::new(LoginKey::new("account").unwrap(), address.into());
+        assert_eq!(db.password_status(&pair).await.unwrap(), PasswordStatus::Ready { remaining: 1 });
+        let attempt = db.record_password_failure(request, pair).await.unwrap();
+        let PasswordStatus::Paused { until } = attempt.value else { panic!("fifth failure did not pause") };
+        let after = db.list_audit(page).await.unwrap().items;
+        assert_eq!(&after[..4], before.as_slice());
+        let last = &after[4];
+        assert_eq!(last.result, AuditResult::LockedOut);
+        assert!(matches!(last.action, AuditAction::PasswordLockout(id, deadline) if id.position().get() == 1 && deadline == until));
+    });
+}
+
+#[test]
 fn up_2_passkey_metadata_preserves_legacy_rows_without_activating_them() {
     use braid_db::{PageLimit, PageRequest, PasskeyId};
     use rusqlite::types::Value::{Blob, Integer, Null};
@@ -330,16 +393,16 @@ fn up_2_passkey_metadata_preserves_legacy_rows_without_activating_them() {
             let db_dir = dir.path().join("db");
             seed_legacy_passkeys(&open_files(&db_dir).unwrap(), owner);
             let pending = plan(&rt, dir.path()).await.unwrap();
-            assert_eq!(pending.len(), 3 - version as usize);
+            assert_eq!(pending.len(), REGISTRY.len() - version as usize);
             assert_eq!(
-                pending.last(),
+                pending.iter().find(|step| step.version == 3),
                 Some(&PlannedMigration {
                     version: 3,
                     name: "add passkey metadata",
                 })
             );
             let db = crate::SqliteDb::open(&rt, dir.path()).await.unwrap();
-            assert_eq!(db.schema_version().await.unwrap(), 3);
+            assert_eq!(db.schema_version().await.unwrap(), head(REGISTRY));
             assert!(plan(&rt, dir.path()).await.unwrap().is_empty());
             assert!(db.is_claimed().await.unwrap());
             let tables = rows(&open_files(&db_dir).unwrap()).unwrap();

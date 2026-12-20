@@ -217,7 +217,7 @@ fn shared_conformance_recovers_vfs_cut() {
             let db = SqliteDb::open_with_clock(&rt, recovered.path(), clock)
                 .await
                 .unwrap();
-            assert_eq!(db.schema_version().await.unwrap(), 3);
+            assert_eq!(db.schema_version().await.unwrap(), 4);
             assert_eq!(
                 conformance::crash_checkpoint_view(&db).await,
                 String::from_utf8(expected).unwrap(),

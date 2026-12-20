@@ -2,21 +2,174 @@ use super::*;
 use braid_api::credentials::{
     CredentialKind, CredentialSubject, authenticate_web_session, mint, present_pending_password,
 };
-use braid_api::identity::{Password, Protocol, hash_password};
+use braid_api::identity::{Password, PasswordVerification, Protocol, hash_password};
 use braid_db::{
-    AuditAction, IssuedCredential, LoginKey, NewUser, NewWebSession, PageLimit, PageRequest,
-    PasswordAttempt, PasswordCompletion, PasswordFactor, PasswordStatus, Request, SetupTokenHash,
-    SignInAttempt, SignInOutcome, WebSession, WebSessionClient, WebSessionHash,
+    AuditAction, AuditFilter, AuditResult, IssuedCredential, LoginKey, Mutation, NewUser,
+    NewWebSession, PageLimit, PageRequest, PasswordAttempt, PasswordCompletion, PasswordFactor,
+    PasswordStatus, Request, SetupTokenHash, SignInAttempt, SignInOutcome, WebSession,
+    WebSessionClient, WebSessionHash,
 };
 use braid_db_mem::MemDb;
+use braid_db_sqlite::SqliteDb;
 use braid_rt::{Clock, Duration};
-use braid_types::{RequestId, Timestamp, UserId, WebSessionId};
+use braid_types::{Actor, RequestId, Timestamp, UserId, WebSessionId};
 use rt_tokio::{Executor, TokioRuntime};
 use std::{
     net::Ipv4Addr,
     pin::Pin,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Waker},
 };
+
+struct CountingMismatch(AtomicUsize);
+
+impl PasswordVerifier for CountingMismatch {
+    async fn verify(&self, _: PasswordVerification) -> std::io::Result<bool> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(false)
+    }
+}
+
+struct WriterGate {
+    entered: braid_rt::oneshot::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[derive(Clone)]
+struct GatedClock {
+    rt: TokioRuntime,
+    next: Arc<Mutex<Option<WriterGate>>>,
+}
+
+impl Clock for GatedClock {
+    fn now(&self) -> Timestamp {
+        let gate = self.next.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.entered.send(()).unwrap();
+            gate.resume
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+        self.rt.now()
+    }
+
+    fn monotonic_micros(&self) -> u64 {
+        self.rt.monotonic_micros()
+    }
+}
+
+#[test]
+fn d47_prehash_denial_waits_for_bounded_writer_and_only_admitted_work_survives_cancellation() {
+    let executor = Executor::new().unwrap();
+    let rt = executor.handle();
+    let dir = tempfile::tempdir().unwrap();
+    executor.block_on(async {
+        let clock = GatedClock {
+            rt: rt.clone(),
+            next: Arc::default(),
+        };
+        let db = Arc::new(
+            SqliteDb::open_with_clock(&rt, dir.path(), clock.clone())
+                .await
+                .unwrap(),
+        );
+        let service = PasswordSignIn::default();
+        let verifier = Arc::new(CountingMismatch(AtomicUsize::new(0)));
+        let ctx = |tag| PasswordRequest {
+            request: Request {
+                id: RequestId::from_timestamp(Timestamp::from_unix_micros(0), [tag; 10]).unwrap(),
+            },
+            ..request()
+        };
+        for i in 0..8 {
+            assert!(matches!(
+                service
+                    .start(
+                        db.clone(),
+                        &rt,
+                        verifier.clone(),
+                        ctx(i),
+                        body(&format!(r#"{{"login":"warmup-{i}","password":"unused"}}"#))
+                    )
+                    .await
+                    .unwrap(),
+                PasswordOutcome::InvalidCredentials { remaining: 4 },
+            ));
+        }
+        let (entered, busy) = braid_rt::oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        *clock.next.lock().unwrap() = Some(WriterGate {
+            entered,
+            resume: release,
+        });
+        let mutation = || Mutation {
+            actor: Actor::Anonymous,
+            request: request().request,
+        };
+        let writer = rt.spawn({
+            let db = db.clone();
+            async move { db.append_outbox(mutation()).await }
+        });
+        busy.await.unwrap();
+
+        let submit =
+            |tag| service.start(db.clone(), &rt, verifier.clone(), ctx(tag), missing_login());
+        let mut accepted = Box::pin(submit(9));
+        poll_pending(accepted.as_mut());
+        drop(accepted);
+
+        // The writer has 1,024 queue slots and cannot drain while gated.
+        // Leave enough requests pending to fill it, then cancel at admission.
+        let queued: Vec<_> = (0..2048)
+            .map(|_| {
+                let mut future = Box::pin(db.append_outbox(mutation()));
+                poll_pending(future.as_mut());
+                future
+            })
+            .collect();
+        let mut waiting = Box::pin(submit(10));
+        poll_pending(waiting.as_mut());
+        drop(waiting);
+        drop(queued);
+        resume.send(()).unwrap();
+        writer.join().await.unwrap().unwrap();
+        db.append_outbox(mutation()).await.unwrap();
+
+        let audit_for = async |tag| {
+            db.list_filtered_audit(
+                PageRequest {
+                    after: None,
+                    limit: PageLimit::new(2).unwrap(),
+                },
+                AuditFilter {
+                    request_id: Some(ctx(tag).request.id),
+                    ..AuditFilter::default()
+                },
+            )
+            .await
+            .unwrap()
+            .items
+        };
+        let accepted = audit_for(9).await;
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].actor, Actor::Anonymous);
+        assert_eq!(accepted[0].result, AuditResult::Denied);
+        assert_eq!(
+            accepted[0].action,
+            AuditAction::SignInDenied(braid_db::SignInMethod::Password)
+        );
+        assert!(audit_for(10).await.is_empty());
+        assert_eq!(verifier.0.load(Ordering::Relaxed), 8);
+        let pair = PasswordAttempt::new(LoginKey::new("missing").unwrap(), request().source);
+        assert_eq!(
+            db.password_status(&pair).await.unwrap(),
+            PasswordStatus::Ready { remaining: 5 }
+        );
+    });
+}
 
 const DEADLINE: Duration = Duration::from_secs(30);
 

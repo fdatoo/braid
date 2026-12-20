@@ -1,7 +1,7 @@
 use crate::{SqliteDb, accounts, effects, factors, settings, sign_in};
 use braid_db::{
-    AuditAction, AuditEntry, AuditResult, Committed, Db, DbError, InstanceSettings, InviteMetadata,
-    InviteSelector, InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation,
+    AuditAction, AuditEntry, AuditFilter, AuditResult, Committed, Db, DbError, InstanceSettings,
+    InviteMetadata, InviteSelector, InviteTokenHash, IssuedCredential, Login, LoginKey, Mutation,
     NewPendingPassword, NewUser, NewWebSession, OutboxEvent, OutboxSeq, Page, PageLimit,
     PageRequest, Passkey, PasskeyId, PasskeyMetadata, PasskeyName, PasskeyProof,
     PasskeyRegistration, PasswordAttempt, PasswordCompletion, PasswordHash, PasswordProof,
@@ -406,11 +406,13 @@ impl Db for SqliteDb {
             .await
     }
 
-    async fn list_audit(
+    async fn list_filtered_audit(
         &self,
         page: PageRequest<OutboxSeq>,
+        filter: AuditFilter,
     ) -> Result<Page<AuditEntry, OutboxSeq>, DbError> {
-        self.read(move |tx| effects::list_audit(tx, page)).await
+        self.read(move |tx| effects::list_audit(tx, page, filter, i64::MAX))
+            .await
     }
 
     async fn append_outbox(&self, mutation: Mutation) -> Result<Committed<()>, DbError> {

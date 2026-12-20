@@ -17,6 +17,7 @@ macro_rules! routes {
             body_cap: $cap:expr,
             $(csrf_exempt: $reason:literal,)?
             $(pagination: $pagination:ident,)?
+            $(filters: $filters:expr,)?
             $(precondition: $precondition:ident,)?
             $(browser_reply: $browser_reply:ident,)?
             handle: $handle:path,
@@ -58,6 +59,7 @@ macro_rules! routes {
                             $crate::route_macro::routes!(@exemption $($reason)?),
                         ),
                         cursor_paged: $crate::route_macro::routes!(@pagination $($pagination)?),
+                        filters: $crate::route_macro::routes!(@filters $($pagination)? $(, $filters)?),
                         requires_if_match: $crate::route_macro::routes!(@precondition $($precondition)?),
                         server_sent_events: $crate::route_macro::routes!(@is_stream $($stream)?),
                         request_type: $crate::route_macro::routes!(@request_type $format $(($body))?),
@@ -163,6 +165,8 @@ macro_rules! routes {
     (@browser_reply) => { $crate::registry::BrowserReply::None };
     (@browser_reply $reply:ident) => { $crate::registry::BrowserReply::$reply };
     (@pagination cursor) => { true };
+    (@filters $($pagination:ident)?) => { &[] };
+    (@filters cursor, $filters:expr) => { $filters };
     (@check_page $metadata:expr, $response:ident) => {};
     (@check_page $metadata:expr, $response:ident, cursor) => {
         $metadata.page.ok_or(braid_types::ErrorCode::InvalidRequest)?.check(&$response.body)?;

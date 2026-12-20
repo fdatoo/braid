@@ -237,6 +237,14 @@ pub async fn pending_password_expired_revocation<D: Db>(
     clock.set(expires + 1);
     assert!(matches!(revoke(70, expired).await, Err(DbError::NotFound)));
     assert_changes(&db, anchor.seq, vec![]).await;
+    clock.set(expires - 1);
+    let last = db
+        .list_pending_passwords(owner, page(Some(pending_input(65, 65).id), 10))
+        .await
+        .unwrap();
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].id, expired);
+    clock.set(expires + 1);
 
     // One successful start cleans up at most 64 rows in SQLite. Selector
     // 66 sorts after that batch, but must behave as absent on both adapters.

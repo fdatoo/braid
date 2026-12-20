@@ -179,6 +179,12 @@ dependencies = [
 [[package]]
 name = "braid-cli"
 version = "0.1.0"
+dependencies = [
+ "braid-api",
+ "braid-db",
+ "braid-db-sqlite",
+ "serde_json",
+]
 
 [[package]]
 name = "braid-db"
@@ -333,6 +339,7 @@ dependencies = [
  "base64ct",
  "braid-api",
  "braid-blob",
+ "braid-cli",
  "braid-db",
  "braid-db-mem",
  "braid-db-sqlite",

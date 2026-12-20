@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 braid-api = { path = "../braid-api" }
 braid-blob = { path = "../braid-blob" }
+braid-cli = { path = "../braid-cli" }
 braid-db = { path = "../braid-db" }
 braid-db-sqlite = { path = "../braid-db-sqlite" }
 braid-rt.workspace = true

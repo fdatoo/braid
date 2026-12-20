@@ -226,3 +226,23 @@ fn ad_5_pending_completion_races() {
         async |clock| fixture.open(clock).await,
     ));
 }
+
+#[test]
+fn m0_privileged_operations_audit() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::m0_privileged_operations_audit(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}
+
+#[test]
+fn d47_password_lockout_audit() {
+    let executor = Executor::new().unwrap();
+    let fixture = Fixture::new(&executor);
+    executor.block_on(conformance::d47_password_lockout_audit(
+        &fixture.rt,
+        async |clock| fixture.open(clock).await,
+    ));
+}

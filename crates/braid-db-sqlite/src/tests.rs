@@ -200,7 +200,7 @@ fn bundled_sqlite_owns_three_wal_files_and_read_only_connections() {
         }
         let synchronous: i64 = db.meta.write(|tx| tx.pragma_query_value(None, "synchronous", |row| row.get(0)).map_err(storage)).await.unwrap();
         assert_eq!(synchronous, 2);
-        assert_eq!(db.schema_version().await.unwrap(), 3);
+        assert_eq!(db.schema_version().await.unwrap(), 4);
         for name in ["meta", "stream", "search"] {
             assert!(rt.file_len(&dir.path().join("db").join(format!("{name}.db"))).await.unwrap() > 0);
         }
@@ -1473,8 +1473,47 @@ fn d47_paused_pairs_record_denials_without_extending_or_locking_other_pairs() {
         clock.set(1000);
         assert_eq!(db.password_status(&admin).await.unwrap(), PasswordStatus::Ready { remaining: 5 });
         let audits = db.list_audit(page(None, 50)).await.unwrap().items;
-        assert_eq!(audits.iter().filter(|entry| entry.action == AuditAction::PasswordFailure).count(), 11);
+        assert_eq!(audits.iter().filter(|entry| entry.action == AuditAction::PasswordFailure).count(), 9);
+        assert_eq!(audits.iter().filter(|entry| entry.result == AuditResult::LockedOut).count(), 2);
         assert!(audits.iter().filter(|entry| entry.action == AuditAction::PasswordFailure).all(|entry| entry.actor == Actor::Anonymous && entry.result == AuditResult::Denied));
+    });
+}
+
+#[test]
+fn d47_lockout_rolls_back_audit_and_outbox_when_throttle_write_fails() {
+    let (executor, rt, dir, clock) = fixture();
+    executor.block_on(async {
+        let db = open(&rt, dir.path(), &clock).await;
+        let pair = attempt("account", "192.0.2.1");
+        for _ in 0..4 {
+            db.record_password_failure(request(1), pair.clone())
+                .await
+                .unwrap();
+        }
+        execute_test_sql(
+            &db,
+            "CREATE TRIGGER fail_pause BEFORE UPDATE ON password_throttles \
+             BEGIN SELECT raise(ABORT, 'test throttle failure'); END",
+        )
+        .await;
+        assert!(matches!(
+            db.record_password_failure(request(2), pair.clone()).await,
+            Err(DbError::Storage(_))
+        ));
+        assert_eq!(
+            db.password_status(&pair).await.unwrap(),
+            PasswordStatus::Ready { remaining: 1 }
+        );
+        assert_eq!(db.list_audit(page(None, 10)).await.unwrap().items.len(), 4);
+        assert_eq!(db.read_outbox(page(None, 10)).await.unwrap().items.len(), 4);
+        execute_test_sql(&db, "DROP TRIGGER fail_pause").await;
+        let retried = db.record_password_failure(request(3), pair).await.unwrap();
+        let audits = db
+            .list_audit(page(OutboxSeq::new(retried.seq.get() - 1), 1))
+            .await
+            .unwrap();
+        assert_eq!(audits.items[0].result, AuditResult::LockedOut);
+        assert_eq!(audits.items[0].request, request(3));
     });
 }
 

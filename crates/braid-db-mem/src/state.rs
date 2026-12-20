@@ -13,7 +13,7 @@ pub(super) struct State {
     pub invites: BTreeMap<InviteSelector, Option<Invite>>,
     pub accounts: BTreeMap<UserId, Account>,
     pub logins: BTreeMap<LoginKey, UserId>,
-    pub throttles: BTreeMap<PasswordAttempt, PasswordThrottle>,
+    pub throttles: BTreeMap<PasswordAttempt, (PasswordThrottleId, PasswordThrottle)>,
     pub pending_passwords: BTreeMap<PendingPasswordId, PendingPassword>,
     pub sessions: BTreeMap<WebSessionId, Session>,
     pub passkeys: BTreeMap<PasskeyId, PasskeySlot>,
@@ -67,7 +67,10 @@ impl State {
     }
 
     pub fn throttle(&self, pair: &PasswordAttempt) -> PasswordThrottle {
-        self.throttles.get(pair).copied().unwrap_or_default()
+        self.throttles
+            .get(pair)
+            .map(|(_, throttle)| *throttle)
+            .unwrap_or_default()
     }
 
     pub fn password_proof_is_current(&self, proof: &PasswordProof, now: Timestamp) -> bool {
@@ -245,6 +248,7 @@ impl State {
             AuditAction::PasswordFailure
             | AuditAction::SignInDenied(_)
             | AuditAction::PasskeyCounterRegression => AuditResult::Denied,
+            AuditAction::PasswordLockout(..) => AuditResult::LockedOut,
             _ => AuditResult::Applied,
         };
         let seq = self.append(mutation.actor.clone(), OutboxKind::Change(action.clone()))?;

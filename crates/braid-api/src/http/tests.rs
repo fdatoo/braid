@@ -269,6 +269,167 @@ fn op_1_admission_precedes_body_loads_and_password_work() {
 }
 
 #[test]
+fn admin_audit_requires_admin_and_pages_matching_rows() {
+    const PATH: &str = "/api/v1/admin/audit";
+    const SECOND_DENIAL: &str = "0194504a-0000-7000-8000-000000000020";
+    simulate(|rt| async move {
+        let db = MemDb::new(rt.clone());
+        let request = |id: &str| braid_db::Request {
+            id: id.parse().unwrap(),
+        };
+        let at = rt.now().as_unix_micros();
+        db.record_password_denial(request(FIXTURE_ID))
+            .await
+            .unwrap();
+        db.rotate_setup_token(
+            request(FIXTURE_ID),
+            braid_db::IssuedCredential {
+                hash: braid_db::SetupTokenHash::from_bytes([71; 32]),
+                display_hint: [71; 4],
+            },
+        )
+        .await
+        .unwrap();
+        db.record_password_denial(request(SECOND_DENIAL))
+            .await
+            .unwrap();
+
+        let get = async |auth: &TestAuth, query: &str| {
+            respond(
+                &rt,
+                &db,
+                auth,
+                Request::get(format!("{PATH}{query}"))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+        };
+        assert_eq!(get(&TestAuth(None), "").await.0, StatusCode::UNAUTHORIZED);
+        let member = TestAuth(Some(SECOND_DENIAL.parse().unwrap()));
+        assert_eq!(get(&member, "").await.0, StatusCode::FORBIDDEN);
+
+        let admin = TestAuth(Some(OWNER.parse().unwrap()));
+        let (status, headers, body) = get(&admin, "?result=denied&limit=1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let json = |body: Bytes| serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+        let first = json(body);
+        assert_eq!(
+            first["items"],
+            serde_json::json!([{
+                "sequence": "1",
+                "actor": {"kind": "anonymous"},
+                "principal": null,
+                "action": "sign_in_denied",
+                "resource": {"kind": "sign_in", "method": "password"},
+                "request_id": FIXTURE_ID,
+                "result": "denied",
+                "recorded_at": at.to_string(),
+            }])
+        );
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let (status, _, body) =
+            get(&admin, &format!("?result=denied&limit=1&cursor={cursor}")).await;
+        assert_eq!(status, StatusCode::OK);
+        let last = json(body);
+        assert_eq!(last["items"].as_array().unwrap().len(), 1);
+        assert_eq!(last["items"][0]["request_id"], SECOND_DENIAL);
+        assert_eq!(last["next_cursor"], serde_json::Value::Null);
+
+        let (_, _, body) = get(
+            &admin,
+            &format!(
+                "?result=applied&request_id={FIXTURE_ID}&from={at}&before={}",
+                at + 1
+            ),
+        )
+        .await;
+        let setup = json(body);
+        assert_eq!(setup["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            setup["items"][0]["actor"],
+            serde_json::json!({"kind": "braid", "component": "settings"})
+        );
+        assert_eq!(
+            setup["items"][0]["resource"],
+            serde_json::json!({"kind": "instance"})
+        );
+
+        let (_, _, body) = get(&admin, &format!("?before={at}")).await;
+        assert_eq!(json(body)["items"], serde_json::json!([]));
+        for invalid in [
+            "?result=ok",
+            "?result=applied&%72esult=applied",
+            "?request_id=0",
+            "?from=10&before=9",
+            "?before=%00",
+            "?cursor=0",
+            "?cursor=%2b1",
+            "?unexpected=1",
+            "?limit=101",
+        ] {
+            assert_eq!(
+                get(&admin, invalid).await.0,
+                StatusCode::BAD_REQUEST,
+                "{invalid}"
+            );
+        }
+        let page = DbPageRequest {
+            after: None,
+            limit: PageLimit::new(10).unwrap(),
+        };
+        assert_eq!(db.list_audit(page.clone()).await.unwrap().items.len(), 3);
+        assert_eq!(db.read_outbox(page).await.unwrap().items.len(), 3);
+    });
+}
+
+#[test]
+fn admin_audit_displays_lockout_without_the_login_or_source() {
+    simulate(|rt| async move {
+        let db = MemDb::new(rt.clone());
+        let request = braid_db::Request {
+            id: FIXTURE_ID.parse().unwrap(),
+        };
+        let pair = braid_db::PasswordAttempt::new(
+            braid_db::LoginKey::new("private-login@example.test").unwrap(),
+            "192.0.2.123".parse().unwrap(),
+        );
+        for _ in 0..5 {
+            db.record_password_failure(request, pair.clone())
+                .await
+                .unwrap();
+        }
+        let admin = TestAuth(Some(OWNER.parse().unwrap()));
+        let query = Request::get("/api/v1/admin/audit?result=locked_out")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let (status, _, body) = respond(&rt, &db, &admin, query).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({
+                "items": [{
+                    "sequence": "5",
+                    "actor": {"kind": "anonymous"},
+                    "principal": null,
+                    "action": "password_lockout",
+                    "resource": {
+                        "kind": "password_throttle",
+                        "id": "1",
+                        "until": (rt.now().as_unix_micros() + 900_000_000).to_string()
+                    },
+                    "request_id": FIXTURE_ID,
+                    "result": "locked_out",
+                    "recorded_at": rt.now().as_unix_micros().to_string()
+                }],
+                "next_cursor": null
+            }),
+        );
+    });
+}
+
+#[test]
 fn wa_7_registered_forms_reject_non_exact_shapes() {
     simulate(|rt| async move {
         // Any new form exposed under /api/v1 must bring a positive fixture
@@ -730,8 +891,8 @@ fn edit_headers_and_page_bounds() {
         Err(ErrorCode::InvalidRequest)
     );
 
-    assert_eq!(input::page_request("").unwrap().limit().get(), 50);
-    let request = input::page_request("cursor=before%3A7%2B9&limit=100").unwrap();
+    assert_eq!(input::page_request("", &[]).unwrap().limit().get(), 50);
+    let request = input::page_request("cursor=before%3A7%2B9&limit=100", &[]).unwrap();
     assert_eq!(request.cursor(), Some("before:7+9"));
     assert_eq!(request.limit().get(), 100);
     assert_eq!(
@@ -754,7 +915,10 @@ fn edit_headers_and_page_bounds() {
         "cursor=a&cursor=b",
     ] {
         assert!(
-            matches!(input::page_request(invalid), Err(ErrorCode::InvalidRequest)),
+            matches!(
+                input::page_request(invalid, &[]),
+                Err(ErrorCode::InvalidRequest)
+            ),
             "{invalid}"
         );
     }
@@ -789,7 +953,7 @@ fn ad_4_parser_fuzz_stays_within_per_input_budgets() {
                 let bytes = query.len() + path.len() + form.len();
                 let budget = AllocationBudget::start();
                 let before = wall.monotonic_micros();
-                let _ = black_box(input::page_request(&query));
+                let _ = black_box(input::page_request(&query, &[]));
                 let _ = black_box(routes::captures(EDIT_TEMPLATE, &path));
                 let (status, _, _) = edit(&rt, &owner, EDIT_PATH, form.clone()).await;
                 let elapsed = wall.monotonic_micros() - before;

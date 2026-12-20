@@ -5,6 +5,7 @@
 //! domain time. The caller owns any scratch space and the executor. Use the
 //! real in-memory adapter as the separate reference for the generated workload.
 
+mod audit;
 mod completion;
 mod concurrency;
 pub mod durability;
@@ -15,6 +16,7 @@ mod redemption;
 mod sequential;
 mod web_sessions;
 
+pub use audit::{d47_password_lockout_audit, m0_privileged_operations_audit};
 pub use completion::{ad_5_pending_completion_races, wa_5_pending_completion_checks};
 pub use concurrency::{concurrent_m0_operations, concurrent_m0_operations_with_checkpoint};
 pub use lifecycle::{

@@ -74,6 +74,27 @@ pub(crate) static REGISTRY: &[Migration] = &[
                 .map_err(storage)
         },
     },
+    Migration {
+        version: 4,
+        name: "record password lockout outcomes",
+        apply: |tx| {
+            // Each old bucket required a committed failure, so its rank is no
+            // larger than the previous outbox head. New buckets use new positions.
+            tx.execute_batch(
+                "ALTER TABLE password_throttles ADD COLUMN audit_id INTEGER CHECK (audit_id > 0);
+             WITH ranked AS (
+                SELECT login, source, row_number() OVER (ORDER BY login, source) AS id
+                FROM password_throttles
+             )
+             UPDATE password_throttles AS bucket
+             SET audit_id = ranked.id FROM ranked
+             WHERE bucket.login = ranked.login AND bucket.source = ranked.source;
+             ALTER TABLE audit ADD COLUMN locked_out INTEGER NOT NULL DEFAULT 0
+                CHECK (locked_out IN (0, 1) AND locked_out <= denied);",
+            )
+            .map_err(storage)
+        },
+    },
 ];
 
 /// Lists the migrations startup would apply, without creating or changing files.
@@ -381,6 +402,23 @@ fn probe(path: &Path, mode: ProbeMode) -> Result<Connection, DbError> {
 
 pub(crate) fn head(registry: &[Migration]) -> u32 {
     registry.last().map_or(0, |step| step.version)
+}
+
+pub(crate) fn require_audit_schema(conn: &Connection) -> Result<(), DbError> {
+    let version = schema_version(conn)?;
+    if !(1..=head(REGISTRY)).contains(&version) {
+        return Err(problem(format!(
+            "unsupported meta.db schema version {version}"
+        )));
+    }
+    if conn
+        .pragma_query_value(Some("main"), "application_id", |row| row.get::<_, i32>(0))
+        .map_err(storage)?
+        != SCHEMA_LINEAGE
+    {
+        return Err(problem("meta.db has no supported Braid schema lineage"));
+    }
+    Ok(())
 }
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<u32, DbError> {
