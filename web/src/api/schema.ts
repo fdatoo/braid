@@ -516,6 +516,7 @@ export interface components {
         RequestId: components["schemas"]["V7"];
         SessionCsrf: {
             session_id: components["schemas"]["WebSessionId"];
+            user_id: components["schemas"]["UserId"];
         };
         /** @description An agent session. */
         SessionId: components["schemas"]["V7"];

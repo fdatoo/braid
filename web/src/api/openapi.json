@@ -1088,10 +1088,14 @@
         "properties": {
           "session_id": {
             "$ref": "#/components/schemas/WebSessionId"
+          },
+          "user_id": {
+            "$ref": "#/components/schemas/UserId"
           }
         },
         "required": [
-          "session_id"
+          "session_id",
+          "user_id"
         ],
         "type": "object"
       },
