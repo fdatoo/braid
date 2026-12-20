@@ -142,7 +142,6 @@ pub async fn credential_lifecycle_with_checkpoint<D: Db>(
         .create_first_admin(request(4), setup_token(2), new_user(1), session(1))
         .await
         .unwrap();
-    assert_eq!(grant.value.display_hint, [1; 4]);
     let expiry = NOW + 1 + 30 * 24 * 60 * 60;
     assert_eq!(
         grant.value,
@@ -153,7 +152,9 @@ pub async fn credential_lifecycle_with_checkpoint<D: Db>(
             expires_at: time(expiry),
         }
     );
-    clock.set(expiry - 1);
+    clock.set_time(Timestamp::from_unix_micros(
+        time(expiry).as_unix_micros() - 1,
+    ));
     assert_eq!(
         db.lookup_web_session(session_id(1), &session_hash(1))
             .await

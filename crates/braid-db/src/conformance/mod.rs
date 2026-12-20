@@ -51,26 +51,31 @@ const NOW: i64 = 1_700_000_000;
 /// monotonic time comes from the test runtime.
 #[derive(Clone)]
 pub struct TestClock {
-    wall: Arc<AtomicI64>,
+    wall_micros: Arc<AtomicI64>,
     monotonic: Arc<dyn Clock>,
 }
 
 impl TestClock {
     fn new(rt: &impl Runtime) -> Self {
         Self {
-            wall: Arc::new(AtomicI64::new(NOW)),
+            wall_micros: Arc::new(AtomicI64::new(time(NOW).as_unix_micros())),
             monotonic: Arc::new(rt.clone()),
         }
     }
 
     fn set(&self, seconds: i64) {
-        self.wall.store(seconds, Ordering::SeqCst);
+        self.set_time(time(seconds));
+    }
+
+    fn set_time(&self, timestamp: Timestamp) {
+        self.wall_micros
+            .store(timestamp.as_unix_micros(), Ordering::SeqCst);
     }
 }
 
 impl Clock for TestClock {
     fn now(&self) -> Timestamp {
-        time(self.wall.load(Ordering::SeqCst))
+        Timestamp::from_unix_micros(self.wall_micros.load(Ordering::SeqCst))
     }
 
     fn monotonic_micros(&self) -> u64 {
