@@ -25,7 +25,7 @@ describe("braid.css", () => {
 
   it("defines the normalized fixed tokens and uses them via var()", () => {
     const css = readFileSync(webBraid, "utf8");
-    expect(css).toContain("--b-danger-fg: #1E0C0A;");
+    expect(css).toContain("--b-danger-fg: light-dark(#FFFFFF, #1E0C0A);");
     expect(css).toContain("--b-switch-thumb: #F5F4EF;");
     expect(css).toContain("--b-avatar-fallback-fg: #0E0E0C;");
     expect(css).toContain("color: var(--b-danger-fg);");

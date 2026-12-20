@@ -23,8 +23,8 @@
   --b-accent-fg: light-dark(#FFFFFF, #1A0F20);
   --b-accent-soft: light-dark(#F3E6FA, #2A1F30);
   /* status */
-  --b-success:   light-dark(#2E7D45, #8FD19E);
-  --b-warning:   light-dark(#9A6A12, #E8C27C);
+  --b-success:   light-dark(#2B7641, #8FD19E);
+  --b-warning:   light-dark(#8C6110, #E8C27C);
   --b-danger:    light-dark(#B8382B, #F0958A);
   --b-info:      light-dark(#2F64C4, #8AB4FF);
   --b-merged:    var(--b-accent);
@@ -40,7 +40,7 @@
   /* people (avatar fallbacks) */
   --b-p1: #E8A87C; --b-p2: #8AB4FF; --b-p3: #7CCFC0; --b-p4: #F2C46D; --b-p5: #C3B1FF;
   /* fixed (theme-independent) */
-  --b-danger-fg: #1E0C0A;
+  --b-danger-fg: light-dark(#FFFFFF, #1E0C0A);
   --b-switch-thumb: #F5F4EF;
   --b-avatar-fallback-fg: #0E0E0C;
   /* type */
