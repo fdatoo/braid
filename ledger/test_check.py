@@ -462,6 +462,7 @@ class GateTests(unittest.TestCase):
         self.assertIn("WA-8 waiver", default.stdout)
         self.assertIn("missing due rows: WA-6", default.stderr)
         self.assertEqual(report.returncode, 0)
+        self.assertIn("missing due rows: WA-6", report.stdout)
 
     def test_future_missing_does_not_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -470,6 +471,8 @@ class GateTests(unittest.TestCase):
             write(rows_path, rows_path.read_text().replace('current_milestone = "M1"', 'current_milestone = "M0"'))
             result = run_cli("check.py", "--root", root, "--rows", rows_path)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WA-6 missing (due M1)", result.stdout)
+        self.assertNotIn("missing due rows:", result.stdout + result.stderr)
 
 
 class StaleMapTests(unittest.TestCase):

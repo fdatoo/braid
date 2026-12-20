@@ -332,7 +332,7 @@ def main(argv=None):
             waiver = row["waiver"]
             print(f"{row['id']} waiver {waiver.get('decision', '')} {waiver.get('reason', '')}".rstrip())
         else:
-            print(f"{row['id']} missing")
+            print(f"{row['id']} missing (due {row['milestone']})")
 
     counts = {status: sum(1 for r in results if r["status"] == status) for status in ("tests", "waiver", "missing")}
     due_missing = [r["row"]["id"] for r in results if r["status"] == "missing" and r["due"]]
@@ -340,9 +340,10 @@ def main(argv=None):
         f"{counts['tests']} tests, {counts['waiver']} waiver, {counts['missing']} missing "
         f"({len(due_missing)} due missing, current milestone {current})"
     )
-    if due_missing and not args.report:
-        print(f"missing due rows: {', '.join(due_missing)}", file=sys.stderr)
-        return 1
+    if due_missing:
+        print(f"missing due rows: {', '.join(due_missing)}", file=sys.stdout if args.report else sys.stderr)
+        if not args.report:
+            return 1
     return 0
 
 
