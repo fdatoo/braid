@@ -18,6 +18,8 @@ struct Fixture {
 
 impl Fixture {
     fn new(executor: &Executor) -> Self {
+        #[cfg(unix)]
+        crash::install();
         Self {
             rt: executor.handle(),
             directory: tempfile::tempdir().unwrap(),
@@ -28,9 +30,12 @@ impl Fixture {
     async fn open(&self, clock: TestClock) -> SqliteDb {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let directory = self.directory.path().join(id.to_string());
-        SqliteDb::open_with_clock(&self.rt, &directory, clock)
+        let db = SqliteDb::open_with_clock(&self.rt, &directory, clock)
             .await
-            .unwrap()
+            .unwrap();
+        #[cfg(unix)]
+        crash::assert_wrapped(&directory);
+        db
     }
 }
 

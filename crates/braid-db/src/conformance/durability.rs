@@ -13,6 +13,8 @@ pub enum Write {
     Invite(u8),
     /// Consume an invite and create the member, login keys and credentials.
     Redeem(u8),
+    /// Persist a password continuation for a new member.
+    Begin(u8),
     /// Grant a web session for the new member.
     Grant(u8),
     /// Disable a member and revoke their live sessions.
@@ -32,9 +34,9 @@ pub fn groups(seed: u64) -> Vec<Vec<Write>> {
     let mut random = Seed(seed);
     let mut groups = vec![vec![Write::RotateSetup, Write::Claim, Write::Invite(2)]];
     for user in 2..=5 {
-        let mut writes = vec![Write::Redeem(user), Write::Grant(user)];
+        let mut writes = vec![Write::Redeem(user), Write::Begin(user), Write::Grant(user)];
         if user < 5 {
-            writes.insert(random.pick(3), Write::Invite(user + 1));
+            writes.insert(random.pick(writes.len() + 1), Write::Invite(user + 1));
         }
         if user > 2 && (user == 3 || random.pick(2) == 0) {
             writes.insert(random.pick(writes.len() + 1), Write::Disable(user - 1));
@@ -93,16 +95,23 @@ impl Write {
                 .await?
                 .seq
             }
+            Self::Begin(user) => {
+                let started =
+                    start_password(db, slot(user, 5), proof(user.into(), 1, 4, NOW + 30)).await?;
+                assert_eq!(started.value, PasswordStart::Pending);
+                started.seq
+            }
             Self::Grant(user) => {
                 let session = session(user.into());
                 let hint = session.display_hint;
-                let grant = db
-                    .create_web_session(
-                        request(slot(user, 2)),
-                        proof(user.into(), 1, 4, NOW + 30),
-                        session,
-                    )
-                    .await?;
+                let grant = complete_password(
+                    db,
+                    request(slot(user, 2)),
+                    pending_presentation(slot(user, 5), 4),
+                    PasswordFactor::PasswordOnly,
+                    session,
+                )
+                .await?;
                 let SignInOutcome::Granted(session) = grant.value else {
                     panic!(
                         "expected a session grant for member {user}, got {:?}",

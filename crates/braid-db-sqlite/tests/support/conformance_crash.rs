@@ -10,7 +10,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 // The named unit-test driver also uses the post-sync and torn-page fault modes.
@@ -24,6 +24,25 @@ use vfs::{Call, Fault, File};
 
 const CUT: i32 = 73;
 static ROUTE: OnceLock<Route> = OnceLock::new();
+static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+pub(super) fn install() {
+    // This integration binary owns its SQLite registry. Only the isolated
+    // cut child arms a device. Ordinary fixtures exercise the same callbacks.
+    vfs::register(true);
+}
+
+pub(super) fn assert_wrapped(directory: &Path) {
+    // SQLite may resolve symlinks in the temporary directory prefix.
+    let root = directory.parent().unwrap().file_name().unwrap();
+    let wal = Path::new(root)
+        .join(directory.file_name().unwrap())
+        .join("db/meta.db-wal");
+    let mut opened = OPENED.lock().unwrap();
+    let count = opened.len();
+    opened.retain(|path| !path.ends_with(&wal));
+    assert!(opened.len() < count, "VFS missed {}", wal.display());
+}
 
 struct Route {
     suffix: PathBuf,
@@ -32,13 +51,19 @@ struct Route {
 }
 
 fn disk_for(name: &CStr, file: File) -> Option<vfs::Device> {
-    let route = ROUTE.get()?;
+    let path = Path::new(OsStr::from_bytes(name.to_bytes()));
+    if file == File::Wal {
+        OPENED.lock().unwrap().push(path.to_owned());
+    }
+    let Some(route) = ROUTE.get() else {
+        return Some(vfs::Device::default());
+    };
     let leaf = match file {
         File::Main => "meta.db",
         File::Wal => "meta.db-wal",
     };
-    if !Path::new(OsStr::from_bytes(name.to_bytes())).ends_with(route.suffix.join(leaf)) {
-        return None;
+    if !path.ends_with(route.suffix.join(leaf)) {
+        return Some(vfs::Device::default());
     }
     if file == File::Wal {
         route.wal_opens.fetch_add(1, Ordering::Relaxed);
@@ -230,10 +255,6 @@ fn conformance_child() {
             })
             .is_ok()
     );
-    // This test binary is alone in a one-test child. The parent and other
-    // integration tests never see a changed global SQLite default.
-    vfs::register(true);
-
     executor.block_on(async {
         match family.as_str() {
             "sequential" => {
