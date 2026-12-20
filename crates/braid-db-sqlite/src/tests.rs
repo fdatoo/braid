@@ -1374,7 +1374,7 @@ fn ad_5_passkey_challenge_is_durable_and_ad_6_disabled_accounts_stay_disabled() 
         assert!(matches!(
             db.revoke_web_session(mutation(12), session(2).id, session(8).id)
                 .await,
-            Err(DbError::NotFound)
+            Err(DbError::AuthenticationRejected)
         ));
         assert_eq!(
             db.begin_password_sign_in(
