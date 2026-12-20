@@ -115,3 +115,8 @@ jobs:
             exit 1
           fi
       - run: just web
+      - name: Check CSP and routing on embedded assets and the Vite proxy
+        working-directory: web
+        run: |
+          pnpm exec playwright test --config playwright.http.config.ts
+          BRAID_HTTP_TEST_DEV=1 pnpm exec playwright test --config playwright.http.config.ts

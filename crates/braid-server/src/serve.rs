@@ -55,6 +55,11 @@ pub fn serve(options: &ServeOptions) -> Result<(), BootstrapError> {
         .await;
         let (db, result) = match started {
             Ok(server) => {
+                let server = if prepared.config.https_ingress {
+                    server.behind_https_ingress()
+                } else {
+                    server
+                };
                 tracing::info!(%address, "HTTP listener started");
                 server
                     .with_readiness(Probe { rt, blobs })

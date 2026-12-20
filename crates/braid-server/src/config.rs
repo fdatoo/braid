@@ -19,6 +19,8 @@ pub struct Config {
     pub anonymous_access: bool,
     /// Whether the deployment has opted in to trusting reverse proxy headers.
     pub trust_proxy_headers: bool,
+    /// The public ingress serves this instance exclusively over HTTPS.
+    pub https_ingress: bool,
     /// HTTP token bucket policies and per-pool key limit.
     pub http_rate_limits: RateLimits,
     pub(crate) tls: Option<TlsFiles>,
@@ -44,6 +46,7 @@ impl Default for Config {
             signup_open: false,
             anonymous_access: false,
             trust_proxy_headers: false,
+            https_ingress: false,
             http_rate_limits: RateLimits::default(),
             tls: None,
         }
@@ -66,6 +69,7 @@ impl Config {
         for (key, value) in table {
             match key.as_str() {
                 "http_port" => config.http_port = port("http_port", &value)?,
+                "https_ingress" => config.https_ingress = boolean("https_ingress", &value)?,
                 "ssh_port" => config.ssh_port = port("ssh_port", &value)?,
                 "signup_open" => config.signup_open = boolean("signup_open", &value)?,
                 "anonymous_access" => {

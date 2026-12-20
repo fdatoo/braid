@@ -50,7 +50,11 @@ reconnect, and gives accepted connections up to three seconds to finish.
 Storage closes before the process releases ownership.
 
 The listener speaks HTTP behind an HTTPS reverse proxy. It does not trust
-forwarded headers. Configuring `tls_cert` and `tls_key` fails startup rather
+forwarded headers. Restrict listener access to the proxy and set
+`https_ingress = true` in `braid.toml` once the public site serves only
+HTTPS. This sends a one-year HSTS policy on every response. It does not
+enable TLS or change how Braid determines the peer address. The default
+is false. Configuring `tls_cert` and `tls_key` fails startup rather
 than silently serving plaintext. The browser session verifier is live, but
 setup and sign-in routes are not part of this listener yet.
 

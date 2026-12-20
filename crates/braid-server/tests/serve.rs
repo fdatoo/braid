@@ -57,7 +57,7 @@ fn up_3_serve_migrates_before_listening_and_excludes_upgrade() {
                 0
             ))
             .unwrap(),
-            1
+            2
         );
         drop(db);
 
@@ -98,7 +98,7 @@ fn up_3_migration_refusal_does_not_bind_a_listener() {
         server.stop(&rt).await;
 
         let db = Connection::open(temp.path().join("var/db/meta.db")).unwrap();
-        db.execute("INSERT INTO schema_migrations VALUES (2, 0)", [])
+        db.execute("INSERT INTO schema_migrations VALUES (2147483647, 0)", [])
             .unwrap();
         drop(db);
         let mut server = ServerProcess::spawn(temp.path());
@@ -107,6 +107,33 @@ fn up_3_migration_refusal_does_not_bind_a_listener() {
         assert!(logs.contains("open and migrate databases"), "{logs}");
         assert!(!logs.contains("HTTP listener started"), "{logs}");
         assert!(rt.connect_tcp(addr).await.is_err());
+    });
+}
+
+#[test]
+fn hsts_depends_on_the_configured_ingress_not_request_headers() {
+    let _serial = isolate_listener_fixture();
+    let executor = Executor::new().unwrap();
+    let rt = executor.handle();
+    executor.block_on(async {
+        for (config, expected) in [("", false), ("https_ingress = true\n", true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let addr = configure_with(temp.path(), &rt, config).await;
+            let mut server = ServerProcess::spawn(temp.path());
+            wait_listening(&rt, addr, &mut server.0).await;
+            for proto in ["http", "https"] {
+                let wire = format!(
+                    "GET /healthz HTTP/1.1\r\nHost: braid\r\nX-Forwarded-Proto: {proto}\r\n\r\n"
+                );
+                let response = request(&rt, addr, &wire).await;
+                assert_status(&response, 200);
+                assert_eq!(
+                    response.contains("strict-transport-security: max-age=31536000"),
+                    expected
+                );
+            }
+            server.stop(&rt).await;
+        }
     });
 }
 
